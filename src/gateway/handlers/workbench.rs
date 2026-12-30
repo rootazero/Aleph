@@ -797,7 +797,17 @@ pub async fn prepare_catalog_session<T, E>(
     let key = &request.session_key;
     let witness = async {
         let instance = store.workbench_instance(key).await.ok()?;
-        drop(answer_guard(&origin, &lease).await.ok()?);
+        drop(
+            answer_guard(
+                store,
+                key,
+                &origin,
+                &lease,
+                InstanceCheck::Checked(&instance),
+            )
+            .await
+            .ok()?,
+        );
         Some(CatalogWitness {
             session: key.to_key_string(),
             run: request.run_id.clone(),
@@ -814,21 +824,75 @@ pub async fn prepare_catalog_session<T, E>(
 
 const EFFECT_BACKOFF_MS: [u64; 5] = [1, 2, 4, 8, 16];
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static ANSWER_BUSY: std::sync::Arc<tokio::sync::Notify>;
+}
+
+enum InstanceCheck<'a> {
+    Resolve,
+    Verify(&'a str),
+    // Preparation or try_enter just checked the instance under the same permit.
+    Checked(&'a str),
+}
+
 async fn answer_guard<'a>(
+    store: &dyn SessionStore,
+    key: &SessionKey,
     origin: &'a PanelShellOrigin,
     lease: &workbench::Lease,
-) -> Result<PanelShellGuard<'a>, Error> {
-    let mut delays = EFFECT_BACKOFF_MS.into_iter();
-    loop {
+    check: InstanceCheck<'_>,
+) -> Result<(String, PanelShellGuard<'a>), Error> {
+    let try_guard = || {
         lease.validate().map_err(unavailable)?;
         match origin.try_effect_guard() {
-            Ok(guard) => return Ok(guard),
-            Err(ShellEffectDenied::Busy) => {}
-            Err(_) => return Err(Error::Denied),
+            Ok(guard) => Ok(Some(guard)),
+            Err(ShellEffectDenied::Busy) => Ok(None),
+            Err(_) => Err(Error::Denied),
         }
-        let delay = delays.next().ok_or(Error::AuthorityBusy)?;
-        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    };
+    let mut instance = match check {
+        InstanceCheck::Resolve => None,
+        InstanceCheck::Verify(id) | InstanceCheck::Checked(id) => Some(id.to_owned()),
+    };
+    for delay in std::iter::once(None).chain(EFFECT_BACKOFF_MS.map(Some)) {
+        if let Some(ms) = delay {
+            #[cfg(test)]
+            let _ = ANSWER_BUSY.try_with(|busy| busy.notify_one());
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
+        // The deletion permit protects identity, but set_state can still stop a session.
+        if delay.is_some() || !matches!(check, InstanceCheck::Checked(_)) {
+            let meta = store
+                .get_metadata(key)
+                .await
+                .map_err(unavailable)?
+                .ok_or(Error::Denied)?;
+            if meta.key != key.to_key_string()
+                || matches!(
+                    meta.state,
+                    Some(crate::gateway::session_manager::SessionState::Stopped)
+                )
+            {
+                return Err(Error::Denied);
+            }
+            authorize(&meta, origin.user_id().into(), meta.key.clone())?;
+            // Only a live peer may create a missing instance. Drop its synchronous
+            // guard before accessing the store, then reacquire for the effect.
+            if instance.is_none() && try_guard()?.is_none() {
+                continue;
+            }
+            let current = store.workbench_instance(key).await.map_err(unavailable)?;
+            if current.trim().is_empty() || instance.as_ref().is_some_and(|id| id != &current) {
+                return Err(Error::Denied);
+            }
+            instance = Some(current);
+        }
+        if let Some(guard) = try_guard()? {
+            return Ok((instance.ok_or(Error::Denied)?, guard));
+        }
     }
+    Err(Error::AuthorityBusy)
 }
 
 // The instance may be created by the file store. Resolve it only under the
@@ -843,29 +907,10 @@ async fn answer_instance(
         return None;
     }
     let _permit = lease.enter().await;
-    answer_instance_under_permit(store, key, origin, lease).await
-}
-
-async fn answer_instance_under_permit(
-    store: &dyn SessionStore,
-    key: &SessionKey,
-    origin: &PanelShellOrigin,
-    lease: &workbench::Lease,
-) -> Option<String> {
-    let meta = store.get_metadata(key).await.ok()??;
-    if meta.key != key.to_key_string()
-        || matches!(
-            meta.state,
-            Some(crate::gateway::session_manager::SessionState::Stopped)
-        )
-    {
-        return None;
-    }
-    authorize(&meta, origin.user_id().into(), meta.key.clone()).ok()?;
-    drop(answer_guard(origin, lease).await.ok()?);
-    let instance = store.workbench_instance(key).await.ok()?;
-    drop(answer_guard(origin, lease).await.ok()?);
-    (!instance.trim().is_empty()).then_some(instance)
+    let (instance, _guard) = answer_guard(store, key, origin, lease, InstanceCheck::Resolve)
+        .await
+        .ok()?;
+    Some(instance)
 }
 
 pub(super) async fn history_answer_catalog(
@@ -938,20 +983,29 @@ impl crate::session::service::AnswerAuthority for AnswerCommit {
             .clone()
             .try_read_owned()
             .ok()?;
-        let current = answer_instance_under_permit(
+        let (instance, _guard) = answer_guard(
             self.store.as_ref(),
             key,
             &self.catalog.origin,
             &self.lease,
+            InstanceCheck::Resolve,
         )
-        .await?;
-        (current == self.catalog.instance).then_some(permit)
+        .await
+        .ok()?;
+        (instance == self.catalog.instance).then_some(permit)
     }
 
     async fn try_guard(&self) -> Option<Box<dyn crate::session::service::AnswerGuard + '_>> {
-        Some(Box::new(
-            answer_guard(&self.catalog.origin, &self.lease).await.ok()?,
-        ))
+        let (_, guard) = answer_guard(
+            self.store.as_ref(),
+            &self.key,
+            &self.catalog.origin,
+            &self.lease,
+            InstanceCheck::Checked(&self.catalog.instance),
+        )
+        .await
+        .ok()?;
+        Some(Box::new(guard))
     }
 }
 
@@ -1019,26 +1073,16 @@ pub(crate) async fn present_answer(
         return Err(Error::Denied);
     }
     let _permit = lease.enter().await;
-    let meta = store
-        .get_metadata(key)
-        .await
-        .map_err(unavailable)?
-        .ok_or(Error::Denied)?;
-    if meta.key != turn.root()
-        || matches!(
-            meta.state,
-            Some(crate::gateway::session_manager::SessionState::Stopped)
-        )
-    {
-        return Err(Error::Denied);
-    }
-    authorize(&meta, turn.principal().into(), turn.root().into())?;
-    if store.workbench_instance(key).await.map_err(unavailable)? != catalog.instance {
-        return Err(Error::Denied);
-    }
     let bus = crate::gateway::event_emitter::gateway_event_bus()
         .ok_or_else(|| Error::Unavailable("event bus".into()))?;
-    let _effect = answer_guard(&catalog.origin, &lease).await?;
+    let (_, _effect) = answer_guard(
+        store.as_ref(),
+        key,
+        &catalog.origin,
+        &lease,
+        InstanceCheck::Verify(&catalog.instance),
+    )
+    .await?;
     LiveUserTurn::with_answer(&turn, |answer| {
         let current = answer.revision();
         let revision = answer.update_block(base, block).map_err(|e| match e {

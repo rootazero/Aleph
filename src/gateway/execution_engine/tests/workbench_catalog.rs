@@ -1,4 +1,9 @@
 use super::*;
+use crate::gateway::{
+    server::connection::dispatch::PanelShellOrigin, session_manager::SessionState,
+    session_store::SessionStore,
+};
+use crate::session::service::{AnswerAuthority, AnswerGuard};
 use crate::{
     builtin_tools::workbench::WorkbenchTool,
     capability::{
@@ -220,6 +225,20 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                     let mut events = bus.subscribe();
                     let mut partial = answer.clone();
                     partial["block"]["complete"] = json!(false);
+                    if matches!(case, Case::Recreate) {
+                        let publish = tool.call(command(partial.clone()));
+                        assert!(
+                            stop_during_busy(&origin, owners.sessions.as_ref(), &key, publish)
+                                .await
+                                .is_err()
+                        );
+                        assert!(events.try_recv().is_err());
+                        owners
+                            .sessions
+                            .set_state(&key, SessionState::Running)
+                            .await
+                            .unwrap();
+                    }
                     // Both calls capture revision zero before waiting for this permit.
                     let blocked = permit.lock().await;
                     let mut first = tool.call(command(partial.clone()));
@@ -286,12 +305,32 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                     assert!(futures::poll!(&mut pending).is_pending());
                     drop(blocked);
                     let candidate = pending.await.expect("busy connection recovered");
-                    let blocked = origin.block_answer_connection().await;
-                    let mut guard = candidate.authority.try_guard();
-                    assert!(futures::poll!(&mut guard).is_pending());
-                    drop(blocked);
-                    drop(guard.await.expect("final guard recovered"));
                     queued_meta(&request, candidate, true, async {}).await;
+                    for action in [FinalBusy::Recover, FinalBusy::Persistent, FinalBusy::Stop] {
+                        let mut candidate = stamp().await.unwrap();
+                        candidate.authority = Box::new(BusyAtFinalGuard {
+                            inner: candidate.authority,
+                            origin: origin.clone(),
+                            store: owners.sessions.clone(),
+                            key: key.clone(),
+                            action,
+                        });
+                        queued_meta(
+                            &request,
+                            candidate,
+                            matches!(action, FinalBusy::Recover),
+                            async {},
+                        )
+                        .await;
+                        if matches!(action, FinalBusy::Stop) {
+                            assert!(stamp().await.is_none());
+                            owners
+                                .sessions
+                                .set_state(&key, SessionState::Running)
+                                .await
+                                .unwrap();
+                        }
+                    }
                     let candidate = stamp().await.unwrap();
                     let blocked = origin.block_answer_connection().await;
                     queued_meta(&request, candidate, false, async {}).await;
@@ -316,7 +355,13 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
                     assert!(stamp().await.is_none());
                     queued_meta(&request, before_delete, false, async {}).await;
                     drop(deletion);
-                    check_answer_history(&owners.sessions, &request, stamp().await.unwrap()).await;
+                    check_answer_history(
+                        &origin,
+                        &owners.sessions,
+                        &request,
+                        stamp().await.unwrap(),
+                    )
+                    .await;
                     assert!(
                         events.try_recv().is_err(),
                         "history must not replay a live answer"
@@ -398,6 +443,7 @@ async fn workbench_catalog_requires_live_negotiated_root_across_tool_owner() {
 }
 
 async fn check_answer_history(
+    origin: &PanelShellOrigin,
     store: &Arc<dyn crate::gateway::session_store::SessionStore>,
     request: &RunRequest,
     stamp: crate::session::service::AnswerStamp,
@@ -474,6 +520,19 @@ async fn check_answer_history(
             None,
         )
     };
+    let stopped = stop_during_busy(
+        origin,
+        store.as_ref(),
+        key,
+        read(json!({"session_key":canonical})),
+    )
+    .await
+    .result
+    .unwrap();
+    assert!(stopped.get("session_instance").is_none());
+    assert!(stopped["messages"][0].get("answer").is_none());
+    assert_eq!(stopped["messages"][0]["content"], "inline");
+    store.set_state(key, SessionState::Running).await.unwrap();
     for params in [
         json!({"session_key":canonical}),
         json!({"session_key":canonical,"scrollback":{},"limit":1}),
@@ -492,6 +551,74 @@ async fn check_answer_history(
         assert!(legacy.get("session_instance").is_none());
         assert!(legacy["messages"][0].get("answer").is_none());
         assert_eq!(legacy["messages"][0]["content"], "inline");
+    }
+}
+
+// Poll through any metadata I/O and freeze the operation at its first Busy delay.
+async fn stop_during_busy<T>(
+    origin: &PanelShellOrigin,
+    store: &dyn SessionStore,
+    key: &SessionKey,
+    operation: impl std::future::Future<Output = T>,
+) -> T {
+    use crate::gateway::handlers::workbench::ANSWER_BUSY;
+    let blocked = origin.block_answer_connection().await;
+    let busy = Arc::new(tokio::sync::Notify::new());
+    let mut pending = Box::pin(ANSWER_BUSY.scope(busy.clone(), operation));
+    tokio::select! {
+        biased;
+        _ = busy.notified() => {},
+        _ = &mut pending => panic!("operation completed before Busy"),
+    }
+    store.set_state(key, SessionState::Stopped).await.unwrap();
+    drop(blocked);
+    pending.await
+}
+
+#[derive(Clone, Copy)]
+enum FinalBusy {
+    Recover,
+    Persistent,
+    Stop,
+}
+
+struct BusyAtFinalGuard {
+    inner: Box<dyn AnswerAuthority>,
+    origin: PanelShellOrigin,
+    store: Arc<dyn SessionStore>,
+    key: SessionKey,
+    action: FinalBusy,
+}
+
+#[async_trait::async_trait]
+impl AnswerAuthority for BusyAtFinalGuard {
+    async fn try_enter(
+        &self,
+        key: &SessionKey,
+        run_id: &str,
+    ) -> Option<tokio::sync::OwnedRwLockReadGuard<()>> {
+        Some(
+            self.inner
+                .try_enter(key, run_id)
+                .await
+                .expect("uncontended entry"),
+        )
+    }
+
+    async fn try_guard(&self) -> Option<Box<dyn AnswerGuard + '_>> {
+        let mut guard = self.inner.try_guard();
+        if matches!(self.action, FinalBusy::Stop) {
+            return stop_during_busy(&self.origin, self.store.as_ref(), &self.key, guard).await;
+        }
+        let blocked = self.origin.block_answer_connection().await;
+        assert!(futures::poll!(&mut guard).is_pending());
+        if matches!(self.action, FinalBusy::Recover) {
+            drop(blocked);
+            return guard.await;
+        }
+        tokio::time::timeout(std::time::Duration::from_millis(500), guard)
+            .await
+            .expect("bounded final authority retry")
     }
 }
 
