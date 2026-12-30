@@ -4,7 +4,7 @@ import type { SheetMemory } from "../modules/chat/workbenchDraft";
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in the Rust `aleph/panel` module.
-import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSizeClass, host, lifecycle, linkedSignal, pixelRatio, platform, Scroll, signal, Storage, Text, View, windowSize, type JSX, type Signal, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSizeClass, host, lifecycle, linkedSignal, pixelRatio, platform, Scroll, signal, Storage, Text, untracked, View, windowSize, type JSX, type Signal, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
@@ -431,12 +431,14 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   let snapshotRevision = 0;
   function snapshotGuard(owner: number) {
     const request = snapshotRequest, projectAtStart = projectGeneration, revisionAtStart = snapshotRevision;
-    return (next: unknown) => {
+    const grantAtStart = untracked(sheetGrantGeneration);
+    return (next: unknown, ownerActive = true) => {
       if (owner !== generation()) return false;
-      if (request === snapshotRequest) return true;
-      // A superseded response can revoke an old grant, but never publish a view.
+      if (ownerActive && request === snapshotRequest) return true;
+      // A superseded read or disposed DOM tab may revoke only its original grant.
       // Validate against the revision at dispatch, even if a newer grant arrived first.
-      if (next != null && projectGeneration === projectAtStart && sheetGranted(view())) {
+      if (next != null && projectGeneration === projectAtStart &&
+          sheetGrantGeneration() === grantAtStart && sheetGranted(view())) {
         const observed = projectPanelView(next, null, connection(), projectAtStart, revisionAtStart);
         if (!observed.projectionError && observed.projectGeneration === projectAtStart && !sheetGranted(observed)) {
           sheetGrantGeneration.update(value => value + 1);
@@ -1244,9 +1246,8 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       const canPublish = snapshotGuard(selected.generation);
       try {
         const next = await rpc("panel.capabilities.snapshot", {});
-        if (!canPublish(next) || disposed) return;
         const current = view();
-        if (!current || current.layout.active !== selected.slot.key) return;
+        if (!canPublish(next, !disposed && current?.layout.active === selected.slot.key) || !current) return;
         const made = project(next, current.stored);
         if (made.revision !== current.revision || made.projectGeneration !== current.projectGeneration || made.projectionError ||
             JSON.stringify(made.workspace) !== JSON.stringify(current.workspace)) {

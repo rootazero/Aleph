@@ -29096,9 +29096,9 @@ test("sheet selection never interprets a pasted JSON string as attached evidence
 type SheetRefreshOrder = "sequential" | "first" | "last";
 type InitialSheetGrant = "revoked" | "same" | "other project" | "other connection" | "invalid";
 
-async function openSheetGrantChat(handlers: ReturnType<typeof projectedChat>, width = 1320) {
-  const gates = [deferredReply<void>(), deferredReply<void>()];
-  const returned = [false, false];
+async function openSheetGrantChat(handlers: ReturnType<typeof projectedChat>, width = 1320, dom = false) {
+  const gates = [deferredReply<void>(), deferredReply<void>(), deferredReply<void>()];
+  const returned = [false, false, false];
   let initial: InitialSheetGrant | undefined;
   let reads = 0, disk = OVERVIEW_LAYOUT;
   const host = { ...handlers,
@@ -29107,16 +29107,19 @@ async function openSheetGrantChat(handlers: ReturnType<typeof projectedChat>, wi
     "aleph.layout.write": ({ value }: { value: string }) => { disk = value; return null; },
     "aleph.rpc": async (call: { method: string; params: unknown }) => {
       const reply = await handlers["aleph.rpc"](call);
-      if (!initial || call.method !== "panel.capabilities.snapshot") return reply;
-      const index = reads++;
+      if (call.method !== "panel.capabilities.snapshot") return reply;
       const snapshot = reply.result as { revision: number; declarations: { source_revision: number }[];
         project_context: { project_id: string | null; generation: number } };
+      if (dom) snapshot.declarations.push({ ...COMMUNITY_TAB, source_revision: snapshot.revision });
+      if (!initial) return reply;
+      const index = reads++;
       // A distinct tab in the saved layout proves which snapshot the shell committed.
       const tab = `refresh${index}`;
       const marker = { ...COMMUNITY_TAB, descriptor: { ...COMMUNITY_TAB.descriptor,
         key: { ...COMMUNITY_TAB.descriptor.key, tab_id: tab }, entry: `./tabs/community.fixture/1.0.0/${tab}.js` } };
       snapshot.declarations.push(marker);
-      snapshot.revision += index + 1;
+      // The delayed DOM poll can carry an older revision than the reload.
+      snapshot.revision += dom ? 2 - index : index + 1;
       for (const row of snapshot.declarations) row.source_revision = snapshot.revision;
       if (index === 0 && initial === "other project") snapshot.project_context = { project_id: "other", generation: 1 };
       if (index === 0 && initial === "invalid") marker.source_revision++;
@@ -29126,14 +29129,14 @@ async function openSheetGrantChat(handlers: ReturnType<typeof projectedChat>, wi
     },
   };
   const app = await openChat(host, { platform: "web", width, height: 844, reducedMotion: true });
+  const change = () => app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  const release = async (index: number, committed: boolean) => {
+    gates[index].resolve();
+    await app.waitUntil(() => returned[index]);
+    if (committed) await app.waitUntil(() => disk.includes(`refresh${index}`));
+  };
   async function refreshGrants(paths: string[][], order: SheetRefreshOrder = "sequential", grant: InitialSheetGrant = "revoked") {
     initial = grant;
-    const change = () => app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
-    const release = async (index: number, committed: boolean) => {
-      gates[index].resolve();
-      await app.waitUntil(() => returned[index]);
-      if (committed) await app.waitUntil(() => disk.includes(`refresh${index}`));
-    };
     const [sheet] = grant === "same" ? [] : paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
     const first = change();
     try {
@@ -29163,7 +29166,8 @@ async function openSheetGrantChat(handlers: ReturnType<typeof projectedChat>, wi
       for (const gate of gates) gate.resolve();
     }
   }
-  return { app, refreshGrants };
+  return { app, refreshGrants, change, release, gates, arm: () => { initial = "revoked"; },
+    readCount: () => reads, saved: (index: number) => disk.includes(`refresh${index}`) };
 }
 
 for (const [scenario, order, grant] of [
@@ -29297,6 +29301,89 @@ const historySheetNote = "Sheet selection at send time · Ranges: 1 · Cells: 1"
 function historySheetFeedback(session: string) {
   return { version: 1, items: [{ key: { ...answerSheetKey, session }, session_instance: "one", revision: "7",
     component: "grid", range: { type: "cells", rows: ["r"], columns: ["c"] } }] };
+}
+
+async function openSheetRefreshHistory(paths: string[][], dom = false) {
+  const fixture = await openSheetGrantChat(answerWorkspace({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [
+      { role: "user", content: "Review", workspace_feedback: historySheetFeedback("s-1") },
+      { role: "assistant", content: "Earlier answer" },
+    ] }),
+  }, true, paths), 1320, dom);
+  await fixture.app.waitFor(historySheetNote);
+  return fixture;
+}
+
+for (const overlap of [false, true]) for (const revoke of [false, true]) {
+  test(`sheet snapshot ownership · DOM ${overlap ? "reload" : "switch"} ${revoke ? "revoked" : "same"}`, async () => {
+    const paths = workspacePaths.slice();
+    const { app, change, gates, release, arm, readCount, saved } = await openSheetRefreshHistory(paths, true);
+    await openModuleTab(app, "Notes");
+    await app.waitFor("Loading Notes…");
+    arm();
+    const timer = overlap ? 1 : 0;
+    try {
+      // A single runner turn can dispatch both reads before waitUntil returns.
+      const removeSheet = () => revoke ? paths.splice(paths.findIndex(([id]) => id === "sheet"), 1) : [];
+      const removed = overlap ? gates[0].started.then(removeSheet) : Promise.resolve(removeSheet());
+      const reload = overlap ? change() : null;
+      await app.waitUntil(() => gates[timer].hasStarted());
+      expect(readCount()).toBe(timer + 1);
+      paths.push(...await removed);
+      if (overlap) {
+        await release(0, true);
+        await reload;
+      }
+      await openModuleTab(app, "Chat");
+      await app.waitFor(historySheetNote);
+      // Publishing the reload can start a new DOM poll before navigation completes.
+      const readsAfterSwitch = readCount();
+      const pages = rpcParams(app, "chat.history").length;
+      await release(timer, false);
+      if (revoke) await app.waitFor(historySheetNote, { state: "gone" });
+      await app.press("label:Copy message >> nth=0");
+      expect(app.shows(historySheetNote)).toBe(!revoke);
+      expect(rpcParams(app, "chat.history").length).toBe(pages);
+      expect(readCount()).toBe(readsAfterSwitch);
+      expect(saved(timer)).toBe(false);
+    } finally {
+      for (const gate of gates) gate.resolve();
+    }
+  });
+}
+
+for (const [mode, late] of [["same", 1], ["once", 1], ["twice", 1], ["twice", 0]] as const) {
+  test(`sheet snapshot ownership · three reloads ${mode} late ${late}`, async () => {
+    const paths = workspacePaths.slice();
+    const { app, change, gates, release, arm, readCount, saved } = await openSheetRefreshHistory(paths);
+    const pages = rpcParams(app, "chat.history").length;
+    arm();
+    const [sheet] = mode === "same" ? [] : paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+    try {
+      const first = change();
+      await app.waitUntil(() => gates[0].hasStarted());
+      if (sheet && mode === "once") paths.push(sheet);
+      const second = change();
+      await app.waitUntil(() => gates[1].hasStarted());
+      if (sheet && mode === "twice") paths.push(sheet);
+      const latest = change();
+      await app.waitUntil(() => gates[2].hasStarted());
+      await release(1 - late, false);
+      if (sheet) await app.waitFor(historySheetNote, { state: "gone" });
+      await release(2, true);
+      await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+      await app.waitUntil(() => rpcParams(app, "chat.history").length > pages);
+      await app.waitFor(historySheetNote);
+      await release(late, false);
+      await Promise.all([first, second, latest]);
+      await app.press("label:Copy message >> nth=0");
+      expect(app.shows(historySheetNote)).toBe(true);
+      expect(readCount()).toBe(3);
+      expect(saved(0) || saved(1)).toBe(false);
+    } finally {
+      for (const gate of gates) gate.resolve();
+    }
+  });
 }
 
 for (const scenario of ["same grant", "regranted", "delayed"]) test(`history sheet reference retains a prefix · ${scenario}`, async () => {
