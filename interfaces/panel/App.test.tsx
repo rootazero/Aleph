@@ -27635,6 +27635,41 @@ for (const early of [false, true]) test(`structured chat answer binds first send
   expect(rpcParams(app, "chat.send").length).toBe(1);
 });
 
+test("structured chat answer replaces mounted controls on a new history sequence", async () => {
+  const { block, session_instance, run_id, revision } = chatAnswerEvent("2", true).data;
+  let replaced = false;
+  const { handlers } = chatGateway({ "chat.history": () => {
+    const reference = replaced ? "costs" : "prices";
+    const rows = Array.from({ length: 10 }, (_, i) => ({ label: `${reference}${i}`, value: i + 10 }));
+    const answer = { session_instance, run_id, revision, block: { ...block,
+      components: [{ type: "input", id: "count", label: replaced ? "Duration" : "Quantity" },
+        { type: "table", id: "values", reference }, replaced ? { type: "text", id: "plot", text: "Updated costs" }
+          : { type: "chart", id: "plot", reference }], series: [{ id: reference, multiplier: "count", rows }] } };
+    return { session_key: "s-1", session_instance, active_run: replaced ? null : "r-2", total: 2, messages: [
+      { role: "assistant", content: replaced ? "New history" : "Earlier answer", timestamp: "t0" },
+      { role: "assistant", content: "Estimate summary", run_id, source_seq: replaced ? 43 : 42, answer }] };
+  } });
+  const app = await openChat(handlers);
+  await app.waitFor("label:Quantity");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "3");
+  await app.press("Next rows");
+  await app.waitFor("prices8");
+  expect(app.shows("54")).toBe(true);
+  expect(app.count("label:Value chart")).toBe(1);
+  const reads = rpcParams(app, "chat.history").length;
+  replaced = true;
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-2", seq: 1 } });
+  await app.waitFor("New history");
+  expect(app.shows("label:Quantity")).toBe(false);
+  expect(app.value("label:Duration")).toBe("1");
+  expect(app.shows("costs0")).toBe(true);
+  expect(app.shows("costs8")).toBe(false);
+  expect(app.shows("Updated costs")).toBe(true);
+  expect(app.count("label:Value chart")).toBe(0);
+  expect(rpcParams(app, "chat.history").length).toBe(reads + 1);
+});
+
 test("structured chat answer bounds repeated series, pages locally and clears on disconnect", async () => {
   const { block, session_instance, run_id, revision } = chatAnswerEvent("2", true).data;
   const components = Array.from({ length: 100 }, (_, i) => ({ id: `c${i}`, type: i % 2 ? "table" : "chart", reference: "s" }));
@@ -27670,7 +27705,9 @@ test("structured chat answer updates plain text, reorders and keeps the trial th
   const snapshot = (complete: boolean) => {
     const components = [block.components[0], block.components[2], { type: "text", id: "intro", text: complete ? "Cost details" : "Cost" }];
     const layout = (complete ? [...components].reverse() : components).map(({ id }) => ({ id }));
-    return { session_instance, run_id, revision: complete ? "2" : "1", block: { ...block, components, layout, complete } };
+    const rows = [...block.series[0].rows, ...Array.from({ length: 8 }, (_, i) => ({ label: `Cost ${i}`, value: i }))];
+    return { session_instance, run_id, revision: complete ? "2" : "1", block: { ...block, components, layout, complete,
+      series: [{ ...block.series[0], rows }] } };
   };
   const messages = [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }];
   let saved = false;
@@ -27692,14 +27729,23 @@ test("structured chat answer updates plain text, reorders and keeps the trial th
   await app.waitFor("Cost details");
   await app.waitFor("-28");
   expect(app.count("Loss")).toBe(1);
+  await app.press("Next rows");
+  await app.waitFor("Cost 7");
+  await app.type("label:Quantity", "2");
+  await app.waitFor("294");
   saved = true;
   await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id, seq: 2 } });
   await app.waitFor("Stop", { state: "gone" });
   await app.waitFor("Estimate summary");
   await stream(false);
   expect(app.count("Estimate summary")).toBe(1);
+  expect(app.value("label:Quantity")).toBe("42");
+  expect(app.shows("Cost 7")).toBe(true);
+  await app.keyboard.press("backspace");
   expect(app.value("label:Quantity")).toBe("4");
-  expect(app.shows("-28")).toBe(true);
+  expect(app.shows("28")).toBe(true);
+  await app.press("Previous rows");
+  await app.waitFor("-28");
   expect(rpcParams(app, "chat.send").length).toBe(1);
 });
 

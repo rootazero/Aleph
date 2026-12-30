@@ -15,14 +15,33 @@ type Trial = { text: string; accepted: string };
 export type AnswerRow = {
   kind: "answer"; key: string; source_seq?: string;
   answer: { session_instance: string; run_id: string; revision: string; block: Block };
+  generation?: number;
   edits?: Signal<Map<string, Trial>>;
 };
 
+// History snapshots are independently authorized and may reuse live component IDs.
+function retainsControls(previous: AnswerRow, row: AnswerRow) {
+  if (previous.key !== row.key || (previous.source_seq !== undefined && previous.source_seq !== row.source_seq)) return false;
+  if (row.source_seq === undefined) return true; // Live extensions are checked by AnswerStream.
+  const block = row.answer.block;
+  const components = new Map(block.components.map(item => [item.id, item]));
+  return previous.answer.block.components.every(old => {
+    const next = components.get(old.id);
+    switch (old.type) {
+      case "text": return next?.type === "text";
+      case "input": return next?.type === "input" && old.label === next.label &&
+        previous.answer.block.inputs[old.id] === block.inputs[old.id];
+      case "table": case "chart": return next?.type === old.type && old.reference === next.reference;
+    }
+  });
+}
+
 // Keep drafts on the authorized transcript row, including while it is off screen.
 export function withAnswerEdits(row: AnswerRow, previous?: AnswerRow): AnswerRow {
-  const replaced = previous?.source_seq && row.source_seq && previous.source_seq !== row.source_seq;
+  const replaced = previous && !retainsControls(previous, row);
+  const generation = (previous?.generation ?? 0) + (replaced ? 1 : 0);
   const retained = replaced ? undefined : previous?.edits;
-  return { ...row, edits: retained ?? signal(new Map<string, Trial>()) };
+  return { ...row, generation, edits: retained ?? signal(new Map<string, Trial>()) };
 }
 
 export function answerFactor(value: string) {
@@ -78,7 +97,8 @@ export function ChatAnswer(props: { row: () => AnswerRow; t: Translator }) {
       seen.add(c.reference);
       return true;
     });
-    return { items, tables };
+    const generation = props.row().generation;
+    return { items: items.map(component => ({ key: `${generation}/${component.id}`, component })), tables };
   });
   const values = computed(() => new Map(block().series.map(source => [source.id,
     scaleRows(source.rows, source.multiplier ? answerFactor(input(source.multiplier)) : 1)])));
@@ -122,6 +142,6 @@ export function ChatAnswer(props: { row: () => AnswerRow; t: Translator }) {
     }
   }
   return <View class="min-w-0 gap-3 py-2">
-    <Each of={layout().items} key={item => item.id}>{item => <Item component={item()} />}</Each>
+    <Each of={layout().items} key={item => item.key}>{item => <Item component={item().component} />}</Each>
   </View>;
 }

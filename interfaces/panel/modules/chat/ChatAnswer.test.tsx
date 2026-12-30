@@ -33,6 +33,13 @@ test("structured chat answer retains drafts through commit but isolates distinct
   } };
   const live = withAnswerEdits(row);
   live.edits!.set(new Map([["qty", { text: "7", accepted: "7" }]]));
+  const changed = (component: AnswerRow["answer"]["block"]["components"][number]) => ({ ...row, source_seq: "42",
+    answer: { ...row.answer, block: { ...row.answer.block, components: [component] } } });
+  expect(withAnswerEdits(changed({ id: "qty", type: "input", label: "Duration" }), live).edits!().size).toBe(0);
+  const table = withAnswerEdits(changed({ id: "qty", type: "table", reference: "prices" }));
+  expect(withAnswerEdits(changed({ id: "qty", type: "table", reference: "costs" }), table).edits === table.edits).toBe(false);
+  const other = { ...row, key: "answer/two", answer: { ...row.answer, session_instance: "two" } };
+  expect(withAnswerEdits(other, live).edits!().size).toBe(0);
   const committed = withAnswerEdits({ ...row, source_seq: "42" }, live);
   expect(committed.edits!().get("qty")?.text).toBe("7");
   expect(withAnswerEdits({ ...row, source_seq: "43" }, committed).edits!().size).toBe(0);
