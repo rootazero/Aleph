@@ -66,6 +66,7 @@ pub struct Activity {
     #[serde(default)]
     compact: bool,
     instance: Option<String>,
+    fallback: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -76,6 +77,7 @@ pub enum ReadResult {
         content_type: Option<String>,
     },
     Denied,
+    Replaced,
     Failed,
 }
 
@@ -156,6 +158,7 @@ pub enum WorkspaceEvent {
     },
     RevokeResource {
         scope: Scope,
+        instance: Option<String>,
         key: ResourceKey,
     },
     Revoke {
@@ -168,6 +171,8 @@ pub struct Resource {
     pub key: ResourceKey,
     pub view: ViewId,
     pub revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -235,6 +240,7 @@ impl Scope {
 #[derive(Default)]
 struct Saved {
     instance: Option<String>,
+    fallback: Option<String>,
     pinned: bool,
     view: Option<ViewId>,
     revision: u64,
@@ -417,9 +423,22 @@ impl WorkbenchModel {
                 self.directory = view;
                 view.map_or(Close, |view| ShowDirectory { view })
             }
-            RevokeResource { ref key, .. } => {
+            RevokeResource {
+                ref key,
+                ref instance,
+                ..
+            } => {
                 if !self.active.as_ref().is_some_and(|r| r.key == *key) {
                     return keep();
+                }
+                if instance.is_some()
+                    && self
+                        .active
+                        .as_ref()
+                        .is_some_and(|r| r.instance != *instance)
+                {
+                    self.retire_instance(scope);
+                    return Close;
                 }
                 self.saved.remove(&scope.local(key));
                 self.manual.take_if(|p| p.key == *key);
@@ -551,6 +570,17 @@ impl WorkbenchModel {
         }
     }
 
+    fn retire_instance(&mut self, scope: &Scope) {
+        self.manual = None;
+        self.automatic.clear();
+        self.saved
+            .retain(|k, v| !scope.owns(k) || v.instance.is_none());
+        self.proposals.retain(|r| r.instance.is_none());
+        if self.active.take_if(|r| r.instance.is_some()).is_some() {
+            self.following_run = None;
+        }
+    }
+
     fn resolve(
         &mut self,
         scope: &Scope,
@@ -578,7 +608,33 @@ impl WorkbenchModel {
         }
         let key = &key;
         let local = scope.local(key);
+        // Only a matched, successful Core read can retire another instance. Local
+        // connection fallbacks have no authority over session-bound resources.
+        if matches!(result, ReadResult::Granted { .. } | ReadResult::Replaced)
+            && activity.instance.is_some()
+            && self.saved.iter().any(|(k, v)| {
+                scope.owns(k) && v.instance.is_some() && v.instance != activity.instance
+            })
+        {
+            // Older offers may still contribute hints, but cannot cancel newer reads.
+            if auto && (request != self.next_request || self.manual.is_some()) {
+                return keep();
+            }
+            let close = self.active.as_ref().is_some_and(|r| {
+                r.instance.is_some()
+                    && (auto || r.key == *key || matches!(result, ReadResult::Replaced))
+            });
+            self.retire_instance(scope);
+            if close {
+                return Close;
+            }
+        }
         let (revision, content) = match result {
+            ReadResult::Replaced => {
+                return Explain {
+                    reason: "instance_changed",
+                }
+            }
             ReadResult::Failed => {
                 return Explain {
                     reason: "read_failed",
@@ -621,9 +677,10 @@ impl WorkbenchModel {
                     .is_some_and(|v| v.viewport.as_ref().is_some_and(|p| p.draft.is_some()))
         });
         let entry = self.saved.entry(local.clone()).or_default();
-        if entry.instance != activity.instance {
+        if entry.instance != activity.instance || entry.fallback != activity.fallback {
             *entry = Saved {
                 instance: activity.instance.clone(),
+                fallback: activity.fallback.clone(),
                 ..Default::default()
             };
             self.proposals.retain(|r| r.key != *key);
@@ -637,6 +694,7 @@ impl WorkbenchModel {
         }
         let resource = Resource {
             key: key.clone(),
+            instance: activity.instance.clone(),
             view,
             revision,
         };
@@ -875,6 +933,70 @@ mod tests {
             }),
             Close
         );
+    }
+
+    #[test]
+    fn workspace_late_or_failed_reads_do_not_retire_the_current_instance() {
+        let mut m = WorkbenchModel::default();
+        let s = scope("a", "r", 1);
+        activate(&mut m, &s);
+        let (a, b, c) = (key(&s, "a"), key(&s, "b"), key(&s, "c"));
+        let instance = |id: &str| Activity {
+            instance: Some(id.into()),
+            ..Default::default()
+        };
+        let open = begin(&mut m, &s, &a, false);
+        m.reduce(reply(&s, &a, open, 1, instance("two")));
+        let late = begin(&mut m, &s, &b, true);
+        let newer = begin(&mut m, &s, &c, true);
+        assert_eq!(m.reduce(reply(&s, &b, late, 2, instance("one"))), keep());
+        assert!(matches!(
+            m.reduce(reply(&s, &c, newer, 1, instance("two"))),
+            Hint { .. }
+        ));
+        let failed = begin(&mut m, &s, &b, false);
+        m.reduce(Resolve {
+            scope: s.clone(),
+            key: b.clone(),
+            request: failed,
+            result: ReadResult::Failed,
+            activity: instance("one"),
+        });
+        let local = begin(&mut m, &s, &b, true);
+        let fallback = Activity {
+            fallback: Some("one".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            m.reduce(reply(&s, &b, local, 1, fallback)),
+            Hint { .. }
+        ));
+        assert_eq!(m.active.unwrap().key, a);
+        assert_eq!(m.proposals.len(), 2);
+    }
+
+    #[test]
+    fn workspace_replacement_retires_editor_proposals_saved_and_pending() {
+        let mut m = WorkbenchModel::default();
+        let s = scope("a", "r", 1);
+        activate(&mut m, &s);
+        let (a, b, c) = (key(&s, "a"), key(&s, "b"), key(&s, "c"));
+        let instance = |id: &str| Activity {
+            instance: Some(id.into()),
+            ..Default::default()
+        };
+        let open = begin(&mut m, &s, &a, false);
+        m.reduce(reply(&s, &a, open, 1, instance("one")));
+        let offer = begin(&mut m, &s, &b, true);
+        assert!(matches!(
+            m.reduce(reply(&s, &b, offer, 1, instance("one"))),
+            Hint { .. }
+        ));
+        let pending = begin(&mut m, &s, &c, true);
+        let next = begin(&mut m, &s, &b, true);
+        assert_eq!(m.reduce(reply(&s, &b, next, 2, instance("two"))), Close);
+        assert!(m.active.is_none() && m.proposals.is_empty() && m.saved.is_empty());
+        assert_eq!(m.reduce(reply(&s, &c, pending, 1, instance("one"))), keep());
     }
 
     #[test]

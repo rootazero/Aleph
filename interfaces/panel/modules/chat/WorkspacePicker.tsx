@@ -13,7 +13,7 @@ export function pickerItems(items: readonly PickerItem[], query: string): Picker
     .sort((a, b) => Number(!!b.key) - Number(!!a.key));
 }
 
-function displayLabel(item: PickerItem) {
+function shortLabel(item: PickerItem) {
   const id = item.key?.id;
   if (!id || id.length <= 24 || !item.label.startsWith(id)) return item.label;
   const chars = Array.from(id);
@@ -28,13 +28,17 @@ export function WorkspacePicker(props: {
 }): JSX.Element {
   const query = signal("");
   const matches = () => pickerItems(props.items, query());
+  function displayLabel(item: PickerItem) {
+    const short = shortLabel(item);
+    return props.items.some(other => other.label !== item.label && shortLabel(other) === short) ? item.label : short;
+  }
   const search = () => props.t("workbench.panel.search_workspace");
   return <View class="flex-1 min-h-0 gap-2 p-2" accessibilityLabel={props.t("workbench.panel.workspace_views")}>
     <PanelInput accessibilityLabel={search()} placeholder={search()} value={query()} onChange={({ value }) => query.set(value)} />
     <Scroll class="flex-1 min-h-0" scrollbar>
       <Each of={matches()} key={item => JSON.stringify([item.id, item.key])}>{item =>
         <PanelAction tone="quiet" class="items-start" accessibilityLabel={item().label} onPress={() => props.choose(item())}>
-          <Text class="truncate text-foreground">{displayLabel(item())}</Text>
+          <Text class="text-foreground">{displayLabel(item())}</Text>
         </PanelAction>}
       </Each>
       <If when={!matches().length}><PanelStatus message={props.items.length ? props.t("workbench.panel.no_matches") : props.t("workbench.panel.no_views")} /></If>

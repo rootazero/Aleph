@@ -41,7 +41,7 @@ export function restoreOpener(visible: boolean, focus: (() => void) | undefined,
 }
 
 export type ResourceKey = { session: string; kind: "canvas" | "research" | "webpage" | "sheet" | "design_draft" | "document" | "surface" | "simulation"; id: string };
-export type Resource = { key: ResourceKey; view: ViewId; revision: number | string };
+export type Resource = { instance?: string; key: ResourceKey; view: ViewId; revision: number | string };
 export type Viewport = { scroll: number; zoom: number; draft?: string; selection?: string; base_revision?: number | string };
 type Result = { effect: "show"; resource: Resource; viewport: Viewport | null }
   | { effect: "show_directory"; view: ViewId }
@@ -337,6 +337,10 @@ export function createWorkbench(ctx: Context) {
       remembered.splice(remembered.findLastIndex(item => item !== last(item.view)), 1);
     }
   }
+  function retainInstance(identity: string) {
+    remembered = remembered.filter(item => !item.instance || item.instance === identity);
+    if (continuity?.workspace && continuity.workspace.instance !== identity) forget();
+  }
   function removeLocation(key: ResourceKey) {
     remembered = remembered.filter(item => !sameResource(item.key, key));
     if (sameResource(continuity?.workspace?.key, key)) forget();
@@ -424,7 +428,8 @@ export function createWorkbench(ctx: Context) {
     const identity = data?.catalog?.session_instance ?? data?.sheet?.instance() ?? data?.designInstance ?? data?.recordInstance;
     const settle = (result: { status: string; revision?: string | number }, saved: boolean) =>
       dispatch({ type: "resolve", scope: origin, key, request: begin.request, result,
-        activity: { compact: ctx.compact(), instance: identity ?? JSON.stringify([origin.connection, origin.project_generation]),
+        activity: { compact: ctx.compact(), instance: identity,
+          fallback: identity ? undefined : JSON.stringify([origin.connection, origin.project_generation]),
           editing: ctx.editing(), composing: ctx.composing(), dirty: !saved || !!pendingLeave() || ctx.dirty() || (!!loaded()?.sheet && loaded()?.sheet?.status() !== "saved"), opening: picking(),
           fullscreen: ctx.fullscreen(), team: ctx.team(), background: ctx.hidden() || !sdk.chatForeground() } });
     if ((manual && superseded()) || (link?.current && !stillRequested()) || (restore && restoring !== restore)) {
@@ -432,12 +437,14 @@ export function createWorkbench(ctx: Context) {
       settle({ status: "failed" }, false);
       return;
     }
-    if (link && status === "granted" && identity !== link.instance) status = "denied";
-    if (restore && status === "granted" && identity !== restore.instance) status = "denied";
+    const expected = link?.instance ?? restore?.instance;
+    if ((link || restore) && status === "granted" && identity !== expected) status = identity ? "replaced" : "denied";
     // Discard belongs to this navigation only. A later edit must pass capture again.
     const saved = (discard && leavingAt === interaction) || save();
     // Settle only the matching request, without switching away from an unsaved editor.
     const blocked = manual && status === "granted" && !saved;
+    const result = settle(blocked ? { status: "failed" } : status === "granted" ? { status, revision: data?.revision } : { status }, saved);
+    if (result.effect === "keep") return;
     const cache = key.kind === "design_draft" ? sdk.sheetMemory?.(key.session, JSON.stringify([origin.project, key.kind, key.id])) : null;
     if (key.kind === "surface" && status === "denied") {
       const memory = catalogMemory(sdk, key.session, origin.project, key.id);
@@ -448,13 +455,8 @@ export function createWorkbench(ctx: Context) {
       if (cache.design === design) design = undefined;
       cache.design = {};
     }
-    const result = settle(blocked ? { status: "failed" } : status === "granted" ? { status, revision: data?.revision } : { status }, saved);
     const reopening = manual && !current() && sameResource(last(view)?.key, key);
-    if (identity && result.effect !== "keep") {
-      // A new Core session instance invalidates every location from the old one.
-      remembered = remembered.filter(item => !item.instance || item.instance === identity);
-      if (continuity?.workspace && continuity.workspace.instance !== identity) forget();
-    }
+    if (identity && !blocked && (status === "granted" || status === "replaced")) retainInstance(identity);
     if (blocked && result.effect === "explain") {
       interact();
       replaceLeave({ resume });
@@ -478,7 +480,9 @@ export function createWorkbench(ctx: Context) {
     const sheet = data.sheet;
     sheet?.onInvalidated(() => {
       if (!scope || loaded()?.sheet !== sheet) return;
-      if (dispatch({ type: "revoke_resource", scope, key }).effect !== "close") return;
+      const replacement = sheet.instance();
+      if (dispatch({ type: "revoke_resource", scope, key, instance: replacement }).effect !== "close") return;
+      if (replacement) retainInstance(replacement);
       removeLocation(key);
       closeUnavailable();
       error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined });
@@ -580,7 +584,9 @@ export function createWorkbench(ctx: Context) {
         result.push({ id: view, label: `${key.id} · ${labels[view][0](ctx.t)}`, key, instance });
       }
     }
-    for (const proposal of [...proposals()].reverse()) add(proposal.view, proposal.key);
+    for (const { view, key, instance } of [...proposals()].reverse()) {
+      add(view, key, instance ?? remembered.find(item => sameResource(item.key, key))?.instance);
+    }
     for (const { view, key, instance } of remembered) add(view, key, instance);
     return result;
   }
@@ -737,7 +743,11 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
     <If when={controller.picking() ? undefined : controller.hint()}>{(offer) => <PanelAction
       label={props.t("workbench.panel.open_view_id", { view: String(labels[offer().view][0](props.t)), id: String(offer().key.id) }) +
         (controller.proposals().length > 1 ? ` +${controller.proposals().length - 1}` : "")}
-      accessibilityLiveRegion="polite" onPress={() => controller.openResource(offer().key, offer().view)} />}</If>
+      accessibilityLiveRegion="polite" onPress={() => {
+        const { key, view, instance } = offer();
+        if (instance) controller.openResult({ ref: { type: "object", key }, instance });
+        else controller.openResource(key, view);
+      }} />}</If>
   </View>;
   return <View class={props.hidden ? "hidden" : "flex-1 min-w-0"}>
     <WorkspacePane focusOnOpen={controller.focusOnOpen()} open={shown()} hidden={props.hidden}

@@ -29398,20 +29398,23 @@ async function openSheetGrantChat(handlers: ReturnType<typeof projectedChat>, wi
 
 for (const [kind, view, field, width, boundary] of [
   ["sheet", "Sheets", "A 1", 1320, "recreated"], ["document", "Documents", "Paragraph", 540, "recreated"],
+  ["sheet", "Sheets", "A 1", 1320, "same proposal"], ["sheet", "Sheets", "A 1", 1320, "hint"],
+  ["sheet", "Sheets", "A 1", 1320, "other proposal"], ["sheet", "Sheets", "A 1", 1320, "timeout"],
   ["sheet", "Sheets", "A 1", 1320, "denied"], ["sheet", "Sheets", "A 1", 1320, "reopened"],
   ["sheet", "Sheets", "A 1", 1320, "revoked"], ["document", "Documents", "Paragraph", 1320, "session changes"],
 ] as const) test(`workspace recent ${kind} returns once then expires when ${boundary}`, async () => {
   const keys = ["weekly", "budget"].map(id => ({ session: "s-1", kind, id }));
+  const proposal = boundary === "hint" || boundary === "same proposal" || boundary === "other proposal";
   let instance = "one";
   const paths = workspacePaths.slice();
-  let denied = false;
+  let failure: { code: number; message: string } | undefined;
   const handlers = projectedChat(paths, {
     "sessions.list": () => ({ sessions: [
       { key: "s-1", label: "Release notes", message_count: 1 }, { key: "s-2", label: "Beta notes", message_count: 1 },
     ], count: 2 }),
     "chat.history": params => {
       const { session_key } = params as { session_key: string };
-      return { session_key, messages: [{ role: "assistant", content: session_key === "s-1" ? "Earlier answer" : "Beta answer" }] };
+      return { session_key, active_run: proposal ? "run" : null, messages: [{ role: "assistant", content: session_key === "s-1" ? "Earlier answer" : "Beta answer" }] };
     },
     "workbench.list": () => ({ session_instance: instance, keys }),
     "workbench.get": params => {
@@ -29423,8 +29426,8 @@ for (const [kind, view, field, width, boundary] of [
     },
   });
   const { app, refreshGrants } = await openSheetGrantChat({ ...handlers,
-    "aleph.rpc": async (call: { method: string; params: unknown }) => denied && call.method === "workbench.get"
-      ? { error: { code: -32008, message: "Access denied" } } : handlers["aleph.rpc"](call),
+    "aleph.rpc": async (call: { method: string; params: unknown }) => failure && call.method === "workbench.get"
+      ? { error: failure } : handlers["aleph.rpc"](call),
   }, width);
   const recent = (id: string) => `label:Workspace views >> label:${id} · ${view}`;
   await app.type("label:Message", "草稿");
@@ -29454,14 +29457,37 @@ for (const [kind, view, field, width, boundary] of [
     await app.press("id:workspace-title");
     expect(rpcCalls(app, "workbench.get")).toBe(reads + 1);
     expect(rpcParams(app, "workbench.get").at(-1)).toMatchObject({ key: keys[0] });
-  } else if (boundary === "recreated" || boundary === "denied") {
+  } else if (proposal) {
+    const id = boundary === "same proposal" ? "budget" : "third";
+    await app.press("Pin");
+    await app.host.send("aleph.event", { topic: "workbench.changed", data: {
+      session_key: "s-1", run_id: "run", kind, id, revision: "1",
+    } });
+    const hint = `Open Sheets · ${id}`;
+    await app.waitFor(hint);
+    instance = "two";
+    if (boundary === "hint") await app.press(hint);
+    else {
+      await app.press("id:workspace-title");
+      expect(app.count(recent("budget"))).toBe(1);
+      await app.press(recent("budget"));
+    }
+    await app.waitFor("Cannot open this resource");
+    expect(app.shows(hint)).toBe(false);
+    expect(app.shows(`label:${field}`)).toBe(false);
+    expect(rpcCalls(app, "workbench.get")).toBe(reads + 2);
+    await app.press("label:Open workspace");
+    expect(app.shows(recent("third"))).toBe(false);
+  } else if (boundary === "recreated" || boundary === "denied" || boundary === "timeout") {
     if (boundary === "recreated") instance = "two";
-    else denied = true;
+    else failure = boundary === "timeout" ? { code: -32099, message: "Timeout" } : { code: -32008, message: "Access denied" };
     await app.press("id:workspace-title");
     await app.press(recent("budget"));
     await app.waitFor("Cannot open this resource");
     expect(rpcCalls(app, "workbench.get")).toBe(reads + 1);
-    await app.press("id:workspace-title");
+    expect(app.shows(`label:${field}`)).toBe(boundary !== "recreated");
+    if (boundary !== "recreated") expect(app.value(`label:${field}`)).toBe("weekly");
+    await app.press(app.shows("label:Open workspace") ? "label:Open workspace" : "id:workspace-title");
   } else {
     await openChatView(app, "Files");
     if (boundary === "session changes") {
@@ -29472,8 +29498,8 @@ for (const [kind, view, field, width, boundary] of [
     expect(rpcCalls(app, "workbench.get")).toBe(reads);
   }
   await app.waitFor("label:Workspace views");
-  expect(app.shows(recent("budget"))).toBe(false);
-  expect(app.shows(recent("weekly"))).toBe(boundary === "denied" || boundary === "reopened");
+  expect(app.shows(recent("budget"))).toBe(boundary === "timeout");
+  expect(app.shows(recent("weekly"))).toBe(boundary === "denied" || boundary === "timeout" || boundary === "reopened");
   await app.press("id:workspace-close");
   await app.waitFor("label:Message");
   expect(app.value("label:Message")).toBe(boundary === "session changes" ? "" : "草稿");
@@ -29505,6 +29531,22 @@ test("workspace recent limits old sheets while keeping distinguishable suffixes 
     expect(app.shows(`label:Workspace views >> label:${id} · Sheets`)).toBe(true);
     expect(app.shows(`text:approved…${id.slice(-10)} · Sheets`)).toBe(true);
   }
+  const pair = ["alpha", "bravo"].map(name => `approved-sheet-${name}-0000000001`);
+  keys.push(...pair.map(id => ({ session: "s-1", kind: "sheet", id })));
+  for (const id of pair) {
+    await app.press("id:workspace-close");
+    await openChatView(app, "Sheets");
+    await app.press(id);
+    await app.waitUntil(() => app.value("label:A 1") === id);
+    await app.press("id:workspace-title");
+  }
+  for (const id of pair) {
+    expect(app.shows(`text:${id} · Sheets`)).toBe(true);
+    expect(app.shows(`label:Workspace views >> label:${id} · Sheets`)).toBe(true);
+  }
+  await app.type("label:Search workspace", "bravo");
+  expect(app.shows(`label:Workspace views >> label:${pair[0]} · Sheets`)).toBe(false);
+  expect(app.shows(`label:Workspace views >> label:${pair[1]} · Sheets`)).toBe(true);
 });
 
 for (const [scenario, order, grant] of [
