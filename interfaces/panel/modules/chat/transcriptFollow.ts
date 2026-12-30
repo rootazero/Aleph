@@ -104,6 +104,9 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
         lastWrite = undefined;
       } else offset = next;
     },
+    adjustForEditor(delta: number) {
+      if (!following) writeOffset(Math.max(0, offset + delta));
+    },
     frame(nowMs: number) {
       const remaining = target - (lastWrite ?? offset);
       if (!following || remaining === 0) {
@@ -133,10 +136,11 @@ export function answerCommitKeys(previous: AnswerOrder, next: AnswerOrder) {
   const { keys, key, edits } = next;
   if (!key || key !== previous.key || !edits || edits !== previous.edits ||
       previous.source_seq !== undefined || next.source_seq === undefined) return keys;
-  const from = previous.keys.indexOf(key), to = keys.indexOf(key);
-  if (from < 0 || to < 0 || from === to) return keys;
-  const prefix = previous.keys.slice(0, from);
+  const from = previous.keys.lastIndexOf(key), to = keys.lastIndexOf(key);
+  if (from < 0 || to < 0 || (from === 0 && to === 0)) return keys;
   const suffix = keys.slice(to);
+  if (previous.keys.length - from === suffix.length && suffix.every((item, i) => item === previous.keys[from + i])) return keys;
+  const prefix = previous.keys.slice(0, from);
   const incoming = new Set(suffix);
   if (prefix.some(item => incoming.has(item))) return keys;
   // Web List 0.11 applies one splice per snapshot. Change the suffix first,

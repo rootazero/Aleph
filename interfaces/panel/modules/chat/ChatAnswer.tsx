@@ -1,4 +1,4 @@
-import { Canvas, computed, signal, Text, token, View, type Signal } from "nsh";
+import { Canvas, cleanup, computed, signal, Text, token, View, type Signal, type ViewRef } from "nsh";
 import { PanelAction } from "../../ui";
 import type { Translator } from "../../i18n";
 import type { Component, Surface } from "./CatalogView";
@@ -93,7 +93,7 @@ export function offlineBlock(row: AnswerRow) {
 }
 
 type DisplayRow = Pick<AnswerRow, "generation" | "edits"> & { answer: { block: Block } };
-export function ChatAnswer(props: { row: () => DisplayRow; t: Translator; readOnly?: boolean }) {
+export function ChatAnswer(props: { row: () => DisplayRow; t: Translator; readOnly?: boolean; onInputFocus?(node: ViewRef): () => void; onInputLayout?(): void }) {
   const block = () => props.row().answer.block;
   const initial = (id: string) => Object.hasOwn(block().inputs, id) ? block().inputs[id] : "1";
   const input = (id: string) => props.row().edits?.().get(id)?.text ?? initial(id);
@@ -126,12 +126,17 @@ export function ChatAnswer(props: { row: () => DisplayRow; t: Translator; readOn
           const accepted = answerFactor(text) === null ? trial()?.accepted ?? initial(c.id) : text;
           props.row().edits?.update(old => new Map(old).set(c.id, { text, accepted }));
         };
+        let editor: ViewRef | undefined;
+        let release: (() => void) | undefined;
+        cleanup(() => release?.());
+        const focus = () => { if (editor) release = props.onInputFocus?.(editor); };
         const finish = () => {
+          release?.();
           const current = trial();
           if (current && current.text !== current.accepted) change(current.accepted);
         };
-        return <View class="gap-1">
-          <CompositionInput label={c.label} value={input(c.id)} change={change} onBlur={finish} />
+        return <View class="gap-1" ref={node => { editor = node; }} onLayout={props.onInputLayout}>
+          <CompositionInput label={c.label} value={input(c.id)} change={change} onFocus={focus} onBlur={finish} />
           <If when={input(c.id) !== "" && answerFactor(input(c.id)) === null}>
             <Text class="text-xs text-destructive">{props.t("chat.panel.answer_factor")}</Text>
           </If>

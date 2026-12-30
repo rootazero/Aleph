@@ -381,3 +381,26 @@ test("Web List retains the same answer cell when tool rows and Markdown both cha
   expect(answerCommitKeys(prior, { ...next, key: "another" })).toBe(saved);
   expect(answerCommitKeys(prior, { keys: [] })).toEqual([]);
 });
+
+test("Web List retains the editor at the same index when both neighbors change", () => {
+  const edits = {};
+  const prior = { keys: ["local", "answer", "text"], key: "answer", edits };
+  const next = { keys: ["user", "answer", "history"], key: "answer", edits, source_seq: "24" };
+  expect(answerCommitKeys(prior, next)).toEqual(["local", "answer", "history"]);
+  const sharedTail = ["user", "answer", "text"];
+  expect(answerCommitKeys(prior, { ...next, keys: sharedTail })).toBe(sharedTail);
+  expect(answerCommitKeys(prior, { ...next, edits: {} })).toBe(next.keys);
+  expect(answerCommitKeys({ ...prior, source_seq: "18" }, next)).toBe(next.keys);
+});
+
+test("editor corrections use the observed offset only while following is interrupted", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(offset => writes.push(offset));
+  follow.resume(300);
+  follow.interrupt();
+  follow.adjustForEditor(-60);
+  follow.adjustForEditor(-400);
+  follow.resume(500);
+  follow.adjustForEditor(100);
+  expect(writes).toEqual([240, 0]);
+});

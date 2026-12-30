@@ -33,6 +33,8 @@ export type RenderedTranscript = {
 };
 
 function TranscriptItem(props: {
+  onInputFocus(node: ViewRef): () => void;
+  onInputLayout(): void;
   rendered: RenderedTranscript;
   t: Translator;
   sdk: PanelSdk;
@@ -191,7 +193,7 @@ function TranscriptItem(props: {
   );
   return (
     <If when={props.row()?.kind === "answer"} else={messageOrTool()}>
-      <ChatAnswer t={t} row={() => props.row() as AnswerRow} />
+      <ChatAnswer t={t} onInputFocus={props.onInputFocus} onInputLayout={props.onInputLayout} row={() => props.row() as AnswerRow} />
     </If>
   );
 }
@@ -404,14 +406,46 @@ export function TranscriptList(props: {
     frame = undefined;
     follow.pause();
   };
+  let editor: ViewRef | undefined;
+  let editorFrame: number | undefined;
+  const releaseEditor = () => {
+    editor = undefined;
+    if (editorFrame !== undefined) cancelAnimationFrame(editorFrame);
+    editorFrame = undefined;
+  };
+  cleanup(releaseEditor);
   const interrupt = () => {
+    releaseEditor();
     dragStart = undefined;
     allowResume = jumpPending = false;
     follow.interrupt();
     following.set(false);
     stop();
   };
+  const focusEditor = (node: ViewRef) => {
+    interrupt();
+    editor = node;
+    return () => { if (editor === node) releaseEditor(); };
+  };
+  // History may insert rows above the editor even with tail following interrupted.
+  const keepEditorVisible = () => {
+    if (!editor || editorFrame !== undefined) return;
+    editorFrame = requestAnimationFrame(() => {
+      editorFrame = undefined;
+      const node = editor;
+      if (!node || !list || paused()) return;
+      void Promise.all([list.measure(), node.measure()]).then(([viewport, body]) => {
+        if (editor !== node || !viewport || !body || paused()) return;
+        const y = body.pagePosition.y - viewport.pagePosition.y;
+        const bottom = viewport.bounds.size.height - props.dockHeight;
+        const lastTop = Math.max(props.topInset, bottom - body.bounds.size.height);
+        const delta = y - Math.max(props.topInset, Math.min(y, lastTop));
+        if (Math.abs(delta) >= 1) follow.adjustForEditor(delta);
+      });
+    });
+  };
   const jump = () => {
+    releaseEditor();
     stop();
     jumpPending = paused();
     follow.resume((contentHeight ?? 0) - viewportHeight, !jumpPending && !!list);
@@ -432,6 +466,7 @@ export function TranscriptList(props: {
   };
   const layout = () => {
     if (!list || !viewportHeight || contentHeight === undefined || paused()) return;
+    keepEditorVisible();
     const key = tail();
     const replaced = key !== measuredTail;
     measuredTail = key;
@@ -477,6 +512,7 @@ export function TranscriptList(props: {
     untracked(() => {
       if (session !== nextSession) {
         stop();
+        releaseEditor();
         follow.reset();
         expanded.set(new Map());
         following.set(true);
@@ -589,7 +625,7 @@ export function TranscriptList(props: {
     });
   });
   keymap.bind("escape", leaveFullscreen, { when: "always", passThrough: true });
-  const renderItem = (key: () => string) => <TranscriptItem rendered={props.rendered} t={props.t} bindBody={bindBody} layoutBody={layoutBody} row={() => {
+  const renderItem = (key: () => string) => <TranscriptItem onInputFocus={focusEditor} onInputLayout={keepEditorVisible} rendered={props.rendered} t={props.t} bindBody={bindBody} layoutBody={layoutBody} row={() => {
     const row = props.row(key())?.();
     if (row?.kind === "answer") props.rendered.answers.add(row);
     return row?.kind === "tool" && row.working && !props.showProgress() ? { ...row, working: false } : row;
@@ -681,7 +717,7 @@ export function TranscriptList(props: {
         }}
         onWheel={({ delta }) => {
           if (delta.y < 0) interrupt();
-          else if (delta.y > 0) allowResume = true;
+          else if (delta.y > 0) { releaseEditor(); allowResume = true; }
         }}
         onScrollDragStart={({ offset }) => { interrupt(); dragStart = offset.y; }}
         onScrollDragEnd={() => {

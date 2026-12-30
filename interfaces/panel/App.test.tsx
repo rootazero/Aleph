@@ -27892,12 +27892,19 @@ test("structured chat answer updates plain text, reorders and keeps the trial th
   expect(rpcParams(app, "chat.send").length).toBe(1);
 });
 
-test("structured chat answer keeps focus through tool history and final Markdown", async () => {
+for (const width of [1320, 390]) test(`structured chat answer keeps focus through tool history and final Markdown at ${width}`, async () => {
   const { block, revision, session_instance, run_id } = chatAnswerEvent("2", true).data;
   const answer = { block, revision, session_instance, run_id };
   const messages: object[] = [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }];
   const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", session_instance, messages, total: messages.length }) });
-  const app = await openChat(handlers);
+  const app = await openChat(handlers, { width, height: 844 });
+  const checkEditor = () => {
+    const input = app.layout("label:Quantity")!;
+    const list = app.layout("id:chat-transcript")!;
+    expect(input.y).toBeGreaterThanOrEqual(list.y);
+    expect(input.y + input.height).toBeLessThanOrEqual(Math.min(list.y + list.height, app.layout("id:chat-dock")!.y));
+  };
+  const markdown = width === 390 ? "Plain Markdown ".repeat(52).trim() : "Plain Markdown";
   await app.type("label:Message", "Estimate");
   await app.press("Send");
   await app.waitFor("Stop");
@@ -27916,16 +27923,51 @@ test("structured chat answer keeps focus through tool history and final Markdown
       await app.clear("label:Quantity");
       await app.type("label:Quantity", "32");
     }
+    checkEditor();
   }
   await app.host.send("aleph.event", chatAnswerEvent("2", true));
-  await app.host.send("aleph.event", chunk("Plain Markdown", 7));
-  messages.push({ role: "assistant", run_id, content: "Plain Markdown", source_seq: 24, answer });
+  await app.host.send("aleph.event", chunk(markdown, 7));
+  await app.wait(300);
+  checkEditor();
+  messages.push({ role: "assistant", run_id, content: markdown, source_seq: 24, answer });
   await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id, seq: 8 } });
   await app.waitFor("Stop", { state: "gone" });
-  await app.waitFor("Plain Markdown");
+  await app.waitFor("View result 3");
+  await app.waitFor(markdown);
+  await app.wait(600);
+  checkEditor();
+  expect(app.count("label:Quantity")).toBe(1);
   expect(app.value("label:Quantity")).toBe("32");
   await app.keyboard.press("backspace");
   expect(app.value("label:Quantity")).toBe("3");
+  if (width === 390) {
+    await app.scroll("id:chat-transcript", -100000);
+    await app.waitFor("text:Earlier answer");
+    await app.wait(300);
+    expect(app.layout("text:Earlier answer")!.y).toBeGreaterThanOrEqual(app.layout("id:chat-transcript")!.y);
+    await app.press("id:chat-bottom");
+    await app.waitFor(markdown);
+    expect(app.layout("label:Quantity")!.y).toBeLessThan(app.layout("id:chat-transcript")!.y);
+  }
+});
+
+test("structured chat answer releases the narrow editor on cancellation", async () => {
+  const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", session_instance: "one",
+    messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], total: 1 }) });
+  const app = await openChat(handlers, { width: 390, height: 844 });
+  await app.type("label:Message", "Estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chatAnswerEvent("1", false));
+  await app.waitFor("label:Quantity");
+  await app.type("label:Quantity", "2");
+  await app.press("Stop");
+  await app.waitUntil(() => rpcCalls(app, "chat.abort") === 1);
+  await app.host.send("aleph.event", { topic: "stream.run_error", data: { run_id: "r-1", seq: 1, error_code: "CANCELLED" } });
+  await app.waitFor("label:Quantity", { state: "gone" });
+  await app.type("label:Message", "next");
+  await app.keyboard.press("backspace");
+  expect(app.value("label:Message")).toBe("nex");
 });
 
 test("structured chat answer ignores ordinary Markdown and removes failed live controls", async () => {
