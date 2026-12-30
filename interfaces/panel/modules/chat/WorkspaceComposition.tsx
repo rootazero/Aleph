@@ -1,0 +1,176 @@
+import { computed, signal, Text, View, type JSX } from "nsh";
+import type { Translator } from "../../i18n";
+import { PanelAction, PanelInput } from "../../ui";
+import { TradeChart, type Viewport } from "./TradeChart";
+import type { CatalogRead, Component, Reference, Surface, catalogDraft } from "./CatalogView";
+import { canQuote, type Binding, type Range, type Selection } from "./workspaceSelection";
+
+type CurrentSource = CatalogRead["sources"][number] & { binding?: Binding; range?: Range };
+export type CatalogControls = {
+  interact?(): void; draft: ReturnType<typeof catalogDraft>; onReview(id: string): void; refresh(id: string, revision: string): void;
+};
+export type CompositionProps = {
+  t: Translator; surface: Surface; sources: CurrentSource[]; readOnly: boolean;
+} & ({ controls?: never; select(pick: Selection): void; open(source: Binding): void } |
+     { controls: CatalogControls; select?: never; open?: never });
+
+type Item = { component: Component; ref?: Reference; source?: CurrentSource };
+export function currentSource<T extends Omit<CurrentSource, "id">>(ref: Reference, source?: T): T | undefined {
+  const binding = source?.binding;
+  if (binding && (binding.session !== ref.key.session || binding.kind !== ref.key.kind ||
+    binding.id !== ref.key.id || binding.revision !== ref.revision)) return undefined;
+  return ref.available === true && source?.revision === ref.revision && source.key.session === ref.key.session &&
+    source.key.kind === ref.key.kind && source.key.id === ref.key.id ? source : undefined;
+}
+
+function supported(component: Component, version: number, ref?: Reference) {
+  if (version !== 1 && version !== 2) return false;
+  const kind = ref?.key.kind;
+  switch (component.type) {
+    case "input": case "design_selection": case "text": return true;
+    case "button": return component.action?.type === "send_to_chat" || component.action?.type === "save_inputs";
+    case "chart": case "table": return kind === "sheet" || kind === "simulation";
+    case "embed":
+      if (version !== 2) return false;
+      switch (component.role) {
+        case "grid": case "trend": return kind === "sheet";
+        case "paragraph": return kind === "document";
+        case "price_chart": case "risk_table": return kind === "simulation";
+        default: return false;
+      }
+    default: return false;
+  }
+}
+
+export function indexComposition(surface: Surface, sources: CurrentSource[]) {
+  const items = new Map<string, Item>();
+  const byId = new Map(sources.map(source => [source.id, source]));
+  const references = new Map<string, { ref: Reference; source?: CurrentSource }>();
+  let blocked = false;
+  for (const ref of surface.references) {
+    const source = currentSource(ref, byId.get(ref.id));
+    if (!source) blocked = true;
+    references.set(ref.id, { ref, source });
+  }
+  for (const component of surface.components) {
+    const link = "reference" in component ? references.get(component.reference) : undefined;
+    if (!supported(component, surface.catalog_version, link?.ref)) { blocked = true; continue; }
+    items.set(component.id, { component, ...link });
+  }
+  return { items, blocked: blocked || surface.layout.some(item => !items.has(item.id)) };
+}
+
+function SourceView(props: { t: Translator; reference: Reference; source?: CurrentSource; chart: boolean; readOnly: boolean; refresh?(id: string, revision: string): void }) {
+  const ref = () => props.reference;
+  const rows = () => props.source?.rows ?? [];
+  const next = signal("");
+  const selected = signal("");
+  const series = computed(() => rows().flatMap((row, i) => {
+    const value = row.at(-1);
+    if (!value?.trim() || !Number.isFinite(Number(value)) || Math.abs(Number(value)) > Number.MAX_SAFE_INTEGER) return [];
+    return [{ symbol: ref().key.kind === "simulation" ? row[0] : ref().key.id, timestamp: ref().key.kind === "simulation" ? row[1] : i + 1,
+      open: value, high: value, low: value, close: value, volume: "0" }];
+  }));
+  const symbols = computed(() => [...new Set(series().map(bar => bar.symbol))]);
+  const symbol = () => symbols().includes(selected()) ? selected() : symbols()[0];
+  function Chart() {
+    const viewport = signal<Viewport>({ end: null, count: 30 });
+    return <TradeChart t={props.t} series={true} bars={series().filter(bar => bar.symbol === symbol())} viewport={viewport()} lines={[]} limit="" readOnly={true}
+      onViewport={v => viewport.set(v)} onLines={() => {}} onPricePreview={() => {}} />;
+  }
+  return <View class="gap-1">
+    <Text class="text-xs text-muted-foreground">{props.t("chat.panel.catalog_version", { id: String(ref().key.id), revision: String(ref().revision) })}</Text>
+    <If when={!ref().available}>
+      <Text class="text-foreground">{props.t("chat.panel.catalog_hidden")}</Text>
+      <If when={!props.readOnly && !!props.refresh}>
+        <PanelInput accessibilityLabel={props.t("chat.panel.catalog_revision")} placeholder={props.t("chat.panel.catalog_enter_version")} value={next()} onChange={({value}) => next.set(value)} />
+        <PanelAction label={props.t("chat.panel.catalog_use_version")} disabled={!/^[1-9]\d*$/.test(next())} onPress={() => props.refresh?.(ref().id, next())} />
+      </If>
+    </If>
+    <If when={ref().available && !rows().length}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_no_data")}</Text></If>
+    <If when={rows().length > 0}>
+      <Text class="text-xs text-muted-foreground">{props.t("chat.panel.catalog_limit")}</Text>
+      <If when={props.chart}>
+        <Text class="text-xs text-muted-foreground">{series().length ? props.t("chat.panel.catalog_last") : props.t("chat.panel.catalog_empty_chart")}</Text>
+        <If when={ref().key.kind === "simulation" && series().length > 0}>
+          <Text class="text-foreground">{props.t("chat.panel.catalog_symbol", { symbol: String(symbol()) })}</Text>
+          <View class="flex-row flex-wrap gap-1">
+            <Each of={symbols()} key={s => s}>{s => <PanelAction label={s()} onPress={() => selected.set(s())} />}</Each>
+          </View>
+        </If>
+        <If when={series().length > 0}>
+          <Each of={[JSON.stringify([ref().key, ref().revision, symbol()])]} key={id => id}>{() => <Chart />}</Each>
+        </If>
+      </If>
+      <If when={!props.chart}>
+        <Each of={rows()}>{row => <View class="flex-row border-b border-border gap-1">
+          <Each of={row()}>{cell => <Text class="flex-1 text-xs text-foreground">{cell()}</Text>}</Each>
+        </View>}</Each>
+      </If>
+    </If>
+  </View>;
+}
+
+export function WorkspaceComposition(props: CompositionProps): JSX.Element {
+  const index = computed(() => indexComposition(props.surface, props.sources));
+  const draft = () => props.controls?.draft;
+  const layout = () => draft()?.layout() ?? props.surface.layout;
+  const inputs = () => draft()?.inputs() ?? props.surface.inputs;
+  const locked = () => props.readOnly || !props.surface.complete || !draft() || draft()?.busy() === true;
+  const canReview = () => !locked() && !draft()?.dirty() && !index().blocked;
+  function ItemView(p: { item: Item }) {
+    const c = p.item.component;
+    const label = () => "label" in p.item.component ? p.item.component.label : "";
+    const current = () => index().items.get(c.id);
+    const active = () => !locked() && current()?.component.type === c.type;
+    switch (c.type) {
+      case "text": return <Text class="text-foreground">{p.item.component.type === "text" ? p.item.component.text : ""}</Text>;
+      case "input": return <View class="gap-1"><Text class="text-foreground">{label()}</Text>
+        <PanelInput accessibilityLabel={label()} disabled={locked()} value={Object.hasOwn(inputs(), c.id) ? inputs()[c.id] : ""}
+          onFocus={props.controls?.interact} onChange={({value}) => { if (active()) draft()?.input(c.id, value); }} /></View>;
+      case "design_selection": return <View class="flex-row flex-wrap gap-1">
+        <Each of={p.item.component.type === "design_selection" ? p.item.component.options : []}>{option => <PanelAction label={(inputs()[c.id] === option() ? "✓ " : "") + option()}
+          disabled={locked()} onPress={() => { if (active()) draft()?.input(c.id, option()); }} />}</Each></View>;
+      case "button": return <PanelAction label={props.t("chat.panel.catalog_review", { label: label() })}
+        disabled={!canReview()} onPress={() => { if (active() && canReview()) props.controls?.onReview(c.id); }} />;
+      case "table": case "chart": case "embed": {
+        const binding = () => props.open && current()?.source?.binding;
+        function selection(): Selection | undefined {
+          const source = binding(), range = current()?.source?.range;
+          if (!source || !range || props.readOnly || !props.surface.complete) return;
+          const pick = { source, component: c.id, range };
+          return canQuote(pick, source) ? pick : undefined;
+        }
+        return <View class="gap-1">
+          <If when={p.item.source || c.type !== "embed"}>
+            <SourceView t={props.t} reference={p.item.ref!} source={p.item.source} readOnly={locked() || c.type === "embed"}
+              chart={c.type === "chart" || (c.type === "embed" && c.role === "trend")} refresh={props.controls?.refresh} />
+          </If>
+          <If when={!p.item.source && c.type === "embed"}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_hidden")}</Text></If>
+          <If when={binding() && props.surface.complete}><View class="flex-row flex-wrap gap-1">
+            <PanelAction label={props.t("chat.panel.catalog_open_source")} onPress={() => { const b = binding(); if (b && props.surface.complete) props.open?.(b); }} />
+            <If when={selection()}><PanelAction label={props.t("chat.panel.catalog_select_range")}
+              onPress={() => { const pick = selection(); if (pick) props.select?.(pick); }} /></If>
+          </View></If>
+        </View>;
+      }
+    }
+  }
+  function identity(item: Item) {
+    const c = item.component;
+    return JSON.stringify([c.id, c.type, c.type === "embed" ? c.role : undefined,
+      item.ref?.id, item.ref?.key, item.ref?.revision, item.source?.binding, props.readOnly]);
+  }
+  return <View class="gap-3">
+    <Text class="font-bold text-foreground">{props.surface.surface_kind === "form" ? props.t("chat.panel.catalog_form") : props.t("chat.panel.catalog_dashboard")}{props.surface.complete ? "" : props.t("chat.panel.catalog_generating")}</Text>
+    <If when={!layout().length}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_empty")}</Text></If>
+    <Each of={layout()} key={x => x.id}>{(item, position) => <View class="gap-1">
+      <View class="flex-row flex-wrap items-center gap-2"><Text class="flex-1 text-xs text-muted-foreground">{item().parent ? item().parent + " / " : ""}{item().id}</Text>
+        <If when={!locked() && index().items.has(item().id)}><PanelAction label={props.t("chat.panel.catalog_up")} disabled={position() === 0} onPress={() => draft()?.stage({ op: "move_component", ...item(), index: position() - 1 })} />
+          <PanelAction label={props.t("chat.panel.catalog_down")} disabled={position() === layout().length - 1} onPress={() => draft()?.stage({ op: "move_component", ...item(), index: position() + 1 })} /></If>
+      </View>
+      <If when={!index().items.has(item().id)}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_hidden")}</Text></If>
+      <Each of={index().items.has(item().id) ? [index().items.get(item().id)!] : []} key={identity}>{entry => <ItemView item={entry()} />}</Each>
+    </View>}</Each>
+  </View>;
+}

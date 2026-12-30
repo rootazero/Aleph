@@ -649,3 +649,91 @@ test("duplicate confirmation only dispatches once", async () => {
   await Promise.all([confirm(), confirm()]);
   expect(sent).toBe(1);
 });
+
+test("composition reorder preserves state across repeated projections and clears revoked drafts", async () => {
+  const fixture = await survey();
+  const { app, state, change, sent } = fixture;
+  state.unsupported = false;
+  state.editable = true;
+  fixture.body = { ...surface, catalog_version: 2 };
+  await app.press("survey");
+  await app.waitFor("label:Name");
+  await app.type("label:Name", "private");
+  const value = app.value("label:Name");
+  await app.compose("label:Name", "zhong");
+  fixture.body = { ...fixture.body, layout: [...surface.layout].reverse() };
+  for (let i = 0; i < 2; i++) {
+    const before = fixture.reads.length;
+    await change();
+    await app.waitUntil(() => fixture.reads.length > before);
+    expect(app.value("label:Name")).toBe(value);
+  }
+  state.editable = false;
+  state.revision = "2";
+  await change();
+  await app.waitFor("survey · v2");
+  expect(app.value("label:Name")).toBe("Ada");
+  expect(sent).toEqual([]);
+});
+
+test("composition masks unknown and revoked embeds and replaces same-id controls", async () => {
+  const fixture = await survey(540);
+  const { app, state, ref, change, sent } = fixture;
+  state.unsupported = false;
+  state.editable = true;
+  fixture.body = { ...surface, catalog_version: 2, layout: [{ id: "name" }], references: [ref],
+    components: [{ id: "name", type: "embed", role: "grid", reference: ref.id }] };
+  fixture.rows = [["private row"]];
+  await app.press("survey");
+  await app.waitFor("private row");
+  state.revision = "2";
+  fixture.body = { ...fixture.body, components: [{ id: "name", type: "embed", role: "future", reference: ref.id }] } as unknown as Surface;
+  await change();
+  await app.waitFor("survey · v2");
+  expect(app.shows("private row")).toBe(false);
+  state.revision = "3";
+  fixture.body = surface;
+  await change();
+  await app.waitFor("label:Name");
+  await app.type("label:Name", "secret");
+  state.revision = "4";
+  fixture.body = { ...surface, inputs: {}, layout: [{ id: "name" }], components: [{ id: "name", type: "text", text: "Replaced" }] };
+  await change();
+  await app.waitFor("Replaced");
+  expect(app.shows("label:Name")).toBe(false);
+  expect(sent).toEqual([]);
+});
+
+test("composition retains only local input on a newer layout-only revision", async () => {
+  const fixture = await survey();
+  const { app, state, change, sent, edits } = fixture;
+  state.unsupported = false;
+  state.editable = true;
+  fixture.body = { ...surface, catalog_version: 2 };
+  await app.press("survey");
+  await app.waitFor("label:Name");
+  await app.type("label:Name", "draft");
+  const value = app.value("label:Name");
+  state.revision = "2";
+  fixture.body = { ...fixture.body, layout: [...surface.layout].reverse() };
+  await change();
+  await app.waitFor("survey · v2");
+  expect(app.value("label:Name")).toBe(value);
+  await app.keyboard.press("Backspace");
+  expect(app.value("label:Name")).toBe(value!.slice(0, -1));
+  state.revision = "3";
+  fixture.body = { ...fixture.body, layout: surface.layout, inputs: { name: "remote" } };
+  await change();
+  await app.waitFor("survey · v3");
+  expect(app.value("label:Name")).toBe("remote");
+  expect(edits).toEqual([]);
+  expect(sent).toEqual([]);
+});
+
+test("catalogDraft never restores a private input into a replacement control", () => {
+  const draft = catalogDraft(surface);
+  draft.restore({ ...surface, inputs: {}, components: [{ id: "name", type: "design_selection", options: ["private"] }] },
+    [{ op: "set_input", id: "name", value: "private" }]);
+  expect(draft.inputs()).toEqual({});
+  expect(draft.dirty()).toBe(false);
+});

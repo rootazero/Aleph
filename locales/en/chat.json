@@ -859,6 +859,8 @@
     "trade_cursor_value": "Cursor value",
     "trade_cursor_price": "Cursor reference price",
     "catalog_expired": "Confirmation expired. Review again.",
+    "catalog_open_source": "Open source",
+    "catalog_select_range": "Select source range",
     "catalog_hidden": "Source permissions or version changed. Data is hidden.",
     "catalog_revision": "New source version",
     "catalog_enter_version": "Enter a version number to use",

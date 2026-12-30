@@ -1,20 +1,21 @@
 import { resolveMessage, type MessageRef, type Translator } from "../../i18n";
 import { batch, cleanup, Clipboard, effect, Scroll, signal, Text, View } from "nsh";
 import { covers, createReadQueue, isRevision, type Change } from "./workspaceReads";
-import { PanelAction, PanelInput } from "../../ui";
+import { PanelAction } from "../../ui";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
-import { TradeChart, type Viewport } from "./TradeChart";
+import { WorkspaceComposition, currentSource, type CatalogControls } from "./WorkspaceComposition";
 import type { CatalogKey as Key, CatalogOp, CatalogReview, CatalogSend, SheetMemory } from "./workbenchDraft";
 
-type SourceKey = { session: string; kind: "sheet" | "simulation"; id: string };
-type Reference = { id: string; key: SourceKey; revision: string; available: boolean };
+type SourceKey = { session: string; kind: "sheet" | "simulation" | "document" | "design_draft" | "evidence"; id: string };
+export type Reference = { id: string; key: SourceKey; revision: string; available: boolean };
 type Source = { key: SourceKey; revision: string; rows: string[][] };
 type Placement = { id: string; parent?: string };
-type Component = { id: string } & ({ type: "text"; text: string } | { type: "table" | "chart"; reference: string }
+export type Component = { id: string } & ({ type: "text"; text: string } | { type: "table" | "chart"; reference: string }
+  | { type: "embed"; reference: string; role: "grid" | "trend" | "paragraph" | "price_chart" | "risk_table" | "diagnostic" | "diff" | "verification" | "design" }
   | { type: "input"; label: string } | { type: "design_selection"; options: string[] }
   | { type: "button"; label: string; action: { type: "send_to_chat" | "save_inputs"; fields: string[] } });
-export type Surface = { kind: "surface"; catalog_version: 1; surface_kind: "dashboard" | "form"; complete: boolean;
+export type Surface = { kind: "surface"; catalog_version: 1 | 2; surface_kind: "dashboard" | "form"; complete: boolean;
   layout: Placement[]; inputs: Record<string, string>; references: Reference[]; components: Component[] };
 type Unsupported = { kind: "unsupported_surface"; catalog_version: number; original_document: string };
 type Projection = { document: { key: Key; revision: string; body: Surface | Unsupported }; session_instance: string; can_edit: boolean; sources: (Source & { id: string })[] };
@@ -31,7 +32,7 @@ function watch(sdk: PanelSdk, key: Key, notify: (change: Change) => void) {
   return sdk.on("workbench.changed", ({ topic, data }) => {
     const event = data as Change;
     if (topic === "workbench.changed" && event?.session_key === key.session &&
-      (matches(key, event) || event.kind === "sheet" || event.kind === "simulation")) notify(event);
+      (matches(key, event) || event.kind === "sheet" || event.kind === "simulation" || event.kind === "document" || event.kind === "design_draft" || event.kind === "evidence")) notify(event);
   });
 }
 class InvalidProjection extends Error {}
@@ -52,8 +53,16 @@ export async function readCatalog(sdk: PanelSdk, key: Key): Promise<CatalogRead>
 }
 type Preview = CatalogReview["preview"] & { review?: CatalogReview };
 export function visibleRows(ref: Reference, source?: Source) {
-  return ref.available && source?.revision === ref.revision && source.key.session === ref.key.session &&
-    source.key.kind === ref.key.kind && source.key.id === ref.key.id ? source.rows : [];
+  return currentSource(ref, source)?.rows ?? [];
+}
+
+function onlyReordered(before: Surface, after: Surface) {
+  const { layout, ...original } = before;
+  const { layout: next, ...updated } = after;
+  if (layout.length !== next.length || !next.some((item, i) => item.id !== layout[i].id)) return false;
+  const parents = new Map(layout.map(item => [item.id, item.parent]));
+  return next.every(item => parents.has(item.id) && parents.get(item.id) === item.parent) &&
+    JSON.stringify(original) === JSON.stringify(updated);
 }
 
 export function catalogDraft(initial: Surface, changed?: (ops: CatalogOp[]) => void) {
@@ -63,16 +72,20 @@ export function catalogDraft(initial: Surface, changed?: (ops: CatalogOp[]) => v
   const busy = signal(false);
   const dirty = signal(false);
   let ops: CatalogOp[] = [];
+  let previous = initial;
   const invalidate = () => { if (preview()) preview.set(null); };
+  function move(positions: Placement[], op: Extract<CatalogOp, { op: "move_component" }>) {
+    const next = positions.filter(x => x.id !== op.id);
+    next.splice(op.index, 0, { id: op.id, parent: op.parent });
+    return next;
+  }
   function stage(op: CatalogOp) {
     invalidate();
     if (op.op === "set_input") {
       inputs.set({ ...inputs(), [op.id]: op.value });
       ops = ops.filter(x => x.op !== "set_input" || x.id !== op.id);
     } else if (op.op === "move_component") {
-      const next = layout().filter(x => x.id !== op.id);
-      next.splice(op.index, 0, { id: op.id, parent: op.parent });
-      layout.set(next);
+      layout.set(move(layout(), op));
     }
     ops = [...ops, op];
     dirty.set(true);
@@ -82,8 +95,24 @@ export function catalogDraft(initial: Surface, changed?: (ops: CatalogOp[]) => v
   return { layout, inputs, preview, busy, dirty, canConfirm, invalidate, stage,
     input(id: string, value: string) { stage({ op: "set_input", id, value }); },
     restore(surface: Surface, pending: CatalogOp[] = []) {
-      invalidate(); ops = []; dirty.set(false); inputs.set(surface.inputs); layout.set(surface.layout);
-      for (const op of pending) stage(op);
+      invalidate();
+      const prior = previous;
+      previous = surface;
+      ops = pending;
+      if (pending.length) {
+        const oldTypes = new Map(prior.components.map(c => [c.id, c.type]));
+        const types = new Map(surface.components.map(c => [c.id, c.type]));
+        ops = pending.filter(op => op.op !== "set_input" ||
+          (oldTypes.get(op.id) === types.get(op.id) && (types.get(op.id) === "input" || types.get(op.id) === "design_selection")));
+        if (ops.length !== pending.length) changed?.(ops);
+      }
+      const values = { ...surface.inputs };
+      let positions = surface.layout;
+      for (const op of ops) {
+        if (op.op === "set_input") Object.defineProperty(values, op.id, { value: op.value, enumerable: true, configurable: true });
+        if (op.op === "move_component") positions = move(positions, op);
+      }
+      dirty.set(!!ops.length); inputs.set(values); layout.set(positions);
     },
     review(value: Preview) { if (!dirty() && !busy()) preview.set(value); },
     async confirm(check: () => Promise<Preview>, dispatch: (p: Preview) => Promise<void>) {
@@ -101,87 +130,8 @@ export function catalogDraft(initial: Surface, changed?: (ops: CatalogOp[]) => v
 }
 
 type Draft = ReturnType<typeof catalogDraft>;
-function SourceView(props: { t: Translator; component: Extract<Component, { reference: string }>; surface: Surface; sources: CatalogRead["sources"]; readOnly: boolean; refresh(id: string, revision: string): void }) {
-  const ref = () => props.surface.references.find(r => r.id === props.component.reference)!;
-  const rows = () => visibleRows(ref(), props.sources.find(s => s.id === ref().id));
-  const next = signal("");
-  const selected = signal("");
-  const series = () => rows().flatMap((row, i) => {
-    const value = row.at(-1);
-    if (!value?.trim() || !Number.isFinite(Number(value)) || Math.abs(Number(value)) > Number.MAX_SAFE_INTEGER) return [];
-    return [{ symbol: ref().key.kind === "simulation" ? row[0] : ref().key.id, timestamp: ref().key.kind === "simulation" ? row[1] : i + 1,
-      open: value, high: value, low: value, close: value, volume: "0" }];
-  });
-  const symbols = () => [...new Set(series().map(bar => bar.symbol))];
-  const symbol = () => symbols().includes(selected()) ? selected() : symbols()[0];
-  function Chart() {
-    const viewport = signal<Viewport>({ end: null, count: 30 });
-    return <TradeChart t={props.t} series={true} bars={series().filter(bar => bar.symbol === symbol())} viewport={viewport()} lines={[]} limit="" readOnly={true}
-      onViewport={v => viewport.set(v)} onLines={() => {}} onPricePreview={() => {}} />;
-  }
-  return <View class="gap-1">
-    <Text class="text-xs text-muted-foreground">{props.t("chat.panel.catalog_version", { id: String(ref().key.id), revision: String(ref().revision) })}</Text>
-    <If when={!ref().available}>
-      <Text class="text-foreground">{props.t("chat.panel.catalog_hidden")}</Text>
-      <If when={!props.readOnly}>
-        <PanelInput accessibilityLabel={props.t("chat.panel.catalog_revision")} placeholder={props.t("chat.panel.catalog_enter_version")} value={next()} onChange={({value}) => next.set(value)} />
-        <PanelAction label={props.t("chat.panel.catalog_use_version")} disabled={!/^[1-9]\d*$/.test(next())} onPress={() => props.refresh(ref().id, next())} />
-      </If>
-    </If>
-    <If when={ref().available && !rows().length}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_no_data")}</Text></If>
-    <If when={rows().length > 0}>
-      <Text class="text-xs text-muted-foreground">{props.t("chat.panel.catalog_limit")}</Text>
-      <If when={props.component.type === "chart"}>
-        <Text class="text-xs text-muted-foreground">{series().length ? props.t("chat.panel.catalog_last") : props.t("chat.panel.catalog_empty_chart")}</Text>
-        <If when={ref().key.kind === "simulation" && series().length > 0}>
-          <Text class="text-foreground">{props.t("chat.panel.catalog_symbol", { symbol: String(symbol()) })}</Text>
-          <View class="flex-row flex-wrap gap-1">
-            <Each of={symbols()} key={s => s}>{s => <PanelAction label={s()} onPress={() => selected.set(s())} />}</Each>
-          </View>
-        </If>
-        <If when={series().length > 0}>
-          <Each of={[JSON.stringify([ref().key, ref().revision, symbol()])]} key={id => id}>{() => <Chart />}</Each>
-        </If>
-      </If>
-      <If when={props.component.type === "table"}>
-        <Each of={rows()}>{row => <View class="flex-row border-b border-border gap-1">
-          <Each of={row()}>{cell => <Text class="flex-1 text-xs text-foreground">{cell()}</Text>}</Each>
-        </View>}</Each>
-      </If>
-    </If>
-  </View>;
-}
-
-export function CatalogView(props: { interact?(): void; t: Translator; surface: Surface; draft: Draft; readOnly: boolean; onReview(id: string): void;
-  sources: CatalogRead["sources"]; refresh(id: string, revision: string): void }) {
-  const draft = props.draft;
-  const locked = () => props.readOnly || !props.surface.complete || draft.busy();
-  const component = (id: string) => props.surface.components.find(c => c.id === id)!;
-  function Item(p: { id: string }) {
-    const c = component(p.id);
-    switch (c.type) {
-      case "text": return <Text class="text-foreground">{c.text}</Text>;
-      case "input": return <View class="gap-1"><Text class="text-foreground">{c.label}</Text>
-        <PanelInput accessibilityLabel={c.label} disabled={locked()} value={Object.hasOwn(draft.inputs(), c.id) ? draft.inputs()[c.id] : ""}
-          onFocus={props.interact} onChange={({value}) => draft.input(c.id, value)} /></View>;
-      case "design_selection": return <View class="flex-row flex-wrap gap-1">
-        <Each of={c.options}>{option => <PanelAction label={(draft.inputs()[c.id] === option() ? "✓ " : "") + option()}
-          disabled={locked()} onPress={() => draft.input(c.id, option())} />}</Each></View>;
-      case "table": case "chart": return <SourceView t={props.t} component={c} surface={props.surface} sources={props.sources} readOnly={locked()} refresh={props.refresh} />;
-      case "button": return <PanelAction label={props.t("chat.panel.catalog_review", { label: String(c.label) })} disabled={locked() || draft.dirty() || props.surface.references.some(r => !r.available)} onPress={() => props.onReview(c.id)} />;
-    }
-  }
-  return <View class="gap-3">
-    <Text class="font-bold text-foreground">{props.surface.surface_kind === "form" ? props.t("chat.panel.catalog_form") : props.t("chat.panel.catalog_dashboard")}{props.surface.complete ? "" : props.t("chat.panel.catalog_generating")}</Text>
-    <If when={!draft.layout().length}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_empty")}</Text></If>
-    <Each of={draft.layout()} key={x => x.id}>{(item, index) => <View class="gap-1">
-      <View class="flex-row items-center gap-2"><Text class="flex-1 text-xs text-muted-foreground">{item().parent ? item().parent + " / " : ""}{item().id}</Text>
-        <If when={!locked()}><PanelAction label={props.t("chat.panel.catalog_up")} disabled={index() === 0} onPress={() => draft.stage({ op: "move_component", ...item(), index: index() - 1 })} />
-          <PanelAction label={props.t("chat.panel.catalog_down")} disabled={index() === draft.layout().length - 1} onPress={() => draft.stage({ op: "move_component", ...item(), index: index() + 1 })} /></If>
-      </View>
-      <Each of={[component(item().id)]} key={c => JSON.stringify(c)}>{c => <Item id={c().id} />}</Each>
-    </View>}</Each>
-  </View>;
+export function CatalogView(props: CatalogControls & { t: Translator; surface: Surface; readOnly: boolean; sources: CatalogRead["sources"] }) {
+  return <WorkspaceComposition t={props.t} surface={props.surface} sources={props.sources} readOnly={props.readOnly} controls={props} />;
 }
 
 export function catalogMemory(sdk: PanelSdk, session: string, project: string | undefined, id: string) {
@@ -332,10 +282,10 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
         clear(); memory = undefined; load(); return [];
       }
       const seen: Change[] = [{ ...root, revision }];
+      const sources = new Map(read.sources.map(source => [source.id, source]));
       if (body.kind === "surface") for (const ref of body.references) {
-        const source = read.sources.find(item => item.id === ref.id);
-        if (ref.available && source?.revision === ref.revision && source.key.session === ref.key.session &&
-          source.key.kind === ref.key.kind && source.key.id === ref.key.id) {
+        const source = currentSource(ref, sources.get(ref.id));
+        if (source) {
           seen.push({ session_key: source.key.session, kind: source.key.kind, id: source.key.id, revision: source.revision });
         }
       }
@@ -392,12 +342,20 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
         }
       }
       const local = slot.catalog ??= { revision, ops: [] };
-      if (!local.ops.length) local.revision = revision;
+      const editing = draft();
+      // A confirmed layout-only revision cannot overwrite any of these input fields.
+      if (!local.ops.length || (previous && previous.document.revision === local.revision && revision !== local.revision &&
+        writable(previous) && writable(read) && editing && !editing.busy() && !editing.preview() &&
+        !pending() && !local.pending && !local.unknownSend && !sending() && !conflict() && !invalidSources.size &&
+        local.ops.every(op => op.op === "set_input") && priorBody?.kind === "surface" && body.kind === "surface" &&
+        body.references.every(ref => currentSource(ref, sources.get(ref.id))) && onlyReordered(priorBody, body))) {
+        local.revision = revision;
+      }
       batch(() => {
         pending.set(!!local.pending); attempt.set(local.unknownSend);
         conflict.set(local.revision !== revision);
         state.set(hideInvalidSources(read));
-        if (body.kind !== "surface" || body.catalog_version !== 1) {
+        if (body.kind !== "surface" || (body.catalog_version !== 1 && body.catalog_version !== 2)) {
           draft.set(null);
           message.set({ key: "chat.panel.catalog_unsupported", args: { version: String(body.catalog_version) } });
           return;

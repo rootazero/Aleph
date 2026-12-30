@@ -846,6 +846,8 @@
     "trade_cursor_value": "光标数值",
     "trade_cursor_price": "光标参考价",
     "catalog_expired": "确认已失效，请重新核对",
+    "catalog_open_source": "打开来源",
+    "catalog_select_range": "选择来源范围",
     "catalog_hidden": "来源权限或版本已变化，数据已隐藏",
     "catalog_revision": "来源新版本",
     "catalog_enter_version": "输入要采用的版本号",

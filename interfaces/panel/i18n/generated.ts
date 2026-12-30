@@ -1085,6 +1085,7 @@ export type Args = {
   "chat.panel.catalog_no_fields": undefined;
   "chat.panel.catalog_not_sent": undefined;
   "chat.panel.catalog_open": undefined;
+  "chat.panel.catalog_open_source": undefined;
   "chat.panel.catalog_query": undefined;
   "chat.panel.catalog_receipt": undefined;
   "chat.panel.catalog_refresh": undefined;
@@ -1095,6 +1096,7 @@ export type Args = {
   "chat.panel.catalog_save": undefined;
   "chat.panel.catalog_save_to": undefined;
   "chat.panel.catalog_save_unknown": undefined;
+  "chat.panel.catalog_select_range": undefined;
   "chat.panel.catalog_send_to": undefined;
   "chat.panel.catalog_send_unknown": undefined;
   "chat.panel.catalog_sending": undefined;
@@ -12784,6 +12786,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "打开已保存的表单或仪表盘";
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.catalog_open_source":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Open source";
+          case "zh-Hans": return "打开来源";
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.catalog_query":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -12852,6 +12861,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Save outcome unknown. Retry using the original request ID.";
           case "zh-Hans": return "保存结果未知，可按原请求号重试";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.catalog_select_range":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select source range";
+          case "zh-Hans": return "选择来源范围";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.catalog_send_to":
