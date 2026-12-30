@@ -1,5 +1,7 @@
 # macOS 工作台 M0 实测
 
+仅复测 M1 时，先完成“固定环境与提交”，然后跳至[结构化回答复测](#结构化回答复测)。下文 M0 的连续操作要求仅适用于 M0。
+
 本流程只给出复现方法。Desktop IPC 本机窗口和 Gateway 配对的 Chrome 分开判定，Windows 另需硬件加速交互桌面。[宿主边界](../../docs/reference/DESKTOP_SHELL.md)与[功能入口](../../docs/reference/FEATURE_LOCATOR.md#对话右栏工作台)供人工核对。
 
 ## 固定环境与提交
@@ -265,3 +267,76 @@ Write-Output "workbench=$workbenchRustCode bridge=$bridgeCode"
 ```
 
 `e219de1947` 分别通过 26 项和 1 项。各批测试与显示设备复查见[交接记录](../../docs/reference/INTELLIGENT_UI_MACOS.md#windows-test-追加验证12-月-30-日)。
+
+## 结构化回答复测
+
+版本与历史结果见 [M1 开发记录](../../docs/reference/INTELLIGENT_UI_ANSWERS.md)。在干净工作树使用 `d730cb6b83` 的观测器，沿用上面的 Bash、NSH Web 组件、Python 环境、Node、Swift、系统 Chrome 与测试桌面权限。Python 测试还调用 Node，矩阵依赖 `websockets`，像素检查依赖 Pillow。保留 `PYTHONPATH`，不要关闭 Python 断言。运行完整 `qa/workbench` 套件时，另记依赖 Windows Chrome、OCR、Noto Sans SC 或 UIA 的跳过项。先跑不启动宿主的检查。
+
+```bash
+export RUSTC_WRAPPER='' CARGO_BUILD_JOBS=2 CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+python3 -m unittest discover -s qa -p test_workbench_docs.py
+python3 -m unittest discover -s qa/workbench -p test_catalog_matrix.py
+python3 -m unittest discover -s qa/workbench -p test_chat_answer.py
+node --test interfaces/panel/web/host.test.mjs
+cargo test --locked -p aleph-protocol --lib workbench::answer
+nsh test interfaces/panel/modules/chat/ChatAnswer.test.tsx
+nsh test interfaces/panel/modules/chat/CatalogView.test.tsx
+```
+
+在独立 Windows 测试工作树按上节准备 Rust 环境，检出 `4490002787`，确认 PowerShell 中 `Test-Path Env:RUST_MIN_STACK` 为假。依次复测单例和原筛选组。每次检查 `$LASTEXITCODE`、通过数、忽略数和子进程退出状态。换提交需另记数据。
+
+```powershell
+cargo test --locked -p alephcore --lib workbench_catalog_requires_live_negotiated_root_across_tool_owner -- --nocapture --test-threads=2
+cargo test --locked -p alephcore --lib -- workbench chat_answer history_answers answer_stamp guarded_answer run_meta workspace_document chat_presentation catalog_version_matrix registry_schema_bytes_ratchet catalog_description_bytes_ratchet --nocapture --test-threads=2
+```
+
+回到 macOS 的同一 Bash 会话，以下命令按旧、新两套版本各自构建配套生产归档。`--version` 指定预期行为，不能把新版 Core 传 1 当成旧版。归档输入应有完整 Git 历史。各场景单独运行并保留退出码，失焦或失败先保留现场，后续独立场景另起记录。
+
+生产归档拒绝外部编译覆盖。先清除上面仅用于测试的三个变量，保留并发限制。
+
+```bash
+unset CARGO_PROFILE_TEST_DEBUG CARGO_PROFILE_DEV_DEBUG CARGO_INCREMENTAL
+mkdir -p target/qa/m1
+answers=$(mktemp -d target/qa/m1/pair.XXXXXXXX)
+v1=$(git rev-parse 756180f2f4^{commit})
+v2=$(git rev-parse 17cdb814d8^{commit})
+git rev-parse HEAD > "$answers/observer.commit"
+for rev in "$v1" "$v2"
+do
+  mkdir "$answers/$rev"
+  python3 - "$rev" "$answers/$rev" <<'PY'
+import sys
+from pathlib import Path
+import adaptive
+rev = adaptive.resolve(sys.argv[1])
+source = adaptive.archive(rev, Path(sys.argv[2]).resolve())
+adaptive.prepare_mac_release(source, rev)
+adaptive.mac_build(source, rev, None)
+PY
+done
+```
+
+```bash
+for version in 1 2
+do
+  rev=$v1
+  if test "$version" = 2; then rev=$v2; fi
+  probe=(python3 qa/workbench/chat_answer.py --archive "$answers/$rev" --version "$version")
+  "${probe[@]}" --host macos
+  for width in 390 1320
+  do
+    for locale in zh-Hans en-US
+    do
+      "${probe[@]}" --host web --width "$width" --locale "$locale"
+    done
+  done
+done
+```
+
+[探针](chat_answer.py)每次打印独立的 `target/qa/m1/answer-*`。对照 `report.json`、两次 `history-*.json`、终态及截图。旧版须三次明确拒绝未知 `present_answer`，无回答块。新版回执修订应为 1、1、2，仅两次有效快照。核对输入节点与焦点、表值、折线归零和恢复、历史同一轮及伪控件文字。Web 要求一次发送，桌面 `send_attempts=null` 表示未观测。两版均需检查退出码、`errors` 和 `automated_checks_passed`。新版完成自动检查仍为 `diagnostic=true`、`passed=false`，需人工复核。此探针不覆盖独立无工具回答、系统输入法候选窗或性能验收。
+
+另行串行运行跨版本目录检查。它另建调试 Core，交叉两版生产宿主并单测显式授权，未启动 GUI。核对 `matrix.json` 中两组服务端、各两组客户端、两通道实际协商及协议结果。必须退出 0 且 `status=passed`，退出 2 的 `pending-production-v2` 仍待补证。
+
+```bash
+python3 qa/workbench/adaptive.py matrix --before "$v1" --after "$v2" --out "$answers/matrix"
+```

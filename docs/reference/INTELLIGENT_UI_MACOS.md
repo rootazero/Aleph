@@ -1,6 +1,8 @@
 # macOS 智能界面 M0 交接记录
 
-**M0 未通过，没有合格交接提交。** `feat/intelligent-ui-macos` 已修复 Web 选字提示遮挡。Desktop IPC 和 Gateway Web 六批采集完整，四组同端比较中仅 Web 集成起点对候选通过。原生缺客户端收件证据，拖拽未证实达标，系统输入法仍缺三组，Web 重连后会话草稿为空，Windows 硬件复测未完成。M1–M5 未启动，分支未合并、未推送。[路线图](../superpowers/plans/2026-12-29-intelligent-ui-roadmap.md)的门槛不变。
+后续[结构化回答开发记录](INTELLIGENT_UI_ANSWERS.md)单列 M1 的版本、实机故障和待验项。后置受阻验证不改变本页结论。
+
+**M0 未通过，没有合格交接提交。** `feat/intelligent-ui-macos` 已修复 Web 选字提示遮挡。Desktop IPC 和 Gateway Web 六批采集完整，四组同端比较中仅 Web 集成起点对候选通过。原生缺客户端收件证据，拖拽未证实达标，系统输入法仍缺三组，Web 重连后会话草稿为空，Windows 硬件复测未完成。本批 M0 记录形成时 M1–M5 尚未启动，分支未合并、未推送。[路线图](../superpowers/plans/2026-12-29-intelligent-ui-roadmap.md)的门槛不变。
 
 ## 实测对象与复现
 
@@ -140,4 +142,4 @@ Windows NSH 工作区测试从 `134e803fc6` 启动，运行中更新到 `e219de1
 
 1. 按[操作手册](../../qa/workbench/MACOS.md)在隔离 Chrome 前台确认输入源、首选词和实际组合事件，重跑系统输入法两种语言与宽度的确认和取消。失焦、输入源变化或没有预编辑时停止并留证。
 2. 为原生客户端补可核实的收件时间、资源键和修订，与驱动写入及读取逐条对齐。排除并发构建后以同一观测器重跑旧版、起点和候选。拖拽拆查输入、等待、截图与上屏，保留可靠上界、未知下界标记和失败目录。旧版不同展开目标继续排除。
-3. 在 Windows 硬件加速交互桌面复核 GPU、窗口归属和权限，补跑本机、配对 Web 同负载矩阵。按[宿主计划任务 6](../superpowers/plans/2026-12-26-adaptive-workspace-01-host.md)逐端补齐上表缺口，另记 Linux、远程、移动与降级条件。达标并记录合格提交后再启动 M1。
+3. 在 Windows 硬件加速交互桌面复核 GPU、窗口归属和权限，补跑本机、配对 Web 同负载矩阵。按[宿主计划任务 6](../superpowers/plans/2026-12-26-adaptive-workspace-01-host.md)逐端补齐上表缺口，另记 Linux、远程、移动与降级条件。达标后单独记录 M0 合格提交，后续 M1 试验不计入本批。
