@@ -457,6 +457,60 @@ mod tests {
             assert_eq!(saved, before);
             assert_eq!(surface(&mut saved).enabled_actions().count(), 0);
         }
+
+        for (nested, limit) in [(false, 256), (true, 8)] {
+            let (_dir, mut store) = setup();
+            let mut doc = draft();
+            surface(&mut doc).catalog_version = 2;
+            if nested {
+                surface(&mut doc).layout[1].parent = Some("name".into());
+            }
+            store.create(&a, doc.clone(), "create").unwrap();
+            let append = |range: std::ops::RangeInclusive<usize>| {
+                let mut components = Vec::new();
+                let mut layout = Vec::new();
+                for n in range {
+                    let id = n.to_string();
+                    components.push(Component::Text {
+                        id: id.clone(),
+                        text: "safe".into(),
+                    });
+                    layout.push(Placement {
+                        id,
+                        parent: nested.then(|| {
+                            if n == 3 {
+                                "send".into()
+                            } else {
+                                (n - 1).to_string()
+                            }
+                        }),
+                    });
+                }
+                json!({"op":"append_components","components":components,"layout":layout})
+            };
+            let at_limit = patch(&doc, 1, "limit", json!([append(3..=limit)]));
+            let receipt = store.apply(&a, at_limit).unwrap();
+            assert_eq!(receipt.revision, Revision(2));
+            let mut saved = store.get(&a, &doc.key).unwrap();
+            assert_eq!(saved.revision, Revision(2));
+            assert_eq!(surface(&mut saved).components.len(), limit);
+            assert_eq!(surface(&mut saved).enabled_actions().count(), 0);
+            let overflow = patch(
+                &doc,
+                2,
+                "overflow",
+                json!([append(limit + 1..=limit + 1), {"op":"finish_surface"}]),
+            );
+            assert!(matches!(
+                store.apply(&a, overflow),
+                Err(WorkbenchError::Invalid)
+            ));
+            assert_eq!(store.receipt(&a, &doc.key, "overflow").unwrap(), None);
+            assert_eq!(store.receipt(&a, &doc.key, "limit").unwrap(), Some(receipt));
+            let mut after = store.get(&a, &doc.key).unwrap();
+            assert_eq!(after, saved);
+            assert_eq!(surface(&mut after).enabled_actions().count(), 0);
+        }
     }
 
     #[test]
