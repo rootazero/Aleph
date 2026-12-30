@@ -532,3 +532,56 @@ async fn local_panel_voice_abort_uses_exact_wire_lane_and_timeout_retires_socket
         assert!(matches!(cleanup.await, Err(CliError::Disconnected(_))));
     }).await.unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_client_rejects_blank_hello_identifiers() {
+    use crate::{error::CliError, AlephClient};
+    use aleph_protocol::{JsonRpcRequest, JsonRpcResponse};
+    use serde_json::json;
+
+    let (_dir, endpoint, listener) = local_listener();
+    let hello = serde_json::from_value(json!({
+        "protocol": {"major": 1, "minor": 0},
+        "client": {"name": "fixture", "version": "1", "platform": std::env::consts::OS, "ui_runtime": "test"},
+        "features": [],
+    }))
+    .unwrap();
+    let mut accepted = Vec::new();
+    for (id, name, version) in [
+        (" \t", "fixture", "1"),
+        ("ipc", "", "1"),
+        ("ipc", "\u{3000}", "1"),
+        ("ipc", "fixture", ""),
+        ("ipc", "fixture", " \n"),
+    ] {
+        let peer = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request: JsonRpcRequest =
+                serde_json::from_str(&read_frame(&mut stream).await.unwrap().unwrap()).unwrap();
+            assert_eq!(request.method, "system.hello");
+            let response = JsonRpcResponse::success(
+                request.id.unwrap(),
+                json!({
+                    "protocol": {"major": 1, "minor": 0},
+                    "server": {"name": name, "version": version},
+                    "connection_id": id,
+                    "features": [],
+                    "limits": {"max_message_bytes": MAX_FRAME_BYTES, "max_inflight_requests": 2},
+                }),
+            );
+            write_frame(&mut stream, &serde_json::to_string(&response).unwrap())
+                .await
+                .unwrap();
+            // Keep the peer open so EOF cannot mask a bad handshake.
+            stream
+        };
+        let (_stream, result) = tokio::join!(peer, AlephClient::connect_local(&endpoint, &hello));
+        match result {
+            Err(CliError::Connection(reason)) if reason == "Invalid Desktop IPC hello result" => {}
+            Err(error) => panic!("unexpected error: {error}"),
+            Ok(_) => accepted.push((id, name, version)),
+        }
+    }
+    assert!(accepted.is_empty(), "accepted {accepted:?}");
+}

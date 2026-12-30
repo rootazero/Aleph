@@ -722,7 +722,9 @@ impl AlephClient {
             .await?;
         if result.protocol.major != hello.protocol.major
             || result.protocol.minor > hello.protocol.minor
-            || result.connection_id.is_empty()
+            || result.connection_id.trim().is_empty()
+            || result.server.name.trim().is_empty()
+            || result.server.version.trim().is_empty()
             || !valid_feature_grant(&hello.features, &result.features)
             || !result.features.iter().all(|feature| {
                 matches!(
