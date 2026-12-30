@@ -23,8 +23,13 @@ pub enum PreviewAction {
 }
 
 pub const CATALOG_VERSION: u32 = 1;
+pub const COMPOSITION_VERSION: u32 = 2;
 pub const MAX_COMPONENTS: usize = 256;
 pub const MAX_DEPTH: usize = 8;
+
+pub fn can_present_catalog(version: u32, v1: bool, v2: bool) -> bool {
+    v1 && (version == CATALOG_VERSION || (version == COMPOSITION_VERSION && v2))
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -162,6 +167,22 @@ impl Surface {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn catalog_version_matrix() {
+        for (v1, v2, expected) in [
+            (false, false, [false, false, false]),
+            (false, true, [false, false, false]),
+            (true, false, [true, false, false]),
+            (true, true, [true, true, false]),
+        ] {
+            assert_eq!(
+                [1, 2, 92].map(|version| can_present_catalog(version, v1, v2)),
+                expected,
+                "v1={v1}, v2={v2}"
+            );
+        }
+    }
     #[test]
     fn closed_components_and_actions() {
         for bad in [

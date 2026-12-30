@@ -60,7 +60,7 @@ async fn local_client_uses_hello_and_correlates_out_of_order() {
                 "server": {"name": "fixture", "version": "1"},
                 "connection_id": "fixture-connection",
                 "first_ai_required": true,
-                "features": [],
+                "features": ["workspace_catalog_v1", "workspace_catalog_v2"],
                 "limits": {"max_message_bytes": MAX_FRAME_BYTES, "max_inflight_requests": 2},
             }),
         );
@@ -119,7 +119,7 @@ async fn local_client_uses_hello_and_correlates_out_of_order() {
         let hello = serde_json::from_value(json!({
             "protocol": {"major": 1, "minor": 0},
             "client": {"name": "fixture", "version": "1", "platform": std::env::consts::OS, "ui_runtime": "test"},
-            "features": [],
+            "features": ["workspace_catalog_v1", "workspace_catalog_v2"],
         })).unwrap();
         let (client, _events) = AlephClient::connect_local(&endpoint, &hello).await.unwrap();
         assert!(!client.hello_live_events());

@@ -7,7 +7,8 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use aleph_protocol::{
-    jsonrpc::AUTH_REQUIRED, JsonRpcError, JsonRpcRequest, JsonRpcResponse, StreamEvent,
+    jsonrpc::AUTH_REQUIRED, system_hello::Feature, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
+    StreamEvent,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::{de::DeserializeOwned, Serialize};
@@ -32,6 +33,12 @@ use requests::RequestState;
 
 #[cfg(all(test, any(unix, windows)))]
 mod local_ipc_tests;
+
+fn valid_feature_grant(requested: &[Feature], granted: &[Feature]) -> bool {
+    granted.iter().all(|feature| requested.contains(feature))
+        && (!granted.contains(&Feature::WorkspaceCatalogV2)
+            || granted.contains(&Feature::WorkspaceCatalogV1))
+}
 
 type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type WsReader = futures_util::stream::SplitStream<WsStream>;
@@ -645,7 +652,7 @@ impl AlephClient {
         expected_pid: Option<u32>,
         hello: &aleph_protocol::system_hello::HelloParams,
     ) -> CliResult<(Self, mpsc::Receiver<StreamEvent>)> {
-        use aleph_protocol::system_hello::{Feature, HelloResult};
+        use aleph_protocol::system_hello::HelloResult;
 
         #[cfg(unix)]
         let (read, write) = local_ipc::unix::connect_for_pid(endpoint, expected_pid)
@@ -678,14 +685,24 @@ impl AlephClient {
         if result.protocol.major != hello.protocol.major
             || result.protocol.minor > hello.protocol.minor
             || result.connection_id.is_empty()
-            // Accept only implemented V1 features that the client requested.
-            || !result
-                .features
-                .iter()
-                .all(|feature| {
-                    matches!(feature, Feature::LiveEvents | Feature::ChatTranscript | Feature::WorkspaceTray | Feature::DesktopLongHistory | Feature::WorkspaceV1 | Feature::WorkspaceSheetV1 | Feature::WorkspaceDesignV1 | Feature::WorkspaceDocumentV1 | Feature::WorkspaceCatalogV1 | Feature::WorkspaceTradeV1 | Feature::WorkspaceTradeTimeV1)
-                        && hello.features.contains(feature)
-                })
+            || !valid_feature_grant(&hello.features, &result.features)
+            || !result.features.iter().all(|feature| {
+                matches!(
+                    feature,
+                    Feature::LiveEvents
+                        | Feature::ChatTranscript
+                        | Feature::WorkspaceTray
+                        | Feature::DesktopLongHistory
+                        | Feature::WorkspaceV1
+                        | Feature::WorkspaceSheetV1
+                        | Feature::WorkspaceDesignV1
+                        | Feature::WorkspaceDocumentV1
+                        | Feature::WorkspaceCatalogV1
+                        | Feature::WorkspaceCatalogV2
+                        | Feature::WorkspaceTradeV1
+                        | Feature::WorkspaceTradeTimeV1
+                )
+            })
             || result.limits.max_message_bytes != u64::from(local_ipc::MAX_FRAME_BYTES)
             || !(1..=local_ipc::MAX_INFLIGHT).contains(&result.limits.max_inflight_requests)
         {
@@ -1298,7 +1315,7 @@ impl AlephClient {
             }
         }
         if let Some(request) = &self.remote_hello {
-            use aleph_protocol::system_hello::{Feature, HelloResult};
+            use aleph_protocol::system_hello::HelloResult;
             // Missing or malformed extensions must not lose a newly issued device token.
             let verified = self
                 .verified_identity()
@@ -1313,10 +1330,7 @@ impl AlephClient {
                             && hello.protocol.minor <= request.protocol.minor
                             && !hello.connection_id.trim().is_empty()
                             && hello.features.contains(&Feature::WorkspaceV1)
-                            && hello
-                                .features
-                                .iter()
-                                .all(|feature| request.features.contains(feature))
+                            && valid_feature_grant(&request.features, &hello.features)
                     });
             let _ = socket.hello_workspace_v1.set(granted);
         }
@@ -1502,6 +1516,18 @@ fn verify_credential_response(
 mod tests {
     use super::*;
     use tokio::{net::TcpListener, sync::oneshot};
+
+    #[test]
+    fn catalog_grant_requires_explicit_request_and_both_versions() {
+        use aleph_protocol::system_hello::Feature::{
+            WorkspaceCatalogV1 as V1, WorkspaceCatalogV2 as V2,
+        };
+        assert!(valid_feature_grant(&[V1, V2], &[V1, V2]));
+        assert!(valid_feature_grant(&[V1, V2], &[V1]));
+        assert!(!valid_feature_grant(&[V1], &[V1, V2]));
+        assert!(!valid_feature_grant(&[V1, V2], &[V2]));
+        assert!(!valid_feature_grant(&[V2], &[V2]));
+    }
 
     #[tokio::test]
     async fn remote_workspace_grant_requires_verified_subject_and_current_socket_reply() {
