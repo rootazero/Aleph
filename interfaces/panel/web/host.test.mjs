@@ -70,6 +70,40 @@ const hello = (maxInflight = 1, featuresOrConnectionId = ["live_events"]) => ({
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
+for (const limit of [16, 1024]) {
+  test(`reconnect negotiates both frame directions independently after a ${limit}-byte limit`, async () => {
+    const { player, env, socket } = harness();
+    const host = await createHost(player, env);
+    const first = socket();
+    first.open();
+    const greeting = hello();
+    greeting.result.limits.max_message_bytes = limit;
+    first.reply(greeting);
+    const largeRequest = () => host.call("aleph.rpc", { method: "chat.send", params: { message: "a".repeat(1024) } });
+    assert.ok((await largeRequest()).error);
+    assert.equal(first.sent.length, 1);
+    const lateReply = first.onmessage;
+    first.drop();
+    await host.call("aleph.connect", null);
+    const next = socket();
+    next.open();
+    assert.equal(JSON.parse(next.sent[0]).method, "system.hello");
+    lateReply({ data: encodeFrame(JSON.stringify(greeting), golden.max_payload).buffer });
+    assert.equal((await host.call("aleph.connection")).state, "connecting");
+    const fresh = hello();
+    fresh.result.extension = "x".repeat(1024);
+    fresh.result.limits.max_message_bytes = 512;
+    next.reply(fresh);
+    const state = await host.call("aleph.connection");
+    assert.equal(state.state, "connected");
+    assert.equal(state.max_message_bytes, 512);
+    assert.ok((await largeRequest()).error);
+    assert.equal(next.sent.length, 1);
+    next.reply({ jsonrpc: "2.0", method: "stream.chat_tool", params: { data: "x".repeat(512) } });
+    assert.equal(next.closed, true);
+  });
+}
+
 test("the document and host errors follow the resolved browser and panel languages", async () => {
   const { player, env, socket } = harness();
   const document = { documentElement: { lang: "en" } };

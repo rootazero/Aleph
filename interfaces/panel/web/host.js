@@ -691,6 +691,7 @@ async function initializeHost(player, env) {
 
   const connect = (allowLegacyHandoff = false) => {
     retireSocket(t("web.reconnecting"));
+    maxPayload = DEFAULT_MAX_PAYLOAD;
     nextId = HELLO_ID + 1;
     if (!supported) {
       publish({ state: "unavailable", subject: null, pairing: false });
