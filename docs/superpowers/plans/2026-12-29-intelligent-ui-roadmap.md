@@ -35,7 +35,7 @@
 | 同一批 100 条相关通知的读取可合并至 1 次。旧范围 1,451 行，候选相同职责及新增等价范围合计 2,829 行 | 100 倍用户可感延迟改善和代码减半均未达成。重新检查边界、重复实现和净变化，不把减少请求次数当成延迟改善 |
 | 旧 Web 在一次合格采集中的正确拖拽上屏 p95 为 198.81 ms。候选多次被其他编译或计时异常干扰。原 Windows 虚拟机使用软件渲染，硬件复测未完成 | **第一阶段功能已有成果，整体验收未通过。** 不沿用受干扰样本计算倍率，不把合并视为验收。旧 Windows 本地验证包不随 Git 同步，macOS 从受控源码重新构建 |
 
-起点的 [adaptive.py](../../../qa/workbench/adaptive.py) 只接通 Windows 上的 `windows` 和 `web`。本分支已在 macOS 采集 `macos` 与 `web`，见 [M0 交接记录](../../reference/INTELLIGENT_UI_MACOS.md)。**M0 未通过，M1–M5 未启动。** 原生更新的驱动观测不能证明客户端收到通知。不同入口、输入或目标会被排除，综合比较还要求两版均达标。保留这些判断，分开报告旧版、候选、可比较场景与排除原因。旧版未达标导致无法交接时，列出具体缺口并提出可复核的补测方案，未经决定不改变标准。
+起点的 [adaptive.py](../../../qa/workbench/adaptive.py) 只接通 Windows 上的 `windows` 和 `web`。本分支已在 macOS 采集 `macos` 与 `web`，见 [M0 交接记录](../../reference/INTELLIGENT_UI_MACOS.md)。**M0、M1、M2 均未验收，M3 已前测，M4、M5 未启动。** 原生更新的驱动观测不能证明客户端收到通知。不同入口、输入或目标会被排除，综合比较还要求两版均达标。保留这些判断，分开报告旧版、候选、可比较场景与排除原因。旧版未达标导致无法交接时，列出具体缺口并提出可复核的补测方案，未经决定不改变标准。
 
 ## 3. 模式怎样无缝匹配
 
@@ -110,7 +110,7 @@ Rust Core  校验能力、来源、参数、修订、预算、授权与回执
 
 ### M1　共享契约与结构化回答
 
-截至 `d730cb6b83`，[M0](../../reference/INTELLIGENT_UI_MACOS.md) 与 [M1](../../reference/INTELLIGENT_UI_ANSWERS.md) 均未验收。客观受阻的验证后置，保留原出口要求。按[双端复测流程](../../../qa/workbench/MACOS.md#结构化回答复测)补齐证据，参数接续和选区回传留在 M2。
+截至 `ddf1df53ce`，[M0](../../reference/INTELLIGENT_UI_MACOS.md) 与 [M1](../../reference/INTELLIGENT_UI_ANSWERS.md) 均未验收。客观受阻的验证后置，保留原出口要求。按[双端复测流程](../../../qa/workbench/MACOS.md#结构化回答复测)补齐证据。
 
 - 对照 [消息投影](../../../shared/ui_logic/src/transcript/chat_panel.rs)、[消息渲染](../../../interfaces/panel/modules/chat/MessageBody.tsx)、[组件目录](../../../shared/protocol/src/workbench/catalog.rs)、[Core 校验](../../../src/workbench/catalog.rs)和[目录视图](../../../interfaces/panel/modules/chat/CatalogView.tsx)。复用通用渲染与状态绑定，区分消息允许的局部交互与成果动作。
 - 在旧版兼容、非执行文本、截断流、重复 ID、未知组件、超预算和旧客户端上先建立失败用例。对照 OpenUI 规范样本验证分块、重排、补齐和批量解析最终一致。比较语法生成成本、首个可用控件时间、增量更新及维护成本。
@@ -118,10 +118,14 @@ Rust Core  校验能力、来源、参数、修订、预算、授权与回执
 
 ### M2　消息与成果双向交接
 
+[表格接续和选区回传](../../reference/INTELLIGENT_UI_ANSWERS.md#从回答进入表格)已实现。[配套 Web 探针](../../../qa/workbench/MACOS.md#表格选区回传复测)已接入，旧版失败与跨提交诊断均保留。同版双端完整路径仍待验证。
+
 - 在 [结果引用](../../../interfaces/panel/modules/chat/workspaceReferences.ts)和[附件草稿](../../../interfaces/panel/modules/chat/draftAttachments.ts)上支持「继续分析」「打开已有成果」「回到原消息」「把选区带回对话」。区分引用最新对象、查看当时证据和显式复制快照。避免依赖猜测文本中的 JSON 来隐藏或重建反馈。
 - 出口为一条端到端路径。调整参数 → 接续已有工作或显式创建 → 修改并保存 → 重开历史 → 返回选区并编辑说明 → 移除、取消或发送。验证主体切换、迟到选择、权限撤销、来源更新和未知发送结果，核对真实写入次数。
 
 ### M3　六种执行模式与 Auto 的专业组合
+
+已进行位置恢复前测。同页对照通过，切换两张表再返回时，范围与说明丢失，两例失败。尚未验收。
 
 - 复用[模式定义](../../../src/config/types/policies/session_mode.rs)、[轮次路由](../../../src/gateway/execution_engine/turn_mode.rs)、[工作空间状态机](../../../shared/ui_logic/src/panel/workbench.rs)与[宿主](../../../interfaces/panel/modules/chat/Workbench.tsx)。专业能力按当前可用目录与真实资源选择。主对象变化保留返回位置，不重置其他对象状态。
 - 按 §3 逐个验证六种模式、Auto 和跨模式路径。原阶段二的模拟持仓、周报、编译修复和设计选区必须用真实业务来源演示。另测 Chat 的行程试算、Research 结论定位原始证据。检查固定、手动关闭、窄屏返回、输入法和键盘导航。

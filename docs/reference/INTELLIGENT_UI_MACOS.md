@@ -1,6 +1,6 @@
 # macOS 智能界面 M0 交接记录
 
-后续[结构化回答开发记录](INTELLIGENT_UI_ANSWERS.md)单列 M1 的版本、实机故障和待验项。后置受阻验证不改变本页结论。
+后续[结构化回答开发记录](INTELLIGENT_UI_ANSWERS.md)单列 M1、M2 的版本、实机故障和待验项。后置受阻验证不改变本页结论。
 
 **M0 未通过，没有合格交接提交。** `feat/intelligent-ui-macos` 已修复 Web 选字提示遮挡。Desktop IPC 和 Gateway Web 六批采集完整，四组同端比较中仅 Web 集成起点对候选通过。原生缺客户端收件证据，拖拽未证实达标，系统输入法仍缺三组，Web 重连后会话草稿为空，Windows 硬件复测未完成。本批 M0 记录形成时 M1–M5 尚未启动，分支未合并、未推送。[路线图](../superpowers/plans/2026-12-29-intelligent-ui-roadmap.md)的门槛不变。
 

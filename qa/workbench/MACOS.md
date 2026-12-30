@@ -1,6 +1,6 @@
 # macOS 工作台 M0 实测
 
-仅复测 M1 时，先完成“固定环境与提交”，然后跳至[结构化回答复测](#结构化回答复测)。下文 M0 的连续操作要求仅适用于 M0。
+单独复测时，先完成“固定环境与提交”，然后按目标跳至 [M1 结构化回答复测](#结构化回答复测)或 [M2 表格选区回传复测](#表格选区回传复测)。下文 M0 的连续操作要求仅适用于 M0。
 
 本流程只给出复现方法。Desktop IPC 本机窗口和 Gateway 配对的 Chrome 分开判定，Windows 另需硬件加速交互桌面。[宿主边界](../../docs/reference/DESKTOP_SHELL.md)与[功能入口](../../docs/reference/FEATURE_LOCATOR.md#对话右栏工作台)供人工核对。
 
@@ -340,3 +340,54 @@ done
 ```bash
 python3 qa/workbench/adaptive.py matrix --before "$v1" --after "$v2" --out "$answers/matrix"
 ```
+
+## 表格选区回传复测
+
+[操作、版本和失败记录](../../docs/reference/INTELLIGENT_UI_ANSWERS.md#从回答进入表格)与 M1 分开。复现 `ddf1df53ce` 时在该提交的干净工作树运行，沿用“固定环境与提交”的 Bash 和依赖。复测后续修复时以待测提交为 `HEAD`，确保探针、Panel、Core 来自同一提交。不要复用 M1 的 `v2` 归档。`--sheet-feedback` 只支持 macOS 上的 `--host web --version 2`，原生和 v1 会拒绝该开关。原生需单独人工走相同步骤，并记录 Desktop IPC 证据。
+
+```bash
+python3 qa/workbench/chat_answer.py --help
+python3 -m unittest discover -s qa/workbench -p test_sheet_feedback.py
+python3 -m unittest discover -s qa/workbench -p test_chat_answer.py
+export RUSTC_WRAPPER='' CARGO_BUILD_JOBS=2
+unset CARGO_PROFILE_TEST_DEBUG CARGO_PROFILE_DEV_DEBUG CARGO_INCREMENTAL
+mkdir -p target/qa/m2
+pair=$(mktemp -d target/qa/m2/pair.XXXXXXXX)
+rev=$(git rev-parse HEAD)
+printf '%s\n' "$rev" > "$pair/observer.commit"
+mkdir "$pair/$rev"
+python3 - "$rev" "$pair/$rev" <<'PY'
+from pathlib import Path
+import sys
+import adaptive
+rev = adaptive.resolve(sys.argv[1])
+source = adaptive.archive(rev, Path(sys.argv[2]).resolve())
+adaptive.prepare_mac_release(source, rev)
+adaptive.mac_build(source, rev, None)
+PY
+```
+
+四种组合各自保留退出码和打印的 `target/qa/m2/answer-*`。失焦立即停止，保留失败目录，重新确认环境后单独补跑余下组合。
+
+```bash
+probe=(python3 qa/workbench/chat_answer.py --archive "$pair/$rev" --version 2 --host web --sheet-feedback)
+for width in 390 1320; do
+  for locale in en-US zh-Hans; do
+    status=0
+    "${probe[@]}" --width "$width" --locale "$locale" || status=$?
+    printf '%s\n' "$status" > "$pair/$width-$locale.exit"
+    test "$status" = 0
+  done
+done
+```
+
+逐项对照[操作脚本](chat_answer.py)、[核对逻辑](sheet_feedback.py)、截图、帧与持久化结果。
+
+1. 回答完成，倍率 3 → 0 → 3，核对表值与图表。点“继续分析”后资源仍为空。倍率 3 另存一张表，来源含原轮次、消息序号、修订和系列。改 A1 为 `edited` 并回车保存。回原消息，再开最新表格，内容与修订 2 不变。
+2. 从 A1 扩展到 B2，填 `Review` 并返回。须同时看到消息框原文和 `A1:B2 · v2` 附件。宽屏输入框一直可见也须等待。`B 2 v2`、错版、空说明都不合格。编辑为 `Review-` 加 12 位随机十六进制串，显式发送前只有首轮发送、无历史注记。
+3. 写操作依次为 `chat.send`、`workbench.create`、`workbench.apply`、`chat.send`。两次发送键不同，同一实例同一表的变更通知仅修订 1、2 各一次。反馈只给提供方一次，值恰为 `[["edited","60"],["B","120"]]` 和对应来源，不能额外发送其他行或重复披露。
+4. 回复为 `Reviewed successfully`，草稿清空，表格仍为同一份。原历史不变，仅新增用户说明及其 `workspace_feedback` 和助手回复，无格值副本、无活动或待处理轮次。重进会话核对说明旁的只读注记为 1 个区域、4 个单元格，中文换行不影响计数。
+
+退出码 0、`report.json` 的 `scenario=sheet-feedback`、`errors=[]` 和 `automated_checks_passed=true` 只说明自动检查通过。v2 仍是 `diagnostic=true`、`passed=false`。`ddf1df53ce` 可能漏检提供方额外数据、无关资源读取和多余写入字段。独立读取历史和页面出现计数也不能证明 Panel 已收到并使用历史响应。另核完整请求范围、历史请求与成功响应及重进结果。异常通知载荷可能进入失败报告，保留本地原件，分享前检查并脱敏。
+
+另测移除或取消不发送、预检中移除再恢复、换主体或会话实例、撤权、旧响应迟到、版本变化和未知回执。检查原请求不会重复入队。旧服务明确拒绝时草稿应保留，提供方反馈请求为零。上述负例不能由一次成功发送替代。

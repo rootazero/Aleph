@@ -106,6 +106,8 @@ macOS 选择器通过 `popupSurface` 在弹出层应用玻璃。Windows 和 Linu
 
 [对话成果与证据](FEATURE_LOCATOR.md#对话右栏工作台)由共享 Panel 处理。手动打开沿用工作区切换和未保存编辑检查。输入法组合期间、新结果到达时保留原输入和焦点。网页与受管原型的选区仍要求本机 Desktop IPC。断线后重新核对资源权限和会话实例，模拟交易的下单确认必须重新发起。
 
+[关联表格与选区回传](INTELLIGENT_UI_ANSWERS.md#从回答进入表格)由 Desktop IPC 与 Gateway Web 共用。Panel 只在原连接、主体、会话实例和工作区授权仍有效时接收结果。切换项目或撤权后，迟到的快照不能恢复旧布局，旧请求的拒绝也不能撤销新授权。原生端需独立核对焦点、来源定位、两次资源通知和发送回执。[表格选区回传复测](../../qa/workbench/MACOS.md#表格选区回传复测)中的自动场景仅适用于 Web。
+
 [消息内试算](INTELLIGENT_UI_ANSWERS.md)复用共享 Panel。Desktop IPC 和 Gateway Web 分别协商目录。意外断线时，仅合格的前台当前轮可短暂只读。IPC 断因不明时清空，Remote 进入配对时不展示旧值。
 
 [macOS 工作台实测流程](../../qa/workbench/MACOS.md)分别采集 Desktop IPC 本机窗口和 Gateway 配对的 Chrome。原生输入法探针操作的是 Chrome 中的 Web 输入框。原生窗口的驱动记录无法证明客户端收到了通知，[Windows-test 预检](../../qa/workbench/windows_preflight.py)在 SSH 会话 0 仅检测到软件渲染器，仍需在硬件加速交互桌面分别验证本机宿主和有界面的配对 Chrome。见[复现命令](../../qa/workbench/MACOS.md#windows-test-预检与测试)。两端数据、收件限制与复测条件见 [M0 交接记录](INTELLIGENT_UI_MACOS.md)。
