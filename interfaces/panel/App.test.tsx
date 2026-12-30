@@ -27903,6 +27903,8 @@ for (const width of [1320, 390]) test(`structured chat answer keeps focus throug
     const list = app.layout("id:chat-transcript")!;
     expect(input.y).toBeGreaterThanOrEqual(list.y);
     expect(input.y + input.height).toBeLessThanOrEqual(Math.min(list.y + list.height, app.layout("id:chat-dock")!.y));
+    const jump = app.layout("id:chat-bottom")!;
+    expect(input.y + input.height).toBeLessThanOrEqual(jump.y);
   };
   const markdown = width === 390 ? "Plain Markdown ".repeat(52).trim() : "Plain Markdown";
   await app.type("label:Message", "Estimate");
@@ -27949,6 +27951,29 @@ for (const width of [1320, 390]) test(`structured chat answer keeps focus throug
     await app.waitFor(markdown);
     expect(app.layout("label:Quantity")!.y).toBeLessThan(app.layout("id:chat-transcript")!.y);
   }
+});
+
+for (const gesture of ["wheel", "drag"]) test(`structured chat answer leaves the narrow transcript scrolled up when streamed text grows (${gesture})`, async () => {
+  const messages = Array.from({ length: 9 }, (_, i) => ({ role: "assistant", content: i ? `Earlier answer ${i}` : "Earlier answer", timestamp: `t${i}` }));
+  const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages, total: messages.length }) });
+  const app = await openChat(handlers, { width: 390, height: 844 });
+  await app.type("label:Message", "Estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chatAnswerEvent("1", false));
+  await app.waitFor("label:Quantity");
+  await app.type("label:Quantity", "2");
+  if (gesture === "wheel") await app.wheel("label:Quantity", { y: -100000 });
+  else await app.scroll("id:chat-transcript", -100000);
+  await app.waitFor("text:Earlier answer");
+  await app.wait(300);
+  const top = app.layout("text:Earlier answer")!.y;
+  expect(app.layout("label:Quantity")!.y).toBeGreaterThan(app.layout("id:chat-dock")!.y);
+  const text = "Additional streamed text ".repeat(18).trim();
+  await app.host.send("aleph.event", chunk(text, 1));
+  await app.waitFor(text);
+  await app.wait(300);
+  expect(app.layout("text:Earlier answer")!.y).toBe(top);
 });
 
 test("structured chat answer releases the narrow editor on cancellation", async () => {

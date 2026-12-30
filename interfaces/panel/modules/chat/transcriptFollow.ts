@@ -104,6 +104,7 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
         lastWrite = undefined;
       } else offset = next;
     },
+    observedOffset: () => offset,
     adjustForEditor(delta: number) {
       if (!following) writeOffset(Math.max(0, offset + delta));
     },
@@ -146,4 +147,41 @@ export function answerCommitKeys(previous: AnswerOrder, next: AnswerOrder) {
   // Web List 0.11 applies one splice per snapshot. Change the suffix first,
   // keeping the editor in the shared prefix, then in the shared suffix.
   return prefix.concat(suffix);
+}
+
+type EditorMeasureTarget = {
+  measure(): Promise<{ pagePosition: { y: number }; bounds: { size: { height: number } } } | null | undefined>;
+};
+
+/** Keep the focused answer input inside the unobscured part of the transcript. */
+export function createEditorVisibility(follow: ReturnType<typeof createTranscriptFollow>) {
+  let focus: { node: EditorMeasureTarget } | undefined;
+  let version = 0;
+  const release = () => {
+    ++version;
+    focus = undefined;
+  };
+  return {
+    active: () => !!focus,
+    release,
+    invalidate() { ++version; },
+    focus(node: EditorMeasureTarget) {
+      const current = { node };
+      focus = current;
+      return () => { if (focus === current) release(); };
+    },
+    async measure(list: EditorMeasureTarget, topInset: number, bottomInset: number, paused: () => boolean) {
+      const current = focus;
+      const request = ++version;
+      if (!current || paused()) return;
+      const offset = follow.observedOffset();
+      const [viewport, body] = await Promise.all([list.measure(), current.node.measure()]);
+      if (request !== version || current !== focus || offset !== follow.observedOffset() || !viewport || !body || paused()) return;
+      const y = body.pagePosition.y - viewport.pagePosition.y;
+      const bottom = viewport.bounds.size.height - bottomInset;
+      const lastTop = Math.max(topInset, bottom - body.bounds.size.height);
+      const delta = y - Math.max(topInset, Math.min(y, lastTop));
+      if (Math.abs(delta) >= 1) follow.adjustForEditor(delta);
+    },
+  };
 }

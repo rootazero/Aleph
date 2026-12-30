@@ -18,7 +18,7 @@ import { outputReader } from "./output";
 import { ChatAnswer, type AnswerRow } from "./ChatAnswer";
 import { ToolCard } from "./ToolCard";
 import { readThoughtBlocks } from "./ThoughtReader";
-import { answerCommitKeys, createTranscriptFollow, jumpToPrompt, type AnswerOrder } from "./transcriptFollow";
+import { answerCommitKeys, createEditorVisibility, createTranscriptFollow, jumpToPrompt, type AnswerOrder } from "./transcriptFollow";
 
 type Reader = ReturnType<typeof outputReader>;
 
@@ -347,13 +347,6 @@ export function TranscriptList(props: {
     else bodies.delete(key);
     layoutBody(key);
   };
-  effect(() => {
-    // Subscribe here, but read the current insets when the coalesced measurement resolves.
-    void props.topInset;
-    void props.dockHeight;
-    untracked(measurePrompt);
-    measureOutcome();
-  });
   cleanup(() => {
     ++promptRead;
     ++measureVersion;
@@ -406,10 +399,12 @@ export function TranscriptList(props: {
     frame = undefined;
     follow.pause();
   };
-  let editor: ViewRef | undefined;
+  const editor = createEditorVisibility(follow);
   let editorFrame: number | undefined;
+  const jumpGap = 8;
+  let jumpHeight = 0;
   const releaseEditor = () => {
-    editor = undefined;
+    editor.release();
     if (editorFrame !== undefined) cancelAnimationFrame(editorFrame);
     editorFrame = undefined;
   };
@@ -422,28 +417,33 @@ export function TranscriptList(props: {
     following.set(false);
     stop();
   };
+  // Invalidate on layout, before the coalesced frame starts its next read.
+  const keepEditorVisible = () => {
+    if (!editor.active()) return;
+    editor.invalidate();
+    if (editorFrame !== undefined) return;
+    const id = requestAnimationFrame(() => {
+      if (editorFrame !== id) return;
+      editorFrame = undefined;
+      if (!list) return;
+      const overlay = props.dockHeight && !following() && props.canJump() ? jumpHeight + jumpGap : 0;
+      void editor.measure(list, props.topInset, props.dockHeight + overlay, paused);
+    });
+    editorFrame = id;
+  };
   const focusEditor = (node: ViewRef) => {
     interrupt();
-    editor = node;
-    return () => { if (editor === node) releaseEditor(); };
+    const blur = editor.focus(node);
+    keepEditorVisible();
+    return blur;
   };
-  // History may insert rows above the editor even with tail following interrupted.
-  const keepEditorVisible = () => {
-    if (!editor || editorFrame !== undefined) return;
-    editorFrame = requestAnimationFrame(() => {
-      editorFrame = undefined;
-      const node = editor;
-      if (!node || !list || paused()) return;
-      void Promise.all([list.measure(), node.measure()]).then(([viewport, body]) => {
-        if (editor !== node || !viewport || !body || paused()) return;
-        const y = body.pagePosition.y - viewport.pagePosition.y;
-        const bottom = viewport.bounds.size.height - props.dockHeight;
-        const lastTop = Math.max(props.topInset, bottom - body.bounds.size.height);
-        const delta = y - Math.max(props.topInset, Math.min(y, lastTop));
-        if (Math.abs(delta) >= 1) follow.adjustForEditor(delta);
-      });
-    });
-  };
+  effect(() => {
+    void props.topInset;
+    void props.dockHeight;
+    untracked(keepEditorVisible);
+    untracked(measurePrompt);
+    measureOutcome();
+  });
   const jump = () => {
     releaseEditor();
     stop();
@@ -465,8 +465,8 @@ export function TranscriptList(props: {
     } else stop();
   };
   const layout = () => {
-    if (!list || !viewportHeight || contentHeight === undefined || paused()) return;
     keepEditorVisible();
+    if (!list || !viewportHeight || contentHeight === undefined || paused()) return;
     const key = tail();
     const replaced = key !== measuredTail;
     measuredTail = key;
@@ -488,6 +488,7 @@ export function TranscriptList(props: {
   let suspended = false;
   effect(() => {
     if (paused()) {
+      editor.invalidate();
       if (props.recovering() && follow.following()) jumpPending = true;
       suspended = true;
       stop();
@@ -766,7 +767,11 @@ export function TranscriptList(props: {
         </View>
       }</If>
       <If when={!following() && props.canJump()}>
-        <View class="self-end" style={props.dockHeight ? { position: "absolute", bottom: props.dockHeight + 8, right: props.columnInset } : undefined}>
+        <View class="self-end" style={props.dockHeight ? { position: "absolute", bottom: props.dockHeight + jumpGap, right: props.columnInset } : undefined}
+          onLayout={({ bounds }) => {
+            jumpHeight = bounds.size.height;
+            keepEditorVisible();
+          }}>
           <PanelAction onPress={jump} icon glass={chatGlass} testID="chat-bottom"
             class={`self-end size-9 rounded-full ${chatGlass() ? "border-transparent" : "bg-(--float)"}`}
             accessibilityLabel={t("chat.panel.jump_bottom")} accessibilityDescription={unread()} accessibilityLiveRegion="polite" tooltip={jumpHint()}>

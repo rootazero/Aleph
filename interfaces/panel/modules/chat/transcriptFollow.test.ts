@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { answerCommitKeys, createTranscriptFollow, jumpToPrompt } from "./transcriptFollow";
+import { answerCommitKeys, createEditorVisibility, createTranscriptFollow, jumpToPrompt } from "./transcriptFollow";
 
 test("a removed pinned source leaves the scroll position and follow state alone", () => {
   let offset = 230, interrupted = false;
@@ -403,4 +403,66 @@ test("editor corrections use the observed offset only while following is interru
   follow.resume(500);
   follow.adjustForEditor(100);
   expect(writes).toEqual([240, 0]);
+});
+
+const editorBox = (y: number, height = 30) => ({ pagePosition: { y }, bounds: { size: { height } } });
+const editorFixture = () => {
+  const writes: number[] = [];
+  const pending: ((box: ReturnType<typeof editorBox>) => void)[] = [];
+  const node = { measure: () => new Promise<ReturnType<typeof editorBox>>(resolve => pending.push(resolve)) };
+  const list = { measure: async () => editorBox(10, 300) };
+  const follow = createTranscriptFollow(offset => writes.push(offset));
+  follow.resume(300);
+  follow.interrupt();
+  const editor = createEditorVisibility(follow);
+  const blur = editor.focus(node);
+  return { editor, follow, node, blur, writes, pending, read: () => editor.measure(list, 20, 50, () => false) };
+};
+
+test("editor ignores an older measurement returned after the current visible layout", async () => {
+  const { read, pending, writes } = editorFixture();
+  const first = read();
+  const second = read();
+  pending[1](editorBox(50));
+  await second;
+  pending[0](editorBox(-30));
+  await first;
+  expect(writes).toEqual([]);
+});
+
+test("editor ignores a delayed measurement after the same node regains focus", async () => {
+  const { editor, node, blur, read, pending, writes } = editorFixture();
+  const first = read();
+  editor.release();
+  editor.focus(node);
+  blur();
+  pending[0](editorBox(-30));
+  await first;
+  expect(writes).toEqual([]);
+  const current = read();
+  pending[1](editorBox(260));
+  await current;
+  expect(writes).toEqual([330]);
+});
+
+test("editor invalidates a read before the next layout frame and on blur", async () => {
+  const { editor, blur, read, pending, writes } = editorFixture();
+  const first = read();
+  editor.invalidate();
+  pending[0](editorBox(-30));
+  await first;
+  const second = read();
+  blur();
+  pending[1](editorBox(260));
+  await second;
+  expect(writes).toEqual([]);
+});
+
+test("editor never applies old geometry to a newly observed scroll offset", async () => {
+  const { follow, read, pending, writes } = editorFixture();
+  const first = read();
+  follow.observe(scroll(400, 600), false);
+  pending[0](editorBox(-30));
+  await first;
+  expect(writes).toEqual([]);
 });
