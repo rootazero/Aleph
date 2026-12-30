@@ -112,7 +112,7 @@ fn selection_caps_total_serialized_utf8_including_escaped_labels_and_values() {
     assert!(bytes < MAX_BYTES);
     let pad = (MAX_BYTES - bytes) / MAX_ITEMS;
     for n in [pad, pad + 1] {
-        let instance = "live".to_owned() + &"a".repeat(n);
+        let instance = format!("live{}", "a".repeat(n));
         for item in &mut pick.items {
             item.session_instance = instance.clone();
         }
