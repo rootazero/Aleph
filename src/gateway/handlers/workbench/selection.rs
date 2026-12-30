@@ -23,6 +23,10 @@ impl TurnCatalog {
         store: &dyn SessionStore,
         key: &SessionKey,
         access: &Access,
+        history: (
+            Arc<dyn crate::session::store::SessionEventStore>,
+            crate::session::store::RetireGeneration,
+        ),
         disclose: impl FnOnce(),
     ) -> bool {
         let Ok(lease) = workbench::acquire() else {
@@ -46,7 +50,11 @@ impl TurnCatalog {
         if self.history_selection_access(&session.meta).is_none() {
             return false;
         }
-        let Some(_live) = session.try_pin_for_panel(self.origin.user_id()) else {
+        let authority = AnswerSheetAuthority {
+            session,
+            history: Some(history),
+        };
+        let Ok(_live) = authority.try_pin(key, self.origin.user_id()) else {
             return false;
         };
         disclose();
@@ -510,6 +518,14 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
         lease: grant.lease.lease.clone(),
         instance: instance.clone(),
     };
+    let generation = events
+        .load_recovery_events(&key)
+        .await
+        .unwrap()
+        .cut
+        .unwrap()
+        .retirement_generation;
+    let event_store: Arc<dyn SessionEventStore> = events.clone();
     let mut absent = meta.clone();
     absent.scope_id = None;
     assert!(catalog.history_selection_access(&absent).is_none());
@@ -531,9 +547,13 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
     assert!(grant.lease.validate().is_ok());
     assert!(
         !catalog
-            .with_history_selection(sessions.as_ref(), &key, &access, || panic!(
-                "stopped history"
-            ))
+            .with_history_selection(
+                sessions.as_ref(),
+                &key,
+                &access,
+                (event_store.clone(), generation),
+                || panic!("stopped history")
+            )
             .await
     );
     assert!(scoped(OWNER_USER_ID, pick.clone()).await.is_err());
@@ -550,12 +570,46 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
     };
     assert!(
         !stale_catalog
-            .with_history_selection(sessions.as_ref(), &key, &access, || panic!(
-                "recreated history"
-            ))
+            .with_history_selection(
+                sessions.as_ref(),
+                &key,
+                &access,
+                (event_store.clone(), generation),
+                || panic!("recreated history")
+            )
+            .await
+    );
+    // A rewind can retire this page while the session and lease stay unchanged.
+    assert!(
+        catalog
+            .with_history_selection(
+                sessions.as_ref(),
+                &key,
+                &access,
+                (event_store.clone(), generation),
+                || {}
+            )
             .await
     );
     assert!(events.retire_from(&key, 1).await.unwrap() > 0);
+    assert!(
+        !catalog
+            .with_history_selection(
+                sessions.as_ref(),
+                &key,
+                &access,
+                (event_store.clone(), generation),
+                || panic!("retired snapshot")
+            )
+            .await
+    );
+    let generation = events
+        .load_recovery_events(&key)
+        .await
+        .unwrap()
+        .cut
+        .unwrap()
+        .retirement_generation;
     let retired = history(Some(peer.clone()), older.clone())
         .await
         .result
@@ -565,9 +619,13 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
     assert!(tree.revoke(&workbench::id()));
     assert!(
         !catalog
-            .with_history_selection(sessions.as_ref(), &key, &access, || panic!(
-                "revoked history"
-            ))
+            .with_history_selection(
+                sessions.as_ref(),
+                &key,
+                &access,
+                (event_store.clone(), generation),
+                || panic!("revoked history")
+            )
             .await
     );
     let revoked = history(Some(peer.clone()), older).await.result.unwrap();

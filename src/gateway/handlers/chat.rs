@@ -1459,14 +1459,16 @@ pub async fn handle_history(
             let selection_access = catalog
                 .as_ref()
                 .and_then(|catalog| catalog.history_selection_access(&meta));
-            let mut feedback = Vec::new();
+            let mut feedback_page = None;
             let mut without_reply = None;
             session_snapshot.last_run = match events {
                 Some(events_store) => match events_store.load_recovery_events(&session_key).await {
                     Ok(snapshot) => {
                         if let Some(catalog) = &catalog {
-                            if let Some(access) = &selection_access {
-                                feedback = history_feedback::history_feedback(
+                            if let (Some(access), Some(cut)) =
+                                (selection_access, snapshot.cut.as_ref())
+                            {
+                                let feedback = history_feedback::history_feedback(
                                     &snapshot.events,
                                     &page.rows,
                                     catalog.origin.user_id(),
@@ -1474,6 +1476,13 @@ pub async fn handle_history(
                                     &catalog.instance,
                                     access.project.is_some(),
                                 );
+                                if !feedback.is_empty() {
+                                    feedback_page = Some((
+                                        access,
+                                        (events_store.clone(), cut.retirement_generation),
+                                        feedback,
+                                    ));
+                                }
                             }
                             // Read durable row stamps before the direct-command repair below.
                             let stamps = page
@@ -1654,23 +1663,23 @@ pub async fn handle_history(
                     super::observation::observe_runs(&session_key, observation).await;
             }
             if let Some(catalog) = catalog {
-                let selections_current =
-                    if let Some(access) = selection_access.filter(|_| !feedback.is_empty()) {
-                        catalog
-                            .with_history_selection(
-                                session_manager.as_ref(),
-                                &session_key,
-                                &access,
-                                || {
-                                    for (index, selection) in feedback {
-                                        chat_messages[index].workspace_feedback = Some(selection);
-                                    }
-                                },
-                            )
-                            .await
-                    } else {
-                        false
-                    };
+                let selections_current = if let Some((access, history, feedback)) = feedback_page {
+                    catalog
+                        .with_history_selection(
+                            session_manager.as_ref(),
+                            &session_key,
+                            &access,
+                            history,
+                            || {
+                                for (index, selection) in feedback {
+                                    chat_messages[index].workspace_feedback = Some(selection);
+                                }
+                            },
+                        )
+                        .await
+                } else {
+                    false
+                };
                 if selections_current
                     || catalog
                         .answer_current(session_manager.as_ref(), &session_key)
