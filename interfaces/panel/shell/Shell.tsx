@@ -405,9 +405,20 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   const workspacePending = signal(false);
   const sheetGrantGeneration = signal(0);
   const sheetGranted = (panel: PanelView | null) => !!panel?.workspace.some(row => row.id === "sheet" && row.status === "enabled");
+  function invalidateSheetGrant() {
+    for (const [key, state] of chatComposers) {
+      if (!state.failedFeedback?.length) continue;
+      chatComposers.set(key, { ...state, failedFeedback: undefined });
+      composerSettlements.get(key)?.update(value => value + 1);
+    }
+    sheetGrantGeneration.update(value => value + 1);
+  }
   function publishSnapshot(next: PanelView) {
     batch(() => {
-      if (sheetGranted(view()) !== sheetGranted(next)) sheetGrantGeneration.update(value => value + 1);
+      const previous = view();
+      if (sheetGranted(previous) !== sheetGranted(next) || previous?.projectGeneration !== next.projectGeneration) {
+        invalidateSheetGrant();
+      }
       view.set(next);
     });
   }
@@ -441,7 +452,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           sheetGrantGeneration() === grantAtStart && sheetGranted(view())) {
         const observed = projectPanelView(next, null, connection(), projectAtStart, revisionAtStart);
         if (!observed.projectionError && observed.projectGeneration === projectAtStart && !sheetGranted(observed)) {
-          sheetGrantGeneration.update(value => value + 1);
+          invalidateSheetGrant();
         }
       }
       return false;
@@ -767,7 +778,10 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
         const submitting = chatSendFiles.get(key);
         const files = submitting ? state.files.filter((file) => !submitting.some((entry) => entry.id === (file as { id: number }).id)) : state.files;
         const revision = (previous?.revision ?? 0) + (previous?.text === state.text ? 0 : 1);
-        chatComposers.set(key, { ...state, files, revision, failedFeedback: previous?.failedFeedback });
+        // Keep ordinary text recovery independent of edits to attachments.
+        const changed = previous?.files.length !== files.length || files.some(file => !previous.files.includes(file));
+        const attachmentRevision = (previous?.attachmentRevision ?? 0) + (changed ? 1 : 0);
+        chatComposers.set(key, { ...state, files, revision, attachmentRevision, failedFeedback: previous?.failedFeedback });
       } else chatComposers.delete(key);
     },
     observationPosition(module) {
@@ -803,6 +817,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       const finishSend = this.beginChatSend(id, submitted.attempt, submitted.feedback);
       if (!finishSend) return null;
       const sendGeneration = id.generation;
+      const grant = untracked(sheetGrantGeneration);
       const key = composerKey(id);
       const isLive = () => generation() === sendGeneration && connection().state === "connected";
       const composer = chatComposers.get(key) ?? { text: submitted.text, files: [...submitted.files], revision: 0 };
@@ -814,6 +829,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
         chatComposers.set(key, { ...composer, files: composer.files.filter((file) => !ids.has((file as { id: number }).id)) });
       }
       let clearRevision: number | null = null;
+      let clearedAttachmentRevision: number | undefined;
       let done = false;
       const lease: ChatSendLease = {
         clearSubmittedText() {
@@ -821,6 +837,8 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           const current = chatComposers.get(key);
           if (current && (current.revision ?? 0) === revision && current.text === submitted.text) {
             clearRevision = revision + 1;
+            // The composer has handed off submitted files. Only subsequent edits block auto-restore.
+            clearedAttachmentRevision = current.attachmentRevision;
             if (submitted.feedback) {
               sends.dispatchFeedback(id);
               chatSendFiles.set(key, submitted.files);
@@ -867,14 +885,15 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           // A missing receipt is inconclusive. Only a replayed selection denial settles the original send.
           const denied = lookup && selectionDenied(refusal) ? lookup : undefined;
           const failed = denied ?? (clearRevision !== null && outcome === "refused" ? submitted.feedback : undefined);
-          if (current && failed) {
-            if (current.revision === clearRevision && !current.text && !current.files.length && submitted.canRestoreFeedback?.()) {
+          if (current && failed && grant === untracked(sheetGrantGeneration)) {
+            if (current.revision === clearRevision && current.attachmentRevision === clearedAttachmentRevision &&
+                !current.text && !current.files.length && submitted.canRestoreFeedback?.()) {
               chatComposers.set(key, { ...current, text: failed.text, files: failed.files,
                 binding: submitted.binding, revision: current.revision + 1 });
             } else {
               chatComposers.set(key, { ...current, failedFeedback: [failed, ...(current.failedFeedback ?? [])] });
             }
-          } else if (!submitted.feedback && current && (outcome === "refused" || (sessionKey === null && outcome === "unknown"))) {
+          } else if (!failed && !submitted.feedback && current && (outcome === "refused" || (sessionKey === null && outcome === "unknown"))) {
             const files = [...current.files, ...submitted.files.filter((file) => !current.files.some((item) => (item as { id: number }).id === file.id))];
             const restoreText = clearRevision !== null && current.revision === clearRevision;
             const restoreTarget = (restoreText && submitted.text.length > 0) || submitted.files.length > 0;

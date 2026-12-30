@@ -28982,7 +28982,7 @@ test("controller sheet A1:B2 sends full actual range and untouched user text", a
 
 for (const scenario of [
   "late note", "changed instance", "unknown", "refused", "old server", "new session", "revoked", "mixed", "late success",
-  "changed project", "new text", "remove", "no changes", "late refused", "late legacy", "late file", "late same",
+  "changed project", "new text", "remove", "no changes", "late refused", "late legacy", "late file", "late removed file", "late same",
   "unknown refused", "missing", "legacy", "different code", "late switch", "late project", "late revoked",
 ]) test(`sheet selection protects draft · ${scenario}`, async () => {
   const key = { session: "s-1", kind: "sheet", id: "weekly" };
@@ -29112,10 +29112,14 @@ for (const scenario of [
           await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
           await app.wait(150);
         }
-      } else if (scenario === "late file") {
+      } else if (scenario === "late file" || scenario === "late removed file") {
         app.onPick(() => [{ name: "note.txt", type: "text/plain", data: new Uint8Array([65]) }]);
         await app.press("label:Attach files");
         await app.waitFor("note.txt");
+        if (scenario === "late removed file") {
+          await app.press("label:Remove note.txt");
+          expect(app.shows("note.txt")).toBe(false);
+        }
       } else {
         await app.type("label:Message", "Next draft");
         await app.submit("label:Message");
@@ -29136,8 +29140,7 @@ for (const scenario of [
       await app.press("label:Open chat Release notes");
       await app.waitFor(restore);
       expect(app.shows(remove)).toBe(false);
-    }
-    return;
+    } else return;
   }
   if (scenario === "remove") {
     await app.wait(350);
@@ -29187,15 +29190,16 @@ for (const scenario of [
   }
   if (late || scenario === "unknown refused") {
     await app.waitFor(restore);
-    await app.waitFor(scenario === "late legacy" ? unsupported : unavailable);
+    if (scenario !== "late switch") await app.waitFor(scenario === "late legacy" ? unsupported : unavailable);
     expect(app.shows(remove)).toBe(false);
     const file = scenario === "late file";
-    expect(app.value("label:Message")).toBe(file || scenario === "late same" ? "" : "Next draft");
-    expect(app.enabled(restore)).toBe(scenario === "late same");
+    const empty = scenario === "late same" || scenario === "late removed file" || scenario === "late switch";
+    expect(app.value("label:Message")).toBe(file || empty ? "" : "Next draft");
+    expect(app.enabled(restore)).toBe(empty);
     if (file) {
       expect(app.shows("note.txt")).toBe(true);
       await app.press("label:Remove note.txt");
-    } else if (scenario !== "late same") await app.clear("label:Message");
+    } else if (!empty) await app.clear("label:Message");
     await app.press(restore);
     await app.waitFor(remove);
     expect(app.value("label:Message")).toBe("Unsent\nReview");
