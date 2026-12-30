@@ -174,6 +174,13 @@ class AnswerTest(unittest.TestCase):
                 qa.verify_chart_pixels(bad, bounds)
         draw = ImageDraw.Draw(frame)
         draw.line(points, fill=ink, width=2)
+        for missing in points:
+            partial = frame.copy()
+            for x, y in points:
+                if (x, y) != missing:
+                    ImageDraw.Draw(partial).rectangle((x-2, y-2, x+1, y+1), fill=ink)
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                qa.verify_chart_pixels(partial, bounds)
         for x, y in points:
             draw.rectangle((x-2, y-2, x+1, y+1), fill=ink)
         qa.verify_chart_pixels(frame, bounds)
@@ -188,10 +195,104 @@ class AnswerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             qa.answer_chart(rows, True, '3')
         frame = Image.new('RGB', (300, 144), 'white')
-        ImageDraw.Draw(frame).line([(50, 72), (250, 72)], fill=(22, 24, 29), width=2)
+        draw = ImageDraw.Draw(frame)
+        draw.line((50, 71, 249, 71), fill=(22, 24, 29), width=2)
+        for x in (50, 150, 250):
+            draw.rectangle((x-2, 70, x+1, 73), fill=(22, 24, 29))
         qa.verify_chart_pixels(frame, [0, 0, 300, 144], '0')
         with self.assertRaises(ValueError):
             qa.verify_chart_pixels(frame, [0, 0, 300, 144], '3')
+
+    def test_zero_rejects_split_or_unmarked_lines(self):
+        from PIL import Image, ImageDraw
+        for rows, markers in [((70, 73), ()), ((70, 73), (50, 150, 250)),
+                              ((71, 72), ()), ((71, 72), (50, 250)), ((70, 71), (50, 150, 250))]:
+            frame = Image.new('RGB', (300, 144), 'white')
+            draw = ImageDraw.Draw(frame)
+            for row in rows:
+                draw.line((50, row, 249, row), fill=(22, 24, 29))
+            for x in markers:
+                draw.rectangle((x-2, 70, x+1, 73), fill=(22, 24, 29))
+            with self.subTest(rows=rows, markers=markers), self.assertRaises(ValueError):
+                qa.verify_chart_pixels(frame, [0, 0, 300, 144], '0')
+
+    def test_reveal_dom_before_and_after_scroll(self):
+        import subprocess
+        panel, field, target = Mock(), Mock(), Mock()
+        target.evaluate.side_effect = [True, False]
+        qa.reveal(panel, field, '3', target)
+        script = target.evaluate.call_args_list[0].args[0]
+        self.assertEqual(target.evaluate.call_args_list, [call(script, True), call(script, False)])
+        target.evaluate.side_effect = [True, None]
+        with self.assertRaises(ValueError):
+            qa.reveal(panel, field, '3', target)
+        subprocess.run(['node', '-e', '''
+            const assert = require('node:assert/strict');
+            const check = ''' + script + ''';
+            const before = el => check(el, true), after = el => check(el, false) === false;
+            const innerHeight = 844, focus = {}, document = {activeElement:focus};
+            const list = {scrollTop:0, contains:n => n === focus || n === chart,
+                getBoundingClientRect:() => ({top:100,bottom:400,left:0,right:innerWidth})};
+            const window = {qaList:list, qaFocus:focus};
+            let parent = list, left = 20, visible = true;
+            const chart = {closest:s => s === '[data-testid="chat-transcript"]' ? parent : null,
+                checkVisibility:() => visible,
+                getBoundingClientRect:() => ({top:450-list.scrollTop,bottom:594-list.scrollTop,
+                    height:144,left,right:left+300,width:300})};
+            for (const width of [390,1320]) {
+                global.innerWidth = width;
+                list.scrollTop = 0;
+                assert.equal(before(chart), true);
+                assert.equal(after(chart), true);
+                assert.equal(before(chart), false);
+                parent = {};
+                assert.equal(before(chart), null);
+                assert.equal(after(chart), false);
+                parent = list;
+                visible = false;
+                assert.equal(before(chart), null);
+                assert.equal(after(chart), false);
+                visible = true;
+                left = width-200;
+                assert.equal(after(chart), false);
+                left = 20;
+                list.scrollTop = 0;
+                assert.equal(after(chart), false);
+                window.qaList = {...list,contains:() => false};
+                assert.equal(after(chart), false);
+                window.qaList = list;
+            }
+        '''], check=True)
+
+    def test_web_body_dom_filters_measurement_copies_and_groups_runs(self):
+        import json
+        import subprocess
+        page = Mock()
+        runs = page.get_by_test_id.return_value.locator.return_value
+        page.locator.return_value.inner_text.return_value = 'Plain Markdown fixture ' + qa.FAKE
+        page.get_by_role.return_value.count.return_value = 0
+
+        def evaluate(script):
+            return json.loads(subprocess.check_output(['node', '-e', '''
+                const group = ''' + script + ''';
+                const a = {}, b = {};
+                const run = (textContent,parentElement,hidden='') => ({textContent,parentElement,
+                    checkVisibility:opts => hidden !== 'transparent' || !opts.opacityProperty,
+                    closest:s => s.split(',').includes(hidden) ? {} : null});
+                const text = ''' + json.dumps(qa.FAKE) + ''';
+                const nodes = ['.nsh-probe','.nsh-offscreen','[aria-hidden=true]','transparent'].map(
+                    h => run('Plain Markdown fixture '+text,{},h));
+                nodes.push(run('Plain Markdown ',a),run('fixture ',a));
+                ''' + suffix + '''
+                console.log(JSON.stringify(group(nodes)));
+            ''']))
+
+        runs.evaluate_all.side_effect = evaluate
+        suffix = 'nodes.push(run(text,a));'
+        qa.web_body(page, [], 1)
+        for suffix in ('', 'nodes.push(run(text,b));'):
+            with self.assertRaises(ValueError):
+                qa.web_body(page, [], 1)
 
     def test_wrapped_markdown_must_be_exact_and_in_one_paragraph(self):
         parts = ['Plain Markdown ', 'fixture', ' ', '{"type":"input",', '"id":"fake","label":"FakePrice"}']

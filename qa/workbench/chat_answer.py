@@ -238,6 +238,8 @@ def verify_chart_pixels(frame, bounds, value='3'):
             if min(r, g, b) < 200:
                 require(max(r, g, b) - min(r, g, b) <= 20, '回答折线颜色异常')
                 dark.append(row)
+        if dark:
+            require(dark[-1] - dark[0] + 1 == len(dark), '图表存在分离的前景线')
         scale = (1 + slope**2)**.5
         for row in dark:
             on_line = 0 <= t <= 2 and abs(row + .5 - center) <= 1.6 * scale + .5
@@ -245,10 +247,20 @@ def verify_chart_pixels(frame, bounds, value='3'):
             require(on_line or on_marker, '图表存在折线外像素')
         if 0 <= t <= 2:
             require(dark and 10 <= min(pixels[col, row][0] for row in dark) <= 65, '图表空白或折线不连续')
+            # Allow subpixel rounding on slopes. The flat line must straddle row boundary 72.
+            tolerance = .25 if slope else 0
+            require(dark[0] - tolerance < center < dark[-1] + 1 + tolerance, '折线未覆盖预期中心')
             if not marker:
                 # Integrate antialias coverage across a column, correcting for the slope.
                 width = sum((255 - pixels[col, row][0]) / 233 for row in dark) / scale
                 require(1.2 <= width <= 2.8, '图表线宽不符')
+    # A 2px stroke alone cannot fill most of a 4x4 square. Allow partial edge pixels.
+    for index, height in enumerate(heights):
+        cx, cy = round((index + .5) * w / 3), round(height)
+        coverage = sum((255 - pixels[i, j][0]) / 233
+                       for i in range(cx - 2, cx + 2) for j in range(cy - 2, cy + 2)
+                       if pixels[i, j][0] < 200)
+        require(coverage >= 12, '图表方形标记缺失')
     return chart.tobytes()
 
 
@@ -308,26 +320,28 @@ def web_body(page, rows, version):
 def reveal(panel, field, value, target):
     web_focus(panel, field, value)
     panel.check_input()
-    moved = target.evaluate("""el => {
+    check_target = """(el, scroll) => {
         const list = window.qaList;
         if (!list?.contains(el) || !list.contains(window.qaFocus) || window.qaFocus !== document.activeElement ||
-            el.closest('[data-testid="chat-transcript"]') !== list) return null;
+            el.closest('[data-testid="chat-transcript"]') !== list ||
+            !el.checkVisibility({opacityProperty:true,visibilityProperty:true}) ||
+            el.closest('.nsh-probe,.nsh-offscreen,[aria-hidden=true]')) return null;
         const r = el.getBoundingClientRect(), b = list.getBoundingClientRect();
         const top = Math.max(b.top, 0), bottom = Math.min(b.bottom, innerHeight);
-        if (r.height > bottom - top || r.left < 0 || r.right > innerWidth) return null;
+        if (!r.width || !r.height || r.height > bottom - top ||
+            r.left < Math.max(b.left, 0) || r.right > Math.min(b.right, innerWidth)) return null;
         if (r.top >= top && r.bottom <= bottom) return false;
+        if (!scroll) return null;
         list.scrollTop += (r.top + r.bottom - top - bottom) / 2;
         return true;
-    }""")
+    }"""
+    moved = target.evaluate(check_target, True)
     require(moved is not None, '无法在原会话内查看目标')
     # The overlay scrollbar can cover the right edge even after automatic scrolling.
     if target is not field or moved:
         panel.page.wait_for_timeout(1800)
     web_focus(panel, field, value)
-    require(target.evaluate("""el => {
-        const r = el.getBoundingClientRect(), b = window.qaList.getBoundingClientRect();
-        return window.qaList.contains(el) && r.top >= Math.max(b.top, 0) && r.bottom <= Math.min(b.bottom, innerHeight);
-    }"""), '目标未完整显示在原会话内')
+    require(target.evaluate(check_target, False) is False, '目标未完整显示在原会话内')
 
 
 def scenario(panel, rpc, turn, args, folder, run, host, package):
@@ -420,7 +434,7 @@ def scenario(panel, rpc, turn, args, folder, run, host, package):
     def inspect(stage, value):
         if version == 2:
             check_focus(value)
-            if web and args.width == 390:
+            if web:
                 reveal(panel, field, value, page.locator(f'[aria-label="{chart_label}"]:visible'))
         rows, frame = capture(stage)
         if web:
@@ -442,8 +456,7 @@ def scenario(panel, rpc, turn, args, folder, run, host, package):
     if version == 2:
         for before, value in [('3', '0'), ('0', '3')]:
             if web:
-                if args.width == 390:
-                    reveal(panel, field, before, field)
+                reveal(panel, field, before, field)
                 web_replace(panel, field, before, value)
                 page.wait_for_timeout(750)
             else:
