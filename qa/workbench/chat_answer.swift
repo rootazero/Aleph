@@ -9,7 +9,7 @@ import Cocoa
               args[2].hasPrefix(qa), args[2].hasSuffix("/source/target/release/aleph-nsh-shell"),
               URL(fileURLWithPath: args[2]).resolvingSymlinksInPath().path == args[2] else { fail("identity") }
         let label = args[3], before = args[4], text = args[5]
-        guard (label == "消息" && before.isEmpty && text.count == 12 &&
+        guard (["消息", "Message"].contains(label) && before.isEmpty && text.count == 12 &&
                text.range(of: "^qa[0-9a-f]{10}$", options: .regularExpression) != nil)
             || (label == "Quantity" && before == "2" && text == "3")
             || (label == "Quantity" && before == "3" && text.isEmpty) else { fail("fixture") }

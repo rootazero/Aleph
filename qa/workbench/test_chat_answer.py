@@ -85,14 +85,85 @@ class AnswerTest(unittest.TestCase):
     def test_native_visible_result(self):
         rows = [dict(role='AXStaticText', name='Plain Markdown fixture ' + qa.FAKE)]
         qa.verify_native(rows, 1)
-        complete = rows + [dict(role='Edit', name='Quantity'), dict(role='AXStaticText', name='60')]
-        qa.verify_native(complete, 2)
-        for invalid in [rows, complete[:-1], complete[:-1] + [dict(role='AXStaticText', name='160')],
-                        complete + [dict(role='Edit', name='FakePrice')], complete[1:]]:
+        complete = rows + [dict(role='Edit', name='Quantity')]
+        complete.extend(dict(role='AXStaticText', name=name) for name in ('A', '60', 'B', '120', 'C', '90'))
+        chart = dict(role='AXGroup', name='数值图', bounds=[10, 120, 300, 144])
+        complete.append(chart)
+        for label in ('数值图', 'Value chart'):
+            qa.verify_native(complete[:-1] + [chart | dict(name=label)], 2)
+        for invalid in [rows, complete[:-1], complete[:-2] + [dict(role='AXStaticText', name='60'), chart],
+                        complete + [chart], complete + [dict(role='Edit', name='FakePrice')], complete[1:]]:
             with self.assertRaises(ValueError):
                 qa.verify_native(invalid, 2)
         with self.assertRaises(ValueError):
             qa.verify_native(complete, 1)
+
+    def test_web_chart_requires_answer_table_and_own_visible_canvas(self):
+        for label, width in [('数值图', 240), ('Value chart', 834)]:
+            rows = [dict(role='Edit', name='Quantity')]
+            rows.extend(dict(role='Group', name=name) for name in (*qa.TABLE, label))
+            page = Mock()
+            chart, runs = Mock(), Mock()
+            selectors = {f'[aria-label="{label}"]:visible': chart, 'span.nsh-run': runs}
+            page.locator.side_effect = selectors.__getitem__
+            runs.and_.return_value.count.return_value = 1
+            chart.count.return_value = 1
+            canvas = chart.locator.return_value
+            canvas.count.return_value = 1
+            canvas.bounding_box.return_value = chart.bounding_box.return_value = dict(x=30, y=230, width=width, height=144)
+            self.assertEqual(qa.web_chart_bounds(page, rows), [30, 230, width, 144])
+            chart.locator.assert_called_once_with('canvas:visible')
+            for bad in [rows[:-1], rows[:2] + [dict(role='Group', name='40')] + rows[3:]]:
+                with self.assertRaises(ValueError):
+                    qa.web_chart_bounds(page, bad)
+            for count in (0, 2):
+                canvas.count.return_value = count
+                with self.assertRaises(ValueError):
+                    qa.web_chart_bounds(page, rows)
+            canvas.count.return_value = 1
+            canvas.bounding_box.return_value = dict(x=0, y=0, width=width, height=144)
+            with self.assertRaises(ValueError):
+                qa.web_chart_bounds(page, rows)
+
+    def test_chart_pixels_require_visible_current_line(self):
+        from PIL import Image, ImageDraw
+        frame = Image.new('RGB', (340, 180), 'white')
+        bounds = [20, 10, 300, 144]
+        for points in ([], [(70, 82), (170, 82), (270, 82)], [(70, 24), (170, 140), (270, 82)]):
+            stale = frame.copy()
+            if points:
+                ImageDraw.Draw(stale).line(points, fill='black', width=2)
+            with self.assertRaises(ValueError):
+                qa.verify_chart_pixels(stale, bounds)
+        ImageDraw.Draw(frame).line([(70, 140), (170, 24), (270, 82)], fill='black', width=2)
+        qa.verify_chart_pixels(frame, bounds)
+        with self.assertRaises(ValueError):
+            qa.verify_chart_pixels(frame, [-1, 10, 300, 144])
+
+    def test_concurrent_duplicate_permanently_invalidates_turn(self):
+        from concurrent.futures import ThreadPoolExecutor
+        turn = qa.Turn()
+        messages = [dict(role='user', content=turn.marker)]
+        tools = ['workspace_document']
+        key, _, _ = turn(messages, tools)
+        def receipt(key, revision):
+            return dict(role='user', content=[dict(type='tool_result', tool_use_id=key,
+                                                  content='{"revision":"%s"}' % revision)])
+        messages.append(receipt(key, 1))
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(turn, messages, tools)
+            try:
+                self.assertTrue(turn.first.wait(2))
+                with self.assertRaises(ValueError):
+                    turn(messages, tools)
+            finally:
+                turn.release.set()
+            key, _, _ = pending.result()
+        messages.append(receipt(key, 1))
+        with self.assertRaises(ValueError):
+            turn(messages, tools)
+        with self.assertRaises(ValueError):
+            turn.verify(2)
 
     def test_wrong_failure_reason_and_duplicate_revision(self):
         for version, bad in [(1, 'permission denied'), (2, '{"revision":"2"}')]:
