@@ -1,7 +1,7 @@
 //! One cumulative, non-executable answer per turn. Only Core supplies envelope metadata.
 use super::{
     catalog::{valid_id, valid_layout, Component, Placement, COMPOSITION_VERSION, MAX_COMPONENTS},
-    Revision,
+    Object, Revision,
 };
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
@@ -13,29 +13,6 @@ pub const MAX_ANSWER_SNAPSHOTS: u64 = 32;
 pub const MAX_ANSWER_MULTIPLIER: u64 = 10_000;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
-// Derived struct decoders also accept positional sequences. Enter via MapAccess
-// so the derived field checks still see every key, including duplicates.
-struct Object<T>(T);
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct ObjectVisitor<T>(std::marker::PhantomData<T>);
-        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for ObjectVisitor<T> {
-            type Value = Object<T>;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("an answer object")
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                map: A,
-            ) -> Result<Self::Value, A::Error> {
-                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Object)
-            }
-        }
-        d.deserialize_map(ObjectVisitor(std::marker::PhantomData))
-    }
-}
-
 // Apply the stricter rule to shared catalog entries only inside an answer.
 fn objects<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
@@ -43,31 +20,7 @@ fn objects<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     Vec::<Object<T>>::deserialize(d).map(|items| items.into_iter().map(|item| item.0).collect())
 }
 
-// Keep the wire fields, schema and public struct on a single declaration.
-macro_rules! answer_object {
-    (
-        $(#[derive($schema:ident)])?
-        pub struct $name:ident {
-            $($(#[$attr:meta])* pub $field:ident: $ty:ty,)*
-        }
-    ) => {
-        #[derive(Clone, Debug, Eq, PartialEq, Serialize $(, $schema)?)]
-        #[serde(deny_unknown_fields)]
-        pub struct $name { $($(#[$attr])* pub $field: $ty,)* }
-
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-                #[derive(Deserialize $(, $schema)?)]
-                #[serde(deny_unknown_fields)]
-                struct Fields { $($(#[$attr])* $field: $ty,)* }
-                let Object(fields) = Object::<Fields>::deserialize(d)?;
-                Ok(Self { $($field: fields.$field,)* })
-            }
-        }
-    };
-}
-
-answer_object! {
+workbench_object! {
     #[derive(JsonSchema)]
     pub struct AnswerBlock {
         #[schemars(range(min = 2, max = 2))]
@@ -129,7 +82,7 @@ fn distinct_inputs<'de, D: serde::Deserializer<'de>>(
     d.deserialize_map(Inputs)
 }
 
-answer_object! {
+workbench_object! {
     #[derive(JsonSchema)]
     pub struct AnswerSeries {
         pub id: String,
@@ -140,7 +93,7 @@ answer_object! {
     }
 }
 
-answer_object! {
+workbench_object! {
     #[derive(JsonSchema)]
     pub struct AnswerRow {
         #[schemars(length(min = 1, max = 64))]
@@ -338,7 +291,7 @@ impl AnswerStream {
     }
 }
 
-answer_object! {
+workbench_object! {
     pub struct PresentedAnswer {
         pub session_instance: String,
         pub run_id: String,
@@ -349,7 +302,7 @@ answer_object! {
 
 pub const CHAT_ANSWER_TOPIC: &str = "stream.chat_answer";
 
-answer_object! {
+workbench_object! {
     pub struct ChatAnswer {
         pub session_key: String,
         pub answer: PresentedAnswer,

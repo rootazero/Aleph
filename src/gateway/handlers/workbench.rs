@@ -399,6 +399,7 @@ struct ReviewRequest {
 mod answer_sheet;
 #[cfg(test)]
 mod answer_sheet_authority_tests;
+pub(super) mod selection;
 
 struct AnswerSheetAuthority {
     session: WorkbenchSession,

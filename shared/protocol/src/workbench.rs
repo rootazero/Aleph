@@ -1,7 +1,55 @@
 //! Built-in conversation workspace declarations shared by Core and legacy clients.
 
+// Derived struct decoders also accept positional sequences. Enter via MapAccess
+// so the derived field checks still see every key, including duplicates.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a workbench object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        d.deserialize_map(ObjectVisitor(std::marker::PhantomData))
+    }
+}
+
+// Keep the wire fields, schema and public struct on a single declaration.
+macro_rules! workbench_object {
+    (
+        $(#[derive($schema:ident)])?
+        pub struct $name:ident {
+            $($(#[$attr:meta])* pub $field:ident: $ty:ty,)*
+        }
+    ) => {
+        #[derive(Clone, Debug, Eq, PartialEq, Serialize $(, $schema)?)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name { $($(#[$attr])* pub $field: $ty,)* }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                #[derive(Deserialize $(, $schema)?)]
+                #[serde(deny_unknown_fields)]
+                struct Fields { $($(#[$attr])* $field: $ty,)* }
+                let Object(fields) = Object::<Fields>::deserialize(d)?;
+                Ok(Self { $($field: fields.$field,)* })
+            }
+        }
+    };
+}
+
 pub mod answer;
 pub mod catalog;
+pub mod selection;
 pub mod trade;
 
 use crate::panel::{
