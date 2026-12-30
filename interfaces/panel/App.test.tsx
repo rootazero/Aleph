@@ -28584,11 +28584,11 @@ test("structured chat answer updates plain text, reorders and keeps the trial th
   expect(rpcParams(app, "chat.send").length).toBe(1);
 });
 
-for (const result of ["stamp", "missing", "failed", "denied", "changed", "in flight", "replaced", "disconnect"]) test(`structured chat answer bridges the terminal stamp gap (${result})`, async () => {
+for (const result of ["stamp", "missing", "active stamp", "active missing", "other active", "failed", "denied", "changed", "in flight", "replaced", "disconnect"]) test(`structured chat answer bridges the terminal stamp gap (${result})`, async () => {
   const { block, revision, session_instance, run_id } = chatAnswerEvent("2", true).data;
   const answer = { block, revision, session_instance, run_id };
   const messages: object[] = [{ role: "assistant", content: "Earlier answer" }];
-  const stamped = result === "stamp" || result === "replaced";
+  const stamped = result === "stamp" || result === "active stamp" || result === "replaced";
   let reads = 0;
   let generation = 0;
   const pending = deferredReply<void>();
@@ -28600,7 +28600,9 @@ for (const result of ["stamp", "missing", "failed", "denied", "changed", "in fli
         if (result === "in flight") await pending.wait();
         if (stamped || result === "in flight") messages[2] = { role: "assistant", content: "Final text", source_seq: 24, run_id, answer };
       }
-      return { session_key: "s-1", session_instance, messages, total: messages.length };
+      const active_run = reads > 0 && result === "other active" ? "next" :
+        reads > 0 && (result === "active missing" || (result === "active stamp" && reads === 1)) ? run_id : null;
+      return { session_key: "s-1", session_instance, messages, total: messages.length, active_run };
     },
   });
   const app = await openChat(handlers, { platform: "macos", width: 1180, height: 800, clock: {} });
@@ -28620,9 +28622,14 @@ for (const result of ["stamp", "missing", "failed", "denied", "changed", "in fli
     await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id, seq: 2 } });
     await clock.runFor(100);
     expect(reads).toBe(1);
-    expect(app.count("label:Quantity")).toBe(1);
-    await app.keyboard.press("backspace");
-    expect(app.value("label:Quantity")).toBe("32");
+    if (result === "other active") {
+      expect(app.count("label:Quantity")).toBe(0);
+      expect(app.shows("Earlier live updates may be missing.")).toBe(true);
+    } else {
+      expect(app.count("label:Quantity")).toBe(1);
+      await app.keyboard.press("backspace");
+      expect(app.value("label:Quantity")).toBe("32");
+    }
     if (result === "in flight") {
       await clock.runFor(350);
       expect(pending.hasStarted()).toBe(true);
@@ -28646,6 +28653,7 @@ for (const result of ["stamp", "missing", "failed", "denied", "changed", "in fli
     await clock.runFor(600);
     expect(reads).toBe(result === "changed" || result === "disconnect" ? 1 : 2);
     expect(rpcParams(app, "chat.send").length).toBe(1);
+    expect(rpcCalls(app, "agent.resume")).toBe(0);
     expect(app.count("label:Quantity")).toBe(stamped ? 1 : 0);
     if (stamped) {
       await app.keyboard.press("backspace");

@@ -873,6 +873,8 @@ fn chat_answer_sealed_preview_only_bridges_the_terminal_commit_read() {
     for case in [
         "stamp",
         "missing",
+        "active stamp",
+        "active missing",
         "plain",
         "other",
         "revoked",
@@ -905,6 +907,7 @@ fn chat_answer_sealed_preview_only_bridges_the_terminal_commit_read() {
             "other" => page["session_instance"] = json!("two"),
             "revoked" => page["session_instance"] = Value::Null,
             "stale" => page["live_status_stale"] = json!(true),
+            "active stamp" | "active missing" => page["active_run"] = json!("r"),
             "active" => page["active_run"] = json!("next"),
             "ordinary" => page["terminal_run"] = Value::Null,
             "wrong run" => page["terminal_run"] = json!("other"),
@@ -919,7 +922,13 @@ fn chat_answer_sealed_preview_only_bridges_the_terminal_commit_read() {
             .collect();
         if !matches!(
             case,
-            "stamp" | "missing" | "next" | "admitted" | "interrupted"
+            "stamp"
+                | "missing"
+                | "active stamp"
+                | "active missing"
+                | "next"
+                | "admitted"
+                | "interrupted"
         ) {
             assert!(rows.is_empty(), "{case}");
             continue;
@@ -927,6 +936,7 @@ fn chat_answer_sealed_preview_only_bridges_the_terminal_commit_read() {
         assert_eq!(rows.len(), 1, "{case}");
         assert_eq!(rows[0]["key"], *key);
         assert!(rows[0]["source_seq"].is_null());
+        assert!(snapshot["activeRun"].is_null());
         assert_eq!(snapshot["unconfirmedRuns"], json!(["r"]));
         if matches!(case, "next" | "admitted" | "interrupted") {
             let patch = match case {
@@ -937,7 +947,9 @@ fn chat_answer_sealed_preview_only_bridges_the_terminal_commit_read() {
             assert_eq!(patch["remove"], json!([key]));
             continue;
         }
-        if case == "stamp" {
+        let stamped_on_reread = matches!(case, "stamp" | "active stamp");
+        if stamped_on_reread {
+            page["active_run"] = Value::Null;
             page["messages"] = json!([stamped()]);
         }
         let confirmed = model.replace_history(page, Value::Null);
@@ -947,8 +959,8 @@ fn chat_answer_sealed_preview_only_bridges_the_terminal_commit_read() {
             .iter()
             .filter(|r| r["kind"] == "answer")
             .collect();
-        assert_eq!(rows.len(), usize::from(case == "stamp"));
-        if case == "stamp" {
+        assert_eq!(rows.len(), usize::from(stamped_on_reread));
+        if stamped_on_reread {
             assert_eq!(rows[0]["key"], *key);
             assert_eq!(rows[0]["source_seq"], "42");
         }
