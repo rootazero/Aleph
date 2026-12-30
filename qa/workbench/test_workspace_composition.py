@@ -206,13 +206,85 @@ class WorkspaceComposition(unittest.TestCase):
             build.assert_called_once_with(archive / 'source', 'abc', archive / 'source' / ime.adaptive.WEB_DIR)
             start.assert_not_called()
 
+    def native_sequence(self, source, branch, change=None):
+        expected = '草你好容' if branch == 'commit' else '草容'
+        with temporary() as tmp, patch.object(ime.subprocess, 'check_output', return_value=source), \
+                patch.object(ime, 'native_key') as key:
+            panel, record = self.cdp_panel(tmp, expected)
+            field = panel.page.get_by_role.return_value.element_handle.return_value
+            drafts = ['', 'n', 'ni', 'ni h'] + (['ni hc'] if source.endswith('Shuangpin') else ['ni ha', 'ni hao'])
+            def evaluate(*_):
+                step = key.call_count
+                done = step == len(drafts)
+                events = ['compositionstart'] + ['compositionupdate'] * min(step, len(drafts)-1) if step else []
+                state = dict(focused=True, events=events + (['compositionend'] if done else []),
+                             draft=expected if done else '草' + drafts[step] + '容', selection=[1, 1],
+                             keys=['keydown', 'keyup'] * step)
+                if change and (step, panel.screen.called) == change[:2]:
+                    state.update(change[2])
+                return state
+            field.evaluate.side_effect = evaluate
+            args = ime.arguments(['archive', '390', '--native-ime'])
+            with self.assertRaises(RuntimeError) if change else contextlib.nullcontext():
+                ime.exercise(panel, args, branch, Mock(), record, 'helper')
+            panel.capture_session.send.assert_not_called()
+            return [c.args[-1] for c in key.call_args_list], record
+
+    def test_native_trace_checks_codes_and_redacts_unexpected_keys_on_reuse(self):
+        subprocess.run(['node', '-e', f"""
+            const assert = require('node:assert/strict');
+            const listeners = {{keydown: [], keyup: []}};
+            const field = {{addEventListener: (type, fn) => listeners[type].push(fn)}};
+            const setup = {ime.NATIVE_TRACE};
+            const emit = (type, code, repeat=false) => listeners[type].forEach(fn =>
+                fn({{type, code, repeat, isTrusted: true}}));
+            for (const finish of ['Space', 'Escape']) {{
+                setup(field, ['KeyN', finish]);
+                for (const code of ['KeyN', finish]) {{
+                    emit('keydown', code);
+                    emit('keyup', code);
+                }}
+                assert.deepEqual(field.keys, ['keydown','keyup','keydown','keyup']);
+                emit('keydown', 'private');
+                assert.equal(field.keys.at(-1), 'unexpected');
+            }}
+            setup(field, ['Space']);
+            emit('keydown', 'Escape');
+            emit('keyup', 'Space', true);
+            assert.deepEqual(field.keys, ['unexpected','unexpected']);
+        """], check=True)
+
+    def test_native_sequence_both_sources_and_endings(self):
+        for layout, codes in [('Shuangpin', [45, 34, 4, 8]), ('ITABC', [45, 34, 4, 0, 31])]:
+            for branch, finish in [('commit', 49), ('cancel', 53)]:
+                with self.subTest(layout=layout, branch=branch):
+                    sent, record = self.native_sequence('com.apple.inputmethod.SCIM.' + layout, branch)
+                    self.assertEqual(sent, codes + [finish])
+                    self.assertEqual(len(record['steps']), len(sent))
+
+    def test_native_stops_at_missing_extra_or_stale_step(self):
+        pair = ['keydown', 'keyup']
+        for branch in ('commit', 'cancel'):
+            for change in [(0, False, dict(events=['blur'])), (2, False, dict(keys=pair, draft='草n容')),
+                           (2, False, dict(keys=pair * 3)), (2, False, dict(keys=pair + ['keydown'])),
+                           (2, False, dict(keys=pair + ['unexpected', 'keyup'])),
+                           (2, False, dict(draft='草n容')), (2, False, dict(draft='草private容')),
+                           (2, False, dict(events=['compositionstart', 'compositionupdate'])),
+                           (4, True, dict(focused=False)), (4, True, dict(keys=pair * 5)),
+                           (4, True, dict(draft='草private容')), (5, True, dict(keys=pair * 4)),
+                           (5, True, dict(keys=pair * 4 + ['unexpected', 'keyup']))]:
+                with self.subTest(branch=branch, change=change):
+                    sent, record = self.native_sequence('com.apple.inputmethod.SCIM.Shuangpin', branch, change)
+                    self.assertEqual(len(sent), change[0])
+                    self.assertNotIn('private', str(record))
+
     def test_native_failure_never_composes_with_cdp(self):
         panel = Mock()
         page = panel.page
         page.get_by_test_id.return_value.is_visible.return_value = False
         page.get_by_role.return_value.is_visible.return_value = False
         field = page.get_by_role.return_value.element_handle.return_value
-        field.evaluate.return_value = {'focused': True}
+        field.evaluate.return_value = dict(focused=True, events=[], draft='草容', keys=[], selection=[1, 1])
         args = ime.arguments(['m0/release', '390', '--native-ime'])
         with patch.object(ime.subprocess, 'check_output', return_value='com.apple.inputmethod.SCIM.Shuangpin'), \
                 patch.object(ime, 'native_key', side_effect=RuntimeError('AX refused')) as key, \

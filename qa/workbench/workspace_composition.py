@@ -161,9 +161,41 @@ def keys(source):
     raise RuntimeError(f'当前输入源不是受支持的中文全拼或小鹤双拼 ({source})')
 
 
+NATIVE_TRACE = """(n, codes) => {
+    n.expectedCodes = codes;
+    if (n.keys) { n.keys.length = 0; return; }
+    n.keys = [];
+    const observe = e => {
+        const i = n.keys.length;
+        if (i > n.expectedCodes.length * 2) return;
+        const type = i % 2 ? 'keyup' : 'keydown';
+        const matches = e.isTrusted && !e.repeat && e.type === type && e.code === n.expectedCodes[Math.floor(i/2)];
+        n.keys.push(matches ? type : 'unexpected');
+    };
+    n.addEventListener('keydown', observe);
+    n.addEventListener('keyup', observe);
+}"""
+
+
+def native_step(current, steps, code, prefix):
+    index = len(steps) + 1
+    pair = ['keydown', 'keyup']
+    step = dict(code=code, key_events=len(current['keys']), focused=current['focused'],
+                updates=current['events'].count('compositionupdate'))
+    steps.append(step)
+    if current['keys'] != pair * index:
+        raise RuntimeError(f'第 {index} 步原生按键事件不符')
+    if prefix is not None:
+        preedit(current, True)
+        last_updates = steps[-2]['updates'] if index > 1 else 0
+        spaced = prefix.replace('nih', 'ni h')
+        if step['updates'] <= last_updates or current['draft'] not in (f'草{prefix}容', f'草{spaced}容'):
+            raise RuntimeError(f'第 {index} 步预编辑未推进或内容不符')
+
+
 def native_key(panel, field, helper, source, code):
     panel.check()
-    if not field.evaluate('n=>document.hasFocus() && n===document.activeElement && n.isConnected'):
+    if not field.evaluate('n=>document.hasFocus() && n===document.activeElement && n.isConnected && !n.trace.includes("blur")'):
         raise RuntimeError('DOM 消息输入框失焦')
     panel.check()
     result = subprocess.run([helper, str(panel.pid), source, str(code)], capture_output=True, text=True, timeout=5)
@@ -278,7 +310,7 @@ def exercise(panel, args, branch, sends, record, helper):
     def state():
         panel.check()
         return field.evaluate('''n=>({draft:n.value,focused:n.isConnected && n===document.activeElement && document.hasFocus(),
-                                      events:n.trace,selection:[n.selectionStart,n.selectionEnd]})''')
+                                      events:n.trace,...(n.keys ? {keys:n.keys} : {}),selection:[n.selectionStart,n.selectionEnd]})''')
 
     def cdp_input(method, params, *, finishing=False):
         current = state()
@@ -289,17 +321,32 @@ def exercise(panel, args, branch, sends, record, helper):
         panel.capture_session.send(method, params)
         panel.check()
 
+    commit = branch == 'commit'
     if helper:
         if not state()['focused']:
             raise RuntimeError('输入框未获得焦点')
         source = record['input_source'] = subprocess.check_output([helper], text=True, timeout=5).strip()
-        for code in keys(source):
+        codes = keys(source)
+        letters = 'nihc' if source.endswith('Shuangpin') else 'nihao'
+        steps = record['steps'] = []
+        field.evaluate(NATIVE_TRACE, ['Key' + c.upper() for c in letters] + ['Space' if commit else 'Escape'])
+        previous = state()
+        if (not previous['focused'] or previous['events'] or previous['keys'] or previous['draft'] != '草容'
+                or previous['selection'] != [1, 1]):
+            raise RuntimeError('输入框失焦或初始草稿不符')
+        for index, code in enumerate(codes, 1):
+            if state() != previous:
+                raise RuntimeError(f'第 {index} 步按键前组合状态变化')
             native_key(panel, field, helper, source, code)
-            preedit(state(), True)
+            previous = state()
+            native_step(previous, steps, code, letters[:index])
     else:
         cdp_input('Input.imeSetComposition', {'text': 'nihao', 'selectionStart': 5, 'selectionEnd': 5})
     page.wait_for_timeout(150)
-    before = record['before'] = state()
+    before = state()
+    if helper and before != previous:
+        raise RuntimeError('原生预编辑状态变化')
+    record['before'] = before
     preedit(before, bool(helper))
     if not helper and before['selection'] != [6, 6]:
         raise RuntimeError('预编辑光标位置不符')
@@ -310,10 +357,11 @@ def exercise(panel, args, branch, sends, record, helper):
     page.wait_for_timeout(450)
     closed()
     hint.wait_for(state='visible')
-    after = record['blocked'] = state()
+    after = state()
     preedit(after, bool(helper))
     if before != after:
         raise RuntimeError('点击改变了组合、光标或草稿')
+    record['blocked'] = after
     capture('blocked')
     geometry = record['hint'] = hint.evaluate(HINT_GEOMETRY)
     controls = record['controls'] = {'model': rect(model), 'draft': rect(field), 'workspace': rect(toggle)}
@@ -321,21 +369,26 @@ def exercise(panel, args, branch, sends, record, helper):
     if record['overlaps']:
         print('提示相交', record['overlaps'], flush=True)
     validate_hint(**geometry)
-    commit = branch == 'commit'
     panel.check()
     if helper:
-        native_key(panel, field, helper, source, 49 if commit else 53)
+        if state() != after:
+            raise RuntimeError('选字或取消前组合状态变化')
+        finish = 49 if commit else 53
+        native_key(panel, field, helper, source, finish)
     elif commit:
         cdp_input('Input.insertText', {'text': '你好'}, finishing=True)
     else:
         cdp_input('Input.imeSetComposition', {'text': '', 'selectionStart': 0, 'selectionEnd': 0}, finishing=True)
     panel.check()
     page.wait_for_timeout(250)
-    ended = record['ended'] = state()
+    ended = state()
+    if helper:
+        native_step(ended, steps, finish, None)
     expected = '草你好容' if commit else '草容'
     if (not ended['focused'] or 'blur' in ended['events'] or ended['events'].count('compositionend') != 1
             or ended['draft'] != expected):
         raise RuntimeError('候选不是“你好”、取消未还原草稿、失焦或组合未结束')
+    record['ended'] = ended
     hint.wait_for(state='hidden')
     closed()
     capture('ended')
@@ -353,9 +406,10 @@ def exercise(panel, args, branch, sends, record, helper):
     close.wait_for(state='hidden')
     panel.locate('固定工作空间内容')
     closed()
-    record['returned'] = message.input_value()
-    if record['returned'] != expected or hint.is_visible():
+    returned = message.input_value()
+    if returned != expected or hint.is_visible():
         raise RuntimeError('返回后草稿或提示不符')
+    record['returned'] = returned
     capture('returned')
     sends.verify()
 
