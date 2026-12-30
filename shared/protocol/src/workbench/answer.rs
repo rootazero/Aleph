@@ -13,24 +13,81 @@ pub const MAX_ANSWER_SNAPSHOTS: u64 = 32;
 pub const MAX_ANSWER_MULTIPLIER: u64 = 10_000;
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct AnswerBlock {
-    #[schemars(range(min = 2, max = 2))]
-    pub catalog_version: u32,
-    pub id: String,
-    pub fallback: String,
-    pub complete: bool,
-    #[schemars(length(min = 1, max = 256))]
-    pub layout: Vec<Placement>,
-    #[schemars(schema_with = "answer_components")]
-    pub components: Vec<Component>,
-    /// Decimal input defaults. An omitted input starts at 1 and stays omitted across snapshots.
-    #[serde(deserialize_with = "distinct_inputs")]
-    #[schemars(with = "BTreeMap<String, String>")]
-    pub inputs: BTreeMap<String, String>,
-    #[schemars(length(max = 256))]
-    pub series: Vec<AnswerSeries>,
+// Derived struct decoders also accept positional sequences. Enter via MapAccess
+// so the derived field checks still see every key, including duplicates.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an answer object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        d.deserialize_map(ObjectVisitor(std::marker::PhantomData))
+    }
+}
+
+// Apply the stricter rule to shared catalog entries only inside an answer.
+fn objects<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Vec<T>, D::Error> {
+    Vec::<Object<T>>::deserialize(d).map(|items| items.into_iter().map(|item| item.0).collect())
+}
+
+// Keep the wire fields, schema and public struct on a single declaration.
+macro_rules! answer_object {
+    (
+        $(#[derive($schema:ident)])?
+        pub struct $name:ident {
+            $($(#[$attr:meta])* pub $field:ident: $ty:ty,)*
+        }
+    ) => {
+        #[derive(Clone, Debug, Eq, PartialEq, Serialize $(, $schema)?)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name { $($(#[$attr])* pub $field: $ty,)* }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                #[derive(Deserialize $(, $schema)?)]
+                #[serde(deny_unknown_fields)]
+                struct Fields { $($(#[$attr])* $field: $ty,)* }
+                let Object(fields) = Object::<Fields>::deserialize(d)?;
+                Ok(Self { $($field: fields.$field,)* })
+            }
+        }
+    };
+}
+
+answer_object! {
+    #[derive(JsonSchema)]
+    pub struct AnswerBlock {
+        #[schemars(range(min = 2, max = 2))]
+        pub catalog_version: u32,
+        pub id: String,
+        pub fallback: String,
+        pub complete: bool,
+        #[serde(deserialize_with = "objects")]
+        #[schemars(with = "Vec<Placement>", length(min = 1, max = 256))]
+        pub layout: Vec<Placement>,
+        #[serde(deserialize_with = "objects")]
+        #[schemars(schema_with = "answer_components")]
+        pub components: Vec<Component>,
+        /// Decimal input defaults. An omitted input starts at 1 and stays omitted across snapshots.
+        #[serde(deserialize_with = "distinct_inputs")]
+        #[schemars(with = "BTreeMap<String, String>")]
+        pub inputs: BTreeMap<String, String>,
+        #[schemars(length(max = 256))]
+        pub series: Vec<AnswerSeries>,
+    }
 }
 
 fn answer_components(generator: &mut SchemaGenerator) -> Schema {
@@ -72,23 +129,25 @@ fn distinct_inputs<'de, D: serde::Deserializer<'de>>(
     d.deserialize_map(Inputs)
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct AnswerSeries {
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub multiplier: Option<String>,
-    #[schemars(length(max = 256))]
-    pub rows: Vec<AnswerRow>,
+answer_object! {
+    #[derive(JsonSchema)]
+    pub struct AnswerSeries {
+        pub id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub multiplier: Option<String>,
+        #[schemars(length(max = 256))]
+        pub rows: Vec<AnswerRow>,
+    }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct AnswerRow {
-    #[schemars(length(min = 1, max = 64))]
-    pub label: String,
-    #[schemars(range(min = -9007199254740991i64, max = 9007199254740991i64))]
-    pub value: i64,
+answer_object! {
+    #[derive(JsonSchema)]
+    pub struct AnswerRow {
+        #[schemars(length(min = 1, max = 64))]
+        pub label: String,
+        #[schemars(range(min = -9007199254740991i64, max = 9007199254740991i64))]
+        pub value: i64,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -279,22 +338,22 @@ impl AnswerStream {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PresentedAnswer {
-    pub session_instance: String,
-    pub run_id: String,
-    pub revision: Revision,
-    pub block: AnswerBlock,
+answer_object! {
+    pub struct PresentedAnswer {
+        pub session_instance: String,
+        pub run_id: String,
+        pub revision: Revision,
+        pub block: AnswerBlock,
+    }
 }
 
 pub const CHAT_ANSWER_TOPIC: &str = "stream.chat_answer";
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ChatAnswer {
-    pub session_key: String,
-    pub answer: PresentedAnswer,
+answer_object! {
+    pub struct ChatAnswer {
+        pub session_key: String,
+        pub answer: PresentedAnswer,
+    }
 }
 
 impl ChatAnswer {

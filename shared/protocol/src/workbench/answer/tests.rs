@@ -218,6 +218,15 @@ fn bounded_text_stream() {
 #[test]
 fn schema_advertises_only_allowed_components() {
     let schema = serde_json::to_value(schemars::schema_for!(AnswerBlock)).unwrap();
+    for object in [
+        &schema,
+        &schema["$defs"]["Placement"],
+        &schema["$defs"]["AnswerSeries"],
+        &schema["$defs"]["AnswerRow"],
+    ] {
+        assert_eq!(object["type"], "object");
+        assert_eq!(object["additionalProperties"], false);
+    }
     let variants = schema["properties"]["components"]["items"]["oneOf"]
         .as_array()
         .unwrap();
@@ -235,6 +244,10 @@ fn legacy_surface_and_layout_limits_are_preserved() {
     let legacy = json!({"catalog_version":1,"surface_kind":"form","layout":[{"id":"name"}],"components":[{"type":"input","id":"name","label":"姓名"}],"inputs":{},"references":[],"complete":true});
     let surface = serde_json::from_value::<Surface>(legacy.clone()).unwrap();
     assert!(valid_layout(&surface.components, &surface.layout));
+    assert_eq!(serde_json::to_value(surface).unwrap(), legacy);
+    let mut positional = legacy.clone();
+    positional["layout"][0] = json!(["name", null]);
+    let surface = serde_json::from_value::<Surface>(positional).unwrap();
     assert_eq!(serde_json::to_value(surface).unwrap(), legacy);
     assert!(can_present_catalog(1, true, false));
     assert!(!can_present_catalog(2, true, false));
@@ -366,4 +379,84 @@ fn chat_answer_requires_core_coordinates_and_valid_inline_data() {
     let mut forged = wire;
     forged["user"] = json!("owner");
     assert!(serde_json::from_value::<ChatAnswer>(forged).is_err());
+}
+
+#[test]
+fn positional_answers_never_replace_the_last_snapshot() {
+    assert!(serde_json::from_value::<AnswerRow>(json!(["甲", 20])).is_err());
+    assert!(serde_json::from_value::<AnswerSeries>(json!(["prices", null, []])).is_err());
+    let valid = example();
+    let mut stream = AnswerStream::default();
+    stream
+        .update(Revision(0), first().to_string().as_bytes())
+        .unwrap();
+    let last = stream.current().cloned();
+    for (path, positional) in [
+        (
+            "",
+            json!([
+                2,
+                "estimate",
+                "预计总价 40 元",
+                true,
+                valid["layout"],
+                valid["components"],
+                valid["inputs"],
+                valid["series"]
+            ]),
+        ),
+        ("/layout/0", json!(["count", null])),
+        ("/components/0", json!(["input", "count", "数量"])),
+        (
+            "/series/0",
+            json!(["prices", "count", valid["series"][0]["rows"]]),
+        ),
+        ("/series/0/rows/0", json!(["甲", 20])),
+    ] {
+        let mut bad = valid.clone();
+        *bad.pointer_mut(path).unwrap() = positional;
+        assert_eq!(
+            stream.update(Revision(1), bad.to_string().as_bytes()),
+            Err(AnswerError::InvalidJson),
+            "{path}"
+        );
+        assert!(
+            serde_json::from_value::<AnswerBlock>(bad).is_err(),
+            "{path}"
+        );
+        assert_eq!(stream.current(), last.as_ref());
+        assert_eq!(stream.revision(), Revision(1));
+    }
+    let duplicate = valid
+        .to_string()
+        .replace("\"value\":20", "\"value\":0,\"value\":20");
+    assert_eq!(
+        stream.update(Revision(1), duplicate.as_bytes()),
+        Err(AnswerError::InvalidJson)
+    );
+    assert_eq!(stream.current(), last.as_ref());
+    assert_eq!(
+        stream.update(Revision(1), valid.to_string().as_bytes()),
+        Ok(Revision(2))
+    );
+}
+
+#[test]
+fn answer_envelopes_require_objects_and_support_flattened_events() {
+    use crate::events::StreamEvent;
+    let presented = json!({"session_instance":"i","run_id":"r","revision":"1","block":example()});
+    let positional = json!(["i", "r", "1", example()]);
+    assert!(serde_json::from_value::<PresentedAnswer>(positional.clone()).is_err());
+    assert!(
+        serde_json::from_value::<ChatAnswer>(json!({"session_key":"s","answer":positional}))
+            .is_err()
+    );
+    assert!(serde_json::from_value::<ChatAnswer>(json!(["s", presented])).is_err());
+    let mut wire = presented;
+    wire["type"] = json!("chat_answer");
+    wire["session_key"] = json!("s");
+    let event: StreamEvent = serde_json::from_slice(wire.to_string().as_bytes()).unwrap();
+    assert_eq!(serde_json::to_value(event).unwrap(), wire);
+    wire["block"]["layout"][0] = json!(["count", null]);
+    assert!(serde_json::from_value::<StreamEvent>(wire).is_err());
 }

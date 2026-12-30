@@ -54,6 +54,11 @@ mod tests {
             serde_json::from_value::<WorkbenchArgs>(frame.clone()),
             Ok(WorkbenchArgs::PresentAnswer { .. })
         ));
+        let args: WorkbenchArgs = serde_json::from_str(&frame.to_string()).unwrap();
+        assert_eq!(serde_json::to_value(args).unwrap(), frame);
+        let mut positional = frame.clone();
+        positional["block"]["layout"][0] = json!(["t", null]);
+        assert!(serde_json::from_value::<WorkbenchArgs>(positional).is_err());
         assert!(serde_json::from_value::<crate::workbench::Command>(frame.clone()).is_err());
         for key in [
             "subject",
