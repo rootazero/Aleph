@@ -229,3 +229,73 @@ fn invalid_utf8_or_oversized_last_segment_fails_before_next_source() {
         closed(&model);
     }
 }
+
+#[test]
+fn drawing_requires_exactly_one_of_each_projection_field() {
+    let mut model = DesignReviewModel::new();
+    let doc = drawing(0);
+    let wire = doc.to_string();
+    let mut invalid = vec![json!([doc["title"], doc["shapes"], [], null]).to_string()];
+    for (name, value) in doc.as_object().unwrap() {
+        let mut missing = doc.clone();
+        missing.as_object_mut().unwrap().remove(name);
+        invalid.push(missing.to_string());
+        invalid.push(format!("{{\"{name}\":{value},{}", &wire[1..]));
+    }
+    invalid.push(format!(r#"{{"sh\u0061pes":[],{}"#, &wire[1..]));
+    for raw in invalid {
+        model.begin(key(), reply());
+        assert!(
+            model.accept(parts(0, raw.as_bytes()).remove(0)).is_null(),
+            "{raw}"
+        );
+        closed(&model);
+    }
+}
+
+#[test]
+fn visible_targets_follow_loaded_snapshot_and_protocol_order() {
+    let mut model = DesignReviewModel::new();
+    for (label, expected) in [
+        ("中文École", json!(["other", "item"])),
+        ("不同", json!(["other"])),
+    ] {
+        let mut header = reply();
+        header["review"]["derived"]["interaction"]["targets"] = json!(["other", "item"]);
+        model.begin(key(), header);
+        closed(&model);
+        model.accept(single(0));
+        model.accept(single(1));
+        let mut doc = drawing(2);
+        doc["shapes"][1]["text"] = json!(label);
+        let mut other = doc["shapes"][1].clone();
+        other["id"] = json!("other");
+        other["text"] = json!("中文éCOLE");
+        doc["shapes"].as_array_mut().unwrap().push(other);
+        assert_eq!(
+            model.accept(parts(2, doc.to_string().as_bytes()).remove(0)),
+            json!(true)
+        );
+        assert_eq!(
+            model.visible_targets(Value::Null, String::new(), false),
+            json!(["other", "item"])
+        );
+        assert_eq!(
+            model.visible_targets(source(2), String::new(), true),
+            json!(["item"])
+        );
+        assert!(model
+            .visible_targets(source(0), String::new(), true)
+            .is_null());
+        assert!(model
+            .visible_targets(source(3), String::new(), true)
+            .is_null());
+        assert_eq!(
+            model.visible_targets(Value::Null, "中文éCo".into(), false),
+            expected
+        );
+    }
+    model.begin(key(), reply());
+    assert!(model.accept(single(1)).is_null());
+    closed(&model);
+}

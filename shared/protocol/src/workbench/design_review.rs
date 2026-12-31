@@ -1,7 +1,7 @@
 //! Immutable design review snapshots. Core supplies authorized, retained canvas
 //! revisions and checks the base revision before persisting each transition.
 use super::{catalog::valid_id, Object, Revision};
-use crate::canvas::{CanvasDoc, Shape};
+use crate::canvas::{CanvasDoc, Deck, Shape, Timeline};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -168,6 +168,33 @@ fn unique<T>(mut matches: impl Iterator<Item = T>) -> Checked<T> {
     Ok(first)
 }
 impl Source {
+    /// Bind the storage-free drawing projection to the requested revision.
+    pub fn decode_drawing(&self, bytes: &[u8]) -> serde_json::Result<CanvasDoc> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Drawing {
+            title: String,
+            shapes: Vec<Shape>,
+            decks: Vec<Deck>,
+            // Explicit null is valid, but omission is not.
+            #[serde(deserialize_with = "Option::deserialize")]
+            timeline: Option<Timeline>,
+        }
+        let Object(drawing) = serde_json::from_slice::<Object<Drawing>>(bytes)?;
+        Ok(CanvasDoc {
+            id: self.canvas_id.clone(),
+            revision: self.revision.0,
+            title: drawing.title,
+            shapes: drawing.shapes,
+            decks: drawing.decks,
+            timeline: drawing.timeline,
+            owner_user_id: None,
+            project_id: None,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        })
+    }
+
     fn resolve<'a>(&self, docs: &'a [CanvasDoc]) -> Checked<&'a CanvasDoc> {
         id(&self.canvas_id)?;
         if self.revision.0 == 0 {
@@ -196,6 +223,40 @@ fn label(s: &Shape) -> Checked<&str> {
     }
 }
 
+impl Action {
+    fn search_text(self, shape: &Shape) -> Option<String> {
+        match self {
+            Self::Filter => label(shape).ok().map(str::to_lowercase),
+            Self::Toggle => None,
+        }
+    }
+
+    fn visible(self, text: Option<&str>, query: &str, expanded: bool) -> bool {
+        match self {
+            Self::Filter => text.is_some_and(|text| text.contains(query)),
+            Self::Toggle => expanded,
+        }
+    }
+}
+
+/// Ordered local interaction data for one validated source or derived prototype.
+pub struct TargetIndex {
+    pub source: Option<Source>,
+    action: Action,
+    targets: Vec<(String, Option<String>)>,
+}
+
+impl TargetIndex {
+    pub fn visible_targets(&self, query: &str, expanded: bool) -> impl Iterator<Item = &str> {
+        let query = query.to_lowercase();
+        self.targets.iter().filter_map(move |(id, text)| {
+            self.action
+                .visible(text.as_deref(), &query, expanded)
+                .then_some(id.as_str())
+        })
+    }
+}
+
 /// Ephemeral render data. Query and expansion state belong to the local view.
 pub struct Prototype<'a> {
     pub input: Shape,
@@ -209,13 +270,10 @@ impl<'a> Prototype<'a> {
         expanded: bool,
     ) -> impl Iterator<Item = &'a Shape> + 'b {
         let query = query.to_lowercase();
-        self.targets
-            .iter()
-            .copied()
-            .filter(move |s| match self.action {
-                Action::Filter => label(s).is_ok_and(|text| text.to_lowercase().contains(&query)),
-                Action::Toggle => expanded,
-            })
+        self.targets.iter().copied().filter(move |s| {
+            self.action
+                .visible(self.action.search_text(s).as_deref(), &query, expanded)
+        })
     }
 }
 impl OptionState {
@@ -321,6 +379,31 @@ impl Review {
     }
     /// Validate retained snapshots against freshly authorized source revisions.
     pub fn validate(&self, docs: &[CanvasDoc]) -> Checked<()> {
+        self.validate_with(docs, |_, _| {})
+    }
+
+    /// Collect interaction targets during validation without retaining drawing copies.
+    pub fn validated_targets(&self, docs: &[CanvasDoc]) -> Checked<Vec<TargetIndex>> {
+        let mut indexes = Vec::new();
+        self.validate_with(docs, |source, demo| {
+            indexes.push(TargetIndex {
+                source: source.cloned(),
+                action: demo.action,
+                targets: demo
+                    .targets
+                    .iter()
+                    .map(|s| (s.id().to_owned(), demo.action.search_text(s)))
+                    .collect(),
+            });
+        })?;
+        Ok(indexes)
+    }
+
+    fn validate_with(
+        &self,
+        docs: &[CanvasDoc],
+        mut visit: impl FnMut(Option<&Source>, Prototype<'_>),
+    ) -> Checked<()> {
         id(&self.review_id)?;
         if self.revision.0 == 0 || !(2..=MAX_SOURCES).contains(&self.sources.len()) {
             return Err("invalid review");
@@ -332,7 +415,7 @@ impl Review {
             }
             let doc = option.source.resolve(docs)?;
             if let Some(rule) = &option.interaction {
-                rule.prototype(doc)?;
+                visit(Some(&option.source), rule.prototype(doc)?);
             }
             for note in &option.annotations {
                 id(&note.id)?;
@@ -363,7 +446,9 @@ impl Review {
                 }
             }
         }
-        self.prototype(docs)?;
+        if let Some(demo) = self.prototype(docs)? {
+            visit(None, demo);
+        }
         if serde_json::to_vec(self)
             .map_err(|_| "invalid snapshot")?
             .len()

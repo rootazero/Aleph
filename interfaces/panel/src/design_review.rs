@@ -1,14 +1,14 @@
 //! Read-only binding for one retained design review and its ordered drawing projections.
 use aleph_protocol::{
-    canvas::{CanvasDoc, Shape, MAX_DOCUMENT_BYTES},
+    canvas::{CanvasDoc, MAX_DOCUMENT_BYTES},
     workbench::{
         catalog::valid_id,
-        design_review::{OptionState, Prototype, Review, Source, MAX_SOURCES},
+        design_review::{OptionState, Review, Source, TargetIndex, MAX_SOURCES},
     },
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use nsh_core::{prelude::*, JsonValue};
-use serde_json::{json, Map};
+use serde_json::json;
 
 const CHUNK_BYTES: usize = 512 * 1024;
 const SEGMENT_BYTES: usize = 49152;
@@ -59,13 +59,10 @@ impl DesignReviewModel {
 
     /// Local interaction only. Returns target ids in protocol order.
     pub fn visible_targets(&self, source: JsonValue, query: String, expanded: bool) -> JsonValue {
-        let Some(demo) = self.ready().and_then(|load| load.prototype(source)) else {
+        let Some(demo) = self.ready().and_then(|load| load.targets(source)) else {
             return JsonValue::Null;
         };
-        json!(demo
-            .visible_targets(&query, expanded)
-            .map(Shape::id)
-            .collect::<Vec<_>>())
+        json!(demo.visible_targets(&query, expanded).collect::<Vec<_>>())
     }
 }
 
@@ -81,6 +78,7 @@ struct Load {
     instance: String,
     review: Review,
     docs: Vec<CanvasDoc>,
+    targets: Vec<TargetIndex>,
     chunks: Option<usize>,
     bytes: Vec<u8>,
 }
@@ -111,6 +109,7 @@ impl Load {
             instance,
             review,
             docs: Vec::new(),
+            targets: Vec::new(),
             chunks: None,
             bytes: Vec::new(),
         })
@@ -171,11 +170,11 @@ impl Load {
         if !final_chunk {
             return (self.bytes.len() - start == CHUNK_BYTES).then_some(());
         }
-        self.docs.push(drawing(source, &self.bytes)?);
+        self.docs.push(source.decode_drawing(&self.bytes).ok()?);
         self.bytes = Vec::new();
         self.chunks = None;
         if self.docs.len() == self.review.sources.len() {
-            self.review.validate(&self.docs).ok()?;
+            self.targets = self.review.validated_targets(&self.docs).ok()?;
         }
         Some(())
     }
@@ -189,13 +188,9 @@ impl Load {
             .find(|(o, _)| o.source == source)
     }
 
-    fn prototype(&self, source: JsonValue) -> Option<Prototype<'_>> {
-        if source.is_null() {
-            self.review.prototype(&self.docs)
-        } else {
-            self.option(source)?.0.prototype(&self.docs)
-        }
-        .ok()?
+    fn targets(&self, source: JsonValue) -> Option<&TargetIndex> {
+        let source: Option<Source> = serde_json::from_value(source).ok()?;
+        self.targets.iter().find(|index| index.source == source)
     }
 
     fn preview(&self, source: JsonValue) -> Option<JsonValue> {
@@ -209,28 +204,10 @@ impl Load {
                 "timeline": doc.timeline,
             }));
         }
-        let demo = self.prototype(source)?;
+        let demo = self.review.prototype(&self.docs).ok()??;
         let shapes: Vec<_> = std::iter::once(&demo.input).chain(demo.targets).collect();
         Some(json!({"source":null,"shapes":shapes}))
     }
-}
-
-// Core omits storage metadata. Bind the projection to the verified request identity.
-fn drawing(source: &Source, bytes: &[u8]) -> Option<CanvasDoc> {
-    let mut fields: Map<String, JsonValue> = serde_json::from_slice(bytes).ok()?;
-    let doc = CanvasDoc {
-        id: source.canvas_id.clone(),
-        revision: source.revision.0,
-        title: serde_json::from_value(fields.remove("title")?).ok()?,
-        shapes: serde_json::from_value(fields.remove("shapes")?).ok()?,
-        decks: serde_json::from_value(fields.remove("decks")?).ok()?,
-        timeline: serde_json::from_value(fields.remove("timeline")?).ok()?,
-        owner_user_id: None,
-        project_id: None,
-        created_at_ms: 0,
-        updated_at_ms: 0,
-    };
-    fields.is_empty().then_some(doc)
 }
 
 #[cfg(test)]

@@ -427,3 +427,41 @@ fn duplicate_review_tags_fail_before_value_conversion() {
     check_raw::<Change>(&duplicate(&change, "kind", "position"), false);
     check_raw::<Change>(&duplicate(&change, "op", "annotate"), false);
 }
+
+#[test]
+fn validated_targets_match_source_and_derived_prototypes() {
+    let d = docs();
+    let review = start(&d)
+        .apply(configure(), &d)
+        .unwrap()
+        .apply(compose(), &d)
+        .unwrap()
+        .apply(
+            Change::Configure {
+                source: source("c"),
+                interaction: Interaction {
+                    action: Action::Toggle,
+                    ..rule()
+                },
+            },
+            &d,
+        )
+        .unwrap();
+    assert!(review.validated_targets(&d[..2]).is_err());
+    let indexes = review.validated_targets(&d).unwrap();
+    assert_eq!(indexes.len(), 2);
+    for (key, demo) in [
+        (
+            Some(source("c")),
+            review.sources[2].prototype(&d).unwrap().unwrap(),
+        ),
+        (None, review.prototype(&d).unwrap().unwrap()),
+    ] {
+        let index = indexes.iter().find(|index| index.source == key).unwrap();
+        for (query, expanded) in [("", false), ("C RESULT", false), ("missing", true)] {
+            assert!(index
+                .visible_targets(query, expanded)
+                .eq(demo.visible_targets(query, expanded).map(Shape::id)));
+        }
+    }
+}
