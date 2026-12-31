@@ -475,9 +475,21 @@ fn query_negotiated(params: &Value, catalog_v2: bool, sheets: bool, trade: bool)
         }
 }
 
+fn check_panel_request(request: &JsonRpcRequest) -> Result<(), Error> {
+    if request
+        .params
+        .as_ref()
+        .and_then(|params| params.get("evidence"))
+        .is_some()
+    {
+        crate::workbench::composition::check_wire_budget(request)?;
+    }
+    Ok(())
+}
+
 fn check_panel_response(response: &JsonRpcResponse, bounded: bool) -> Result<(), Error> {
     if bounded {
-        crate::workbench::composition::check_cells_budget(response)?;
+        crate::workbench::composition::check_wire_budget(response)?;
     }
     Ok(())
 }
@@ -545,12 +557,8 @@ fn surface_editor(
 ) -> Result<Value, Error> {
     let mut document = store.get(access, key)?;
     let (sources, projection) = catalog_sources(store, &mut document, access, query)?;
-    let can_edit = access.actions.contains(&Action::Edit)
-        && !sources.iter().any(|source| source["available"] == false);
-    let mut result = json!({
-        "document": document, "session_instance": instance,
-        "can_edit": can_edit, "sources": sources
-    });
+    let mut result =
+        crate::workbench::composition::surface_editor(&document, instance, access, sources);
     if let (Some(query), Some(projection)) = (query, projection) {
         result[query.field()] = projection;
     }
@@ -563,7 +571,6 @@ fn catalog_sources(
     access: &Access,
     query: Option<&query::Query>,
 ) -> Result<(Vec<Value>, Option<Value>), Error> {
-    let mut sources = Vec::new();
     let Body::Surface(surface) = &mut document.body else {
         return Err(Error::Invalid);
     };
@@ -571,71 +578,12 @@ fn catalog_sources(
         .map(|q| q.reference(surface).map(|id| (q, id.to_owned())))
         .transpose()?;
     let mut projection = None;
-    for reference in &mut surface.references {
-        if reference.key.kind == aleph_protocol::workbench::catalog::SourceKind::Evidence {
-            sources.push(store.evidence_view(reference)?);
-            continue;
-        }
-        if reference.available != Some(true) {
-            continue;
-        }
-        let key = store.source_key(reference)?;
-        let source = match store.get(access, &key) {
-            Ok(source) if source.revision == reference.revision && source.key == key => source,
-            Ok(_) | Err(Error::NotFound | Error::Denied | Error::Invalid) => {
-                reference.available = Some(false);
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
+    let sources = store.catalog_sources(surface, access, |reference, source| {
         if let Some((query, _)) = target.as_ref().filter(|(_, id)| *id == reference.id) {
-            projection = Some(query.project(&reference.id, &key, &source.body)?);
+            projection = Some(query.project(&reference.id, &source.key, &source.body)?);
         }
-        let rows: Vec<Vec<String>> = match source.body {
-            Body::Sheet(grid) => grid
-                .rows
-                .iter()
-                .take(50)
-                .map(|row| {
-                    grid.columns
-                        .iter()
-                        .take(8)
-                        .map(|column| {
-                            grid.cells
-                                .get(row)
-                                .and_then(|r| r.get(column))
-                                .map(|s| s.chars().take(128).collect())
-                                .unwrap_or_default()
-                        })
-                        .collect()
-                })
-                .collect(),
-            Body::Document(blocks) => blocks
-                .iter()
-                .filter_map(|block| match block {
-                    aleph_protocol::workbench::Block::Paragraph { text, .. } => {
-                        Some(vec![text.chars().take(128).collect()])
-                    }
-                    _ => None,
-                })
-                .take(50)
-                .collect(),
-            Body::Simulation(sim) => sim
-                .bars
-                .iter()
-                .skip(sim.bars.len().saturating_sub(50))
-                .map(|bar| {
-                    vec![
-                        bar.symbol.clone(),
-                        bar.timestamp.to_string(),
-                        json!(bar.close).as_str().unwrap_or_default().to_owned(),
-                    ]
-                })
-                .collect(),
-            _ => return Err(Error::Invalid),
-        };
-        sources.push(json!({"id":reference.id,"key":key,"revision":source.revision,"rows":rows}));
-    }
+        Ok(())
+    })?;
     if query.is_some() && projection.is_none() {
         return Err(Error::Denied);
     }
@@ -673,6 +621,7 @@ pub async fn handle_directory(
     store: Arc<dyn SessionStore>,
     canvases: Option<Arc<crate::canvas::CanvasStore>>,
 ) -> JsonRpcResponse {
+    let budget = check_panel_request(&request);
     let id = request.id;
     let result = async {
         let (mut origin, sheets, design, documents, trade, trade_time, versions) =
@@ -687,6 +636,7 @@ pub async fn handle_directory(
         {
             return Err(Error::Denied);
         }
+        budget?;
         let mut params = request.params.unwrap_or_default();
         let (command, presentation) = if params.get("evidence").is_some() {
             if !catalog

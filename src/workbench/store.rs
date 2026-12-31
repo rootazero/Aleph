@@ -6,10 +6,11 @@ use super::{
 };
 use crate::utils::sqlite_open::open_sqlite_safe;
 use aleph_protocol::workbench::{
-    catalog::Reference, Body, Document, Edit, ExportReceipt, Receipt, ResourceKey, ResourceKind,
-    Revision,
+    catalog::{Reference, SourceKind, Surface},
+    Body, Document, Edit, ExportReceipt, Receipt, ResourceKey, ResourceKind, Revision,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -42,6 +43,43 @@ impl SourceAccess {
             _ => false,
         };
         allowed.then_some(key).ok_or(WorkbenchError::Denied)
+    }
+
+    fn catalog_sources(
+        self,
+        db: &Connection,
+        surface: &mut Surface,
+        access: &Access,
+        proof: Option<&evidence::Snapshot>,
+        mut visit: impl FnMut(&Reference, &Document) -> Result<()>,
+    ) -> Result<Vec<Value>> {
+        let mut sources = Vec::new();
+        for reference in &mut surface.references {
+            if reference.key.kind == SourceKind::Evidence {
+                let proof = proof.ok_or(WorkbenchError::Denied)?;
+                reference.available = Some(proof.available(reference));
+                sources.push(proof.view(reference)?);
+                continue;
+            }
+            // Reads retain the availability decision from get. Write candidates have no flags.
+            if !reference.available.unwrap_or(proof.is_some()) {
+                continue;
+            }
+            let key = self.key(reference)?;
+            let mut source = match load_reference(db, access, key, reference.revision) {
+                Ok(doc) => doc,
+                Err(WorkbenchError::NotFound | WorkbenchError::Invalid) => {
+                    reference.available = Some(false);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            reference.available = Some(true);
+            apply_market_visibility(&mut source);
+            visit(reference, &source)?;
+            sources.push(super::composition::source_preview(reference, source)?);
+        }
+        Ok(sources)
     }
 }
 
@@ -160,6 +198,16 @@ impl Store {
 
     pub(crate) fn source_key(&self, reference: &Reference) -> Result<ResourceKey> {
         self.source_access.key(reference)
+    }
+
+    pub(crate) fn catalog_sources(
+        &self,
+        surface: &mut Surface,
+        access: &Access,
+        visit: impl FnMut(&Reference, &Document) -> Result<()>,
+    ) -> Result<Vec<Value>> {
+        self.source_access
+            .catalog_sources(&self.db, surface, access, self.evidence.as_ref(), visit)
     }
 
     pub fn create(
@@ -490,12 +538,13 @@ impl Store {
                             .map(|_| ())
                             .ok_or(WorkbenchError::Denied);
                     }
-                    check_reference(
+                    load_reference(
                         &tx,
                         access,
                         self.source_access.key(reference)?,
                         reference.revision,
                     )
+                    .map(|_| ())
                 })?;
                 evidence::check(
                     self.evidence.as_ref(),
@@ -560,6 +609,19 @@ impl Store {
             {
                 return Err(WorkbenchError::TooLarge);
             }
+        }
+        // The persisted bytes above must never contain the projected availability flags.
+        if let (Some(proof), Body::Surface(surface)) = (&self.evidence, &mut doc.body) {
+            let sources =
+                self.source_access
+                    .catalog_sources(&tx, surface, access, Some(proof), |_, _| Ok(()))?;
+            let editor =
+                super::composition::surface_editor(&doc, proof.instance(), access, sources);
+            // Reserve a normal Panel UUID. The handler checks the actual read ID separately.
+            let mut response =
+                serde_json::json!({"jsonrpc":"2.0","id":uuid::Uuid::nil().to_string()});
+            response["result"] = editor;
+            super::composition::check_wire_budget(&response)?;
         }
         let receipt = Receipt {
             key: doc.key,
@@ -650,8 +712,8 @@ impl Store {
                     access.authorize(Action::Read, &key)?;
                 }
                 reference.available = Some(
-                    match check_reference(&snapshot, access, key, reference.revision) {
-                        Ok(()) => true,
+                    match load_reference(&snapshot, access, key, reference.revision) {
+                        Ok(_) => true,
                         Err(
                             WorkbenchError::Denied
                             | WorkbenchError::NotFound
@@ -662,14 +724,7 @@ impl Store {
                 );
             }
         }
-        let mut waiting = false;
-        if let Body::Simulation(sim) = &mut doc.body {
-            waiting = super::trade::waiting_for_data(sim);
-            sim.bars.truncate(sim.cursor as usize);
-            let visible: std::collections::HashSet<_> =
-                sim.bars.iter().map(|bar| &bar.symbol).collect();
-            sim.positions.retain(|symbol, _| visible.contains(symbol));
-        }
+        let waiting = apply_market_visibility(&mut doc);
         Ok((doc, waiting))
     }
 
@@ -854,19 +909,31 @@ impl Store {
     }
 }
 
-fn check_reference(
+fn apply_market_visibility(doc: &mut Document) -> bool {
+    let mut waiting = false;
+    if let Body::Simulation(sim) = &mut doc.body {
+        waiting = super::trade::waiting_for_data(sim);
+        sim.bars.truncate(sim.cursor as usize);
+        let visible: std::collections::HashSet<_> =
+            sim.bars.iter().map(|bar| &bar.symbol).collect();
+        sim.positions.retain(|symbol, _| visible.contains(symbol));
+    }
+    waiting
+}
+
+fn load_reference(
     db: &Connection,
     access: &Access,
     key: ResourceKey,
     revision: Revision,
-) -> Result<()> {
+) -> Result<Document> {
     let scope = access.authorize(Action::Read, &key)?;
     let doc =
         load(db, &scope, &key, &serde_json::to_string(&key)?)?.ok_or(WorkbenchError::NotFound)?;
     if doc.key != key
         || doc.revision != revision
         || !matches!(
-            (key.kind, doc.body),
+            (key.kind, &doc.body),
             (ResourceKind::Sheet, Body::Sheet(_))
                 | (ResourceKind::Simulation, Body::Simulation(_))
                 | (ResourceKind::Document, Body::Document(_))
@@ -874,7 +941,7 @@ fn check_reference(
     {
         return Err(WorkbenchError::Invalid);
     }
-    Ok(())
+    Ok(doc)
 }
 
 fn load(

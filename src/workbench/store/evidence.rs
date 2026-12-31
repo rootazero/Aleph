@@ -128,12 +128,22 @@ impl Store {
         self
     }
 
+    #[cfg(test)]
     pub(crate) fn evidence_view(&self, r: &Reference) -> Result<Value> {
-        let proof = self.evidence.as_ref().ok_or(Denied)?;
-        let index = proof.index(r).ok_or(Denied)?;
-        Ok(proof.sources[index].clone().unwrap_or_else(|| {
+        self.evidence.as_ref().ok_or(Denied)?.view(r)
+    }
+}
+
+impl Snapshot {
+    pub(super) fn instance(&self) -> &str {
+        &self.plan.binding.instance
+    }
+
+    pub(super) fn view(&self, r: &Reference) -> Result<Value> {
+        let index = self.index(r).ok_or(Denied)?;
+        Ok(self.sources[index].clone().unwrap_or_else(|| {
             json!({"id":r.id, "key":r.key, "revision":r.revision,
-                "owner":proof.plan.binding.owners[index], "available":false})
+                "owner":self.plan.binding.owners[index], "available":false})
         }))
     }
 }

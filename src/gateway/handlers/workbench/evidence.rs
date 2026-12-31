@@ -134,3 +134,102 @@ async fn evidence_releases_permit_before_history_and_preserves_the_recovery_cut(
         }
     }
 }
+
+#[test]
+fn evidence_desktop_request_counts_the_encoded_rpc_envelope() {
+    let limit = aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize;
+    let ops: Vec<_> = (0..16)
+        .map(|i| json!({"op":"set_input", "id":format!("note{i}"), "value":"\n".repeat(32000)}))
+        .collect();
+    let mut request = JsonRpcRequest::new(
+        "workbench.apply",
+        Some(json!({
+            "session_instance":"instance", "evidence":true, "edit":{
+                "key":{"kind":"surface","session":"session","id":"review"},
+                "base_revision":"1","request_id":"req","ops":ops
+            }
+        })),
+        Some(json!("id")),
+    );
+    let padding = limit - serde_json::to_vec(&request).unwrap().len();
+    request.id = Some(json!("x".repeat(padding + 2)));
+    assert!(check_panel_request(&request).is_ok());
+    request.id = Some(json!("x".repeat(padding + 3)));
+    let wire = serde_json::to_string(&request).unwrap();
+    assert!(aleph_client::local_ipc::parse_payload(&wire).is_ok());
+    assert!(Request::parse(&request.method, request.params.clone().unwrap()).is_ok());
+    assert!(serde_json::to_vec(&request.params).unwrap().len() < limit);
+    assert!(matches!(
+        check_panel_request(&request),
+        Err(Error::TooLarge)
+    ));
+    request
+        .params
+        .as_mut()
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("evidence");
+    request.id = Some(json!("x".repeat(padding + 64)));
+    assert!(check_panel_request(&request).is_ok());
+}
+
+#[test]
+fn evidence_editor_response_counts_live_diff_and_actual_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("workbench.db"))
+        .unwrap()
+        .with_catalog_access(crate::workbench::CatalogAccess { v1: true, v2: true });
+    let access = Access {
+        session: "s".into(),
+        subject: "alice".into(),
+        project: None,
+        actions: [Action::Read, Action::Create].into(),
+    };
+    let doc:Document=serde_json::from_value(json!({
+        "key":{"session":"s","kind":"surface","id":"review"},"revision":"0",
+        "body":{"kind":"surface","catalog_version":2,"surface_kind":"dashboard","complete":true,
+            "layout":[{"id":"diff"},{"id":"note"}],"inputs":{},
+            "components":[{"type":"embed","id":"diff","role":"diff","reference":"r"},{"type":"input","id":"note","label":"Note"}],
+            "references":[{"id":"r","key":{"kind":"evidence","session":"s","id":"request"},"revision":"7"}]}
+    })).unwrap();
+    let owner = serde_json::from_value(
+        json!({"session":"s","message":"request","run":"run","call":"call"}),
+    )
+    .unwrap();
+    let plan = store
+        .plan_evidence(&access, &doc.key, "instance", Some((&doc, vec![owner])))
+        .unwrap();
+    let keys = plan.keys();
+    let lines = vec![json!({"tag":"add","text":"\n".repeat(32000)}); 16];
+    let card=serde_json::from_value(json!({
+        "name":"file_edit","status":"succeeded","observed_through":8,"delivery_missing":false,
+        "request_row_id":"request","run_id":"run","call_id":"call","evidence_revision":"7",
+        "presentation":{"kind":"file_changes","changes":[{"kind":"modified","path":"src/a.rs","added":16,"removed":0,
+            "hunks":[{"old_start":1,"new_start":1,"lines":lines}],"versions":{"before":"a".repeat(64),"after":"b".repeat(64)}}]}
+    })).unwrap();
+    let proof = plan.resolve(1, vec![(&keys[0], card)]).unwrap();
+    let mut store = store.with_evidence(proof);
+    let mut large = doc.clone();
+    let Body::Surface(surface) = &mut large.body else {
+        panic!()
+    };
+    surface.inputs.insert("note".into(), "a".repeat(32000));
+    assert!(matches!(
+        store.create(&access, large, "new"),
+        Err(Error::TooLarge)
+    ));
+    store.create(&access, doc.clone(), "new").unwrap();
+    let editor = surface_editor(&store, &access, &doc.key, "instance", None).unwrap();
+    assert_eq!(
+        editor["sources"][0]["changes"][0]["hunks"][0]["lines"],
+        json!(lines)
+    );
+    let mut response = JsonRpcResponse::success(Some(json!("short")), editor);
+    check_panel_response(&response, true).unwrap();
+    response.id = Some(json!("x".repeat(32000)));
+    assert!(matches!(
+        check_panel_response(&response, true),
+        Err(Error::TooLarge)
+    ));
+}

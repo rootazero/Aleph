@@ -242,3 +242,96 @@ fn evidence_snapshot_cannot_be_reused_for_a_different_scope_or_surface() {
         Err(WorkbenchError::Denied)
     ));
 }
+
+#[test]
+fn evidence_edits_must_reopen_with_mixed_sources_at_the_wire_limit() {
+    let (_dir, mut store) = setup();
+    let a = access();
+    let paragraph = "\"\n文".repeat(40);
+    let report = Document {
+        key: ResourceKey {
+            session: "session".into(),
+            kind: ResourceKind::Document,
+            id: "report".into(),
+        },
+        revision: Revision(0),
+        body: Body::Document(vec![aleph_protocol::workbench::Block::Paragraph {
+            id: "p".into(),
+            text: paragraph.clone(),
+        }]),
+    };
+    store.create(&a, report.clone(), "report").unwrap();
+    let store = store.with_catalog_access(CatalogAccess { v1: true, v2: true });
+    let mut raw = serde_json::to_value(draft()).unwrap();
+    let body = &mut raw["body"];
+    body["references"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"doc","key":report.key,"revision":"1"}));
+    body["layout"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"preview"}));
+    body["components"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"preview","type":"embed","reference":"doc","role":"paragraph"}));
+    for i in 0..16 {
+        let id = format!("note{i}");
+        body["layout"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":id}));
+        body["components"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"input","id":id,"label":"Note"}));
+    }
+    let doc: Document = serde_json::from_value(raw).unwrap();
+    let plan = plan(&store, &doc);
+    let keys = plan.keys();
+    let proof = plan.resolve(1, vec![(&keys[0], card())]).unwrap();
+    let mut store = store.with_evidence(proof);
+    store.create(&a, doc.clone(), "create").unwrap();
+    let edit = |i, id: String, value: String| -> Edit {
+        serde_json::from_value(json!({
+            "key":doc.key, "request_id":format!("edit{i}"), "base_revision":format!("{i}"),
+            "ops":[{"op":"set_input","id":id,"value":value}]
+        }))
+        .unwrap()
+    };
+    for i in 1..=16 {
+        store
+            .apply(&a, edit(i, format!("note{}", i - 1), "x".repeat(62000)))
+            .unwrap();
+    }
+    let saved = store.get(&a, &doc.key).unwrap();
+    let Body::Surface(surface) = &saved.body else {
+        panic!()
+    };
+    let evidence = store.evidence_view(&surface.references[0]).unwrap();
+    let mut wire = json!({"jsonrpc":"2.0","id":uuid::Uuid::nil().to_string(),"result":{
+        "document":saved,"session_instance":"instance","can_edit":true,"sources":[evidence,{"id":"doc","key":report.key,"revision":"1","rows":[[paragraph]]}]
+    }});
+    wire["result"]["document"]["revision"] = json!("18");
+    wire["result"]["document"]["body"]["inputs"]["note"] = json!("\n");
+    let padding = aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize
+        - serde_json::to_vec(&wire).unwrap().len();
+    let last = |n| edit(17, "note".into(), format!("\n{}", "y".repeat(n)));
+    let before = store.db.total_changes();
+    assert!(matches!(
+        store.apply(&a, last(padding + 1)),
+        Err(WorkbenchError::TooLarge)
+    ));
+    assert_eq!(before, store.db.total_changes());
+    assert_eq!(store.get(&a, &doc.key).unwrap(), saved);
+    assert_eq!(
+        store.apply(&a, last(padding)).unwrap().revision,
+        Revision(18)
+    );
+    wire["result"]["document"] = json!(store.get(&a, &doc.key).unwrap());
+    assert_eq!(
+        serde_json::to_vec(&wire).unwrap().len(),
+        aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize
+    );
+}

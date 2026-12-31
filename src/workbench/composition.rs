@@ -1,9 +1,11 @@
 //! Static validation is shared by persistence and composition checks.
-use super::{catalog::validate_structure, trade, WorkbenchError};
+use super::{catalog::validate_structure, trade, Access, Action, WorkbenchError};
 use aleph_client::local_ipc::{MAX_JSON_CONTAINER_ITEMS, MAX_STRING_BYTES};
 use aleph_protocol::workbench::catalog::{can_present_catalog, EmbedRole, SourceKind, Surface};
 use aleph_protocol::workbench::trade::{Amount, Simulation, Units};
 use aleph_protocol::workbench::Grid;
+use aleph_protocol::workbench::{Body, Document};
+use serde_json::{json, Value};
 
 pub(crate) fn check_cells_request<'a>(
     rows: &'a [String],
@@ -21,8 +23,8 @@ pub(crate) fn check_cells_request<'a>(
     super::office::axis(rows)
 }
 
-// Count escaped JSON bytes without allocating a second response buffer.
-pub(crate) fn check_cells_budget(value: &impl serde::Serialize) -> Result<(), WorkbenchError> {
+// Count escaped JSON bytes without allocating a second buffer.
+pub(crate) fn check_wire_budget(value: &impl serde::Serialize) -> Result<(), WorkbenchError> {
     use std::io::{self, Write};
     struct Budget(usize);
     impl Write for Budget {
@@ -30,7 +32,7 @@ pub(crate) fn check_cells_budget(value: &impl serde::Serialize) -> Result<(), Wo
             self.0 = self
                 .0
                 .checked_sub(bytes.len())
-                .ok_or_else(|| io::Error::other("response budget exceeded"))?;
+                .ok_or_else(|| io::Error::other("wire budget exceeded"))?;
             Ok(bytes.len())
         }
         fn flush(&mut self) -> io::Result<()> {
@@ -39,6 +41,72 @@ pub(crate) fn check_cells_budget(value: &impl serde::Serialize) -> Result<(), Wo
     }
     let budget = aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize;
     serde_json::to_writer(Budget(budget), value).map_err(|_| WorkbenchError::TooLarge)
+}
+
+pub(crate) fn surface_editor(
+    document: &Document,
+    instance: &str,
+    access: &Access,
+    sources: Vec<Value>,
+) -> Value {
+    let can_edit = access.actions.contains(&Action::Edit)
+        && !sources.iter().any(|source| source["available"] == false);
+    let mut editor = json!({
+        "document": document, "session_instance": instance, "can_edit": can_edit
+    });
+    editor["sources"] = Value::Array(sources);
+    editor
+}
+
+pub(crate) fn source_preview(
+    reference: &aleph_protocol::workbench::catalog::Reference,
+    source: Document,
+) -> Result<Value, WorkbenchError> {
+    let key = source.key;
+    let rows: Vec<Vec<String>> = match source.body {
+        Body::Sheet(grid) => grid
+            .rows
+            .iter()
+            .take(50)
+            .map(|row| {
+                grid.columns
+                    .iter()
+                    .take(8)
+                    .map(|column| {
+                        grid.cells
+                            .get(row)
+                            .and_then(|r| r.get(column))
+                            .map(|s| s.chars().take(128).collect())
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            })
+            .collect(),
+        Body::Document(blocks) => blocks
+            .iter()
+            .filter_map(|block| match block {
+                aleph_protocol::workbench::Block::Paragraph { text, .. } => {
+                    Some(vec![text.chars().take(128).collect()])
+                }
+                _ => None,
+            })
+            .take(50)
+            .collect(),
+        Body::Simulation(sim) => sim
+            .bars
+            .iter()
+            .skip(sim.bars.len().saturating_sub(50))
+            .map(|bar| {
+                vec![
+                    bar.symbol.clone(),
+                    bar.timestamp.to_string(),
+                    json!(bar.close).as_str().unwrap_or_default().to_owned(),
+                ]
+            })
+            .collect(),
+        _ => return Err(WorkbenchError::Invalid),
+    };
+    Ok(json!({"id":reference.id,"key":key,"revision":source.revision,"rows":rows}))
 }
 
 pub(crate) fn selected_column<'a>(
@@ -74,7 +142,7 @@ pub(crate) fn selected_column<'a>(
     if seen.len() != selected.len() {
         return Err(WorkbenchError::Invalid);
     }
-    check_cells_budget(&(&ids, column, &values))?;
+    check_wire_budget(&(&ids, column, &values))?;
     Ok((ids, values))
 }
 
