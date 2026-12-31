@@ -77,6 +77,7 @@ async fn selection_diff_requires_live_history_and_projects_only_selected_lines()
         },
     };
     use crate::session::store::{HistoryPin, SessionEventStore};
+    use crate::session::{InProcessActorSessionService, SessionService, ToolExecutionCommit};
     use aleph_protocol::system_hello::Feature::*;
     use std::sync::Arc;
     if !crate::utils::test_process::in_fresh_test_process().await {
@@ -113,9 +114,30 @@ async fn selection_diff_requires_live_history_and_projects_only_selected_lines()
         actions: [Action::Read, Action::Create].into(),
     };
     let events = crate::session::store::install_test_event_store();
-    for (i, event) in diff_events().iter().enumerate() {
-        events.append(&key, i as u64 + 1, event, 1).await.unwrap();
+    let service = InProcessActorSessionService::new(events.clone());
+    let [start, request, tracked, admission, settlement, result]: [SessionEvent; 6] = diff_events()
+        .try_into()
+        .unwrap_or_else(|_| panic!("expected one six-event tool execution"));
+    assert_eq!(
+        service
+            .emit_batch(&key, vec![start, request, tracked], None)
+            .await
+            .unwrap(),
+        [1, 2, 3]
+    );
+    for transition in [admission, settlement] {
+        assert_eq!(
+            service
+                .commit_tool_execution(&key, transition)
+                .await
+                .unwrap(),
+            ToolExecutionCommit::Committed
+        );
     }
+    assert_eq!(
+        service.emit_batch(&key, vec![result], None).await.unwrap(),
+        [6]
+    );
     let snapshot = events.load_recovery_events(&key).await.unwrap();
     let pick = seed_surface(
         &crate::utils::paths::get_data_dir()
