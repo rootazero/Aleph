@@ -1307,6 +1307,14 @@ export type Args = {
   "chat.panel.edit_draft": undefined;
   "chat.panel.element_screenshot": undefined;
   "chat.panel.empty": undefined;
+  "chat.panel.evidence_exited": { "code": string };
+  "chat.panel.evidence_failed": undefined;
+  "chat.panel.evidence_missing": undefined;
+  "chat.panel.evidence_missing_exit": undefined;
+  "chat.panel.evidence_not_run": undefined;
+  "chat.panel.evidence_signal": { "signal": string };
+  "chat.panel.evidence_timeout": undefined;
+  "chat.panel.evidence_truncated": undefined;
   "chat.panel.explored_calls": { "count": number };
   "chat.panel.export_markdown": undefined;
   "chat.panel.export_unconfirmed": undefined;
@@ -14382,6 +14390,62 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "No messages yet";
           case "zh-Hans": return "暂无消息";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.evidence_exited":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "code") || typeof args["code"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Process exited with code " + String(args["code"]);
+          case "zh-Hans": return "进程退出码 " + String(args["code"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.evidence_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Process execution failed";
+          case "zh-Hans": return "进程执行失败";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.evidence_missing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Evidence unavailable. Check the original conversation.";
+          case "zh-Hans": return "未取得证据，请查看原会话记录。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.evidence_missing_exit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Exit status unavailable";
+          case "zh-Hans": return "未取得退出状态";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.evidence_not_run":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Not run";
+          case "zh-Hans": return "未执行";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.evidence_signal":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "signal") || typeof args["signal"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Process stopped by signal " + String(args["signal"]);
+          case "zh-Hans": return "进程收到信号 " + String(args["signal"]) + " 后终止";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.evidence_timeout":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Process timed out";
+          case "zh-Hans": return "进程超时";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.evidence_truncated":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Output truncated or incomplete";
+          case "zh-Hans": return "输出已截断或未完整取得";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.explored_calls":

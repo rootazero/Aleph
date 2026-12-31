@@ -291,49 +291,74 @@ impl ChatModel {
 
     /// Paintable rows for the layout selected by the host.
     pub fn diff_view(&self, key: String, expanded: bool, split: bool) -> JsonValue {
-        use shared_ui_logic::transcript::{diff_rows, split_diff_rows, stats_label, DiffView};
-        let changes: Vec<_> = self
-            .state
-            .diff_body(&key)
-            .unwrap_or_default()
-            .iter()
-            .map(|change| {
-                let label = stats_label(change);
-                let (lines, pairs, hidden, hidden_hunks) = if split {
-                    match split_diff_rows(change, expanded) {
-                        DiffView::Unavailable(_) => (json!([]), json!([]), 0, 0),
-                        DiffView::Rows(body) => (
-                            json!([]),
-                            json!(body.rows),
-                            body.hidden_rows,
-                            body.hidden_hunks,
-                        ),
-                    }
-                } else {
-                    match diff_rows(change, expanded) {
-                        DiffView::Unavailable(_) => (json!([]), json!([]), 0, 0),
-                        DiffView::Rows(body) => (
-                            json!(body.rows),
-                            json!([]),
-                            body.hidden_rows,
-                            body.hidden_hunks,
-                        ),
-                    }
-                };
-                let (label, unavailable) = match change.unavailable {
-                    Some(_) if label.starts_with('+') => (
-                        label,
-                        Some("Diff unavailable: too large to show".to_owned()),
-                    ),
-                    Some(_) => (String::new(), Some(label)),
-                    None => (label, None),
-                };
-                json!({"path": change.path, "label": label, "unavailable": unavailable,
-                "lines": lines, "pairs": pairs, "hidden": hidden, "hiddenHunks": hidden_hunks})
-            })
-            .collect();
-        json!(changes)
+        project_diff(self.state.diff_body(&key).unwrap_or_default(), expanded, split)
     }
+
+    /// Render an authorized workbench snapshot independently of the active transcript.
+    pub fn evidence_diff(input: JsonValue, expanded: bool, split: bool) -> JsonValue {
+        let Ok(changes) = serde_json::from_value::<Vec<aleph_protocol::FileChange>>(input) else {
+            return json!([]);
+        };
+        let mut paths = std::collections::HashSet::new();
+        if changes.iter().any(|change| {
+            change.kind != aleph_protocol::FileChangeKind::Modified
+                || change.path.trim().is_empty()
+                || !paths.insert(&change.path)
+                || change.unavailable.is_some()
+                || change.hunk_line_count() == 0
+                || change.versions.is_none()
+        }) {
+            return json!([]);
+        }
+        project_diff(&changes, expanded, split)
+    }
+
+    /// Decode the history protocol before presenting diagnostics or process status.
+    pub fn evidence_check(input: JsonValue) -> JsonValue {
+        json!(serde_json::from_value::<aleph_protocol::session_thread::HistoryCodeCheck>(input).ok())
+    }
+}
+
+fn project_diff(input: &[aleph_protocol::FileChange], expanded: bool, split: bool) -> JsonValue {
+    use shared_ui_logic::transcript::{diff_rows, split_diff_rows, stats_label, DiffView};
+    let changes: Vec<_> = input
+        .iter()
+        .map(|change| {
+            let label = stats_label(change);
+            let (lines, pairs, hidden, hidden_hunks) = if split {
+                match split_diff_rows(change, expanded) {
+                    DiffView::Unavailable(_) => (json!([]), json!([]), 0, 0),
+                    DiffView::Rows(body) => (
+                        json!([]),
+                        json!(body.rows),
+                        body.hidden_rows,
+                        body.hidden_hunks,
+                    ),
+                }
+            } else {
+                match diff_rows(change, expanded) {
+                    DiffView::Unavailable(_) => (json!([]), json!([]), 0, 0),
+                    DiffView::Rows(body) => (
+                        json!(body.rows),
+                        json!([]),
+                        body.hidden_rows,
+                        body.hidden_hunks,
+                    ),
+                }
+            };
+            let (label, unavailable) = match change.unavailable {
+                Some(_) if label.starts_with('+') => (
+                    label,
+                    Some("Diff unavailable: too large to show".to_owned()),
+                ),
+                Some(_) => (String::new(), Some(label)),
+                None => (label, None),
+            };
+            json!({"path": change.path, "label": label, "unavailable": unavailable,
+            "lines": lines, "pairs": pairs, "hidden": hidden, "hiddenHunks": hidden_hunks})
+        })
+        .collect();
+    json!(changes)
 }
 /// One instance per browser capture. The page owns PCM; only the sample
 /// clock, RMS and final half-open range cross the NSH module boundary.

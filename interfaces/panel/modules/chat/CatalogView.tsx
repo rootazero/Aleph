@@ -13,7 +13,7 @@ import type { CatalogKey as Key, CatalogOp, CatalogReview, CatalogSend, SheetMem
 
 type SourceKey = { session: string; kind: "sheet" | "simulation" | "document" | "design_draft" | "evidence"; id: string };
 export type Reference = { id: string; key: SourceKey; revision: string; available: boolean };
-type Source = { key: SourceKey; revision: string; rows: string[][] };
+type Source = import("./EvidenceView").EvidenceSource & { key: SourceKey; revision: string; rows?: string[][] };
 type Placement = { id: string; parent?: string };
 export type Component = { id: string } & ({ type: "text"; text: string } | { type: "table" | "chart"; reference: string }
   | { type: "embed"; reference: string; role: "grid" | "trend" | "paragraph" | "price_chart" | "risk_table" | "diagnostic" | "diff" | "verification" | "design" }
@@ -144,7 +144,7 @@ export function catalogMemory(sdk: PanelSdk, session: string, project: string | 
 }
 
 export type CompositionOrigin = { key: Key; unavailable(revision?: string): void };
-type PanelProps = { openResult(link: ResultLink & { composition: CompositionOrigin }): void; setTitle?(read: () => string): void; interact?(): void; catalog?: CatalogRead; project?: string; t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
+type PanelProps = { splitAt(width: number): boolean; openResult(link: ResultLink & { composition: CompositionOrigin }): void; setTitle?(read: () => string): void; interact?(): void; catalog?: CatalogRead; project?: string; t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
   modelOverride(): CatalogSend["model_override"];
   agentBinding?(): CatalogSend["binding"];
   send(request: CatalogSend, recovery: boolean): Promise<string> };
@@ -655,7 +655,8 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
       <PanelAction label={props.panel.t("chat.panel.catalog_allow")} disabled={sdk.chatSendPending(session)} onPress={allowNew} /></If>
     <If when={draft()}>{d => <View class="gap-2">
       <If when={!writable()}><Text class="text-muted-foreground">{props.panel.t("chat.panel.sheet_editor_read_only")}</Text></If>
-      <CatalogView sourceAvailable={sourceAvailable} openSource={queryAccess().pending ? undefined : openSource} marketVersion={JSON.stringify([state()!.session_instance, state()!.document.revision, tradeAvailable()])}
+      <CatalogView evidenceSession={current() && !queryAccess().pending && state()?.session_instance ? session : undefined}
+        splitAt={props.panel.splitAt} sourceAvailable={sourceAvailable} openSource={queryAccess().pending ? undefined : openSource} marketVersion={JSON.stringify([state()!.session_instance, state()!.document.revision, tradeAvailable()])}
         sheetVersion={JSON.stringify([state()!.session_instance, key, state()!.document.revision])}
         readCells={sheetsAvailable() && !queryAccess().pending ? readCells : undefined}
         readRisk={tradeAvailable() && !queryAccess().pending ? readRisk : undefined} interact={props.panel.interact} t={props.panel.t} surface={state()!.document.body as Surface} draft={d()} sources={state()!.sources}

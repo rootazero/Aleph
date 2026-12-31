@@ -1709,3 +1709,59 @@ test("report source overlap revoking edit access clears the confirmed preview", 
   expect(app.value("label:Paragraph")).toBe(initial);
   expect(edits.length).toBe(1);
 });
+
+for (const scenario of ["diff", "diagnostic", "verification", "other", "missing", "exit", "truncated"] as const) {
+  test("workspace evidence " + scenario, async () => {
+    const f = await survey(scenario === "diff" ? 720 : 1320);
+    const { app, ref, state, edits, reads } = f;
+    await app.setLocaleSettings({ languages: ["zh-CN"] });
+    state.unsupported = false;
+    state.editable = true;
+    const owner = { session: "s", run: "r1", message: scenario === "other" ? "s:20" : "s:21", call: "c1" };
+    const change = { path: "src/login.rs", kind: "modified", added: 1, removed: 1,
+      versions: { before: "a".repeat(64), after: "b".repeat(64) },
+      hunks: [{ old_start: 42, new_start: 42, lines: [{ tag: "del", text: "let old = 41;" }, { tag: "add", text: "let new = 42;" }] }] };
+    const code_check = { diagnostics: [{ file: "src/login.rs", line: 42, col: 11, severity: "error", message: "E0308 mismatched types" }],
+      truncated: false, execution: scenario === "missing" ? undefined : { kind: "test",
+        process: scenario === "exit" ? { status: "exited", exit_code: 0 } : { status: "not_run" },
+        output_truncated: scenario === "truncated", drain_incomplete: false } };
+    if (scenario === "diff") change.hunks[0].lines.push({ tag: "ctx", text: "line after edit" });
+    const role = scenario === "diff" || scenario === "other" ? "diff" : scenario === "diagnostic" ? "diagnostic" : "verification";
+    const binding = { id: ref.id, key: { kind: "evidence" as const, session: "s", id: "s:21" }, revision: "25", available: true };
+    Object.assign(ref, binding, { owner }, role === "diff" ? { changes: [change] } : { code_check });
+    f.body = { ...surface, catalog_version: 2, surface_kind: "dashboard", inputs: {}, references: [binding],
+      layout: [{ id: "view" }], components: [{ id: "view", type: "embed", reference: ref.id, role }] };
+    if (scenario === "diff") {
+      f.body.layout.push({ id: "note" });
+      f.body.components.push({ type: "input", id: "note", label: "Note" });
+      f.body.inputs.note = "";
+    }
+    await app.press("survey");
+    await app.waitFor("survey · v1");
+    expect(app.shows("测试通过")).toBe(false);
+    expect(edits.length).toBe(0);
+    expect(reads.length).toBe(1);
+    expect(app.shows("E0308 mismatched types")).toBe(scenario === "diagnostic");
+    expect(app.shows("src/login.rs · +1 -1")).toBe(scenario === "diff");
+    expect(app.shows("let new = 42;")).toBe(scenario === "diff");
+    if (scenario === "verification") expect(app.shows("未执行")).toBe(true);
+    if (scenario === "exit") expect(app.shows("进程退出码 0")).toBe(true);
+    if (scenario === "truncated") expect(app.shows("输出已截断或未完整取得")).toBe(true);
+    if (scenario === "missing" || scenario === "other") expect(app.shows("未取得证据，请查看原会话记录。")).toBe(true);
+    if (scenario === "diff") {
+      expect(app.shows("line after edit")).toBe(false);
+      await app.press("显示完整差异");
+      await app.waitFor("line after edit");
+      await app.type("label:Note", "draft");
+      const release = f.hold();
+      await f.change("surface", "survey", state.revision);
+      await app.waitUntil(() => reads.length === 2);
+      expect(app.shows("let new = 42;")).toBe(false);
+      release();
+      await app.waitFor("let new = 42;");
+      expect(app.shows("line after edit")).toBe(true);
+      expect(app.value("label:Note")).toBe("draft");
+      expect(edits.length).toBe(0);
+    }
+  });
+}

@@ -1,5 +1,5 @@
 import type { Translator } from "../../i18n";
-import { computed, effect, List, signal, Text, token, View } from "nsh";
+import { computed, List, signal, Text, token, View } from "nsh";
 import { PanelAction, PanelSection } from "../../ui";
 
 type Span = { text: string; emphasis: boolean };
@@ -48,14 +48,14 @@ export type DiffSource = {
   read: (key: string, expanded: boolean, split: boolean) => Change[];
 };
 
-export function Diff(props: { t: Translator; source: DiffSource; callKey: () => string }) {
+export function Diff(props: { t: Translator; source: DiffSource; callKey: () => string; empty?: string }) {
   const full = signal(false);
   const width = signal(0);
-  const split = signal(false);
-  effect(() => split.set(props.source.splitAt(width())));
+  const split = computed(() => props.source.splitAt(width()));
   const changes = computed(() => props.source.read(props.callKey(), full(), split()));
   return (
     <View class="gap-2" selectable onLayout={({ bounds }) => width.set(Math.floor(bounds.size.width) - 26)}>
+      <If when={!changes().length && props.empty}><Text class="text-muted-foreground">{props.empty}</Text></If>
       <Each of={changes()}>
         {(change) => (
           <PanelSection gap="gap-1">

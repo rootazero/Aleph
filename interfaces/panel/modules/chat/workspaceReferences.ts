@@ -1,3 +1,4 @@
+import type { Change } from "./Diff";
 import type { CellRange } from "./workspaceSelection";
 import { signal } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
@@ -9,6 +10,8 @@ export type ResultRef = { type: "object"; key: ResourceKey; revision?: string } 
   { type: "evidence"; session: string; run: string; message: string; call: string };
 export type ObjectRef = Extract<ResultRef, { type: "object" }>;
 export type EvidenceRef = Extract<ResultRef, { type: "evidence" }>;
+export type EvidenceOwner = Omit<EvidenceRef, "type">;
+export type EvidenceChange = { owner: EvidenceOwner; versions: { before: string; after: string }; change: Change };
 export type Source = { key: string; run_id: string; tool_call_id: string };
 export type ResultLink = { ref: ObjectRef; instance?: string; current?(): boolean };
 export type ResultActions = {
@@ -40,9 +43,19 @@ function validToolAddress(id: unknown): boolean {
   return validId(id) && id.length <= 256 && !/[^A-Za-z0-9_:.-]/.test(id);
 }
 
+export function completeOwner(owner?: EvidenceOwner): owner is EvidenceOwner {
+  return !!owner && validId(owner.session) && validId(owner.message) && validToolAddress(owner.run) && validToolAddress(owner.call);
+}
+
+export function evidenceLines(ref: EvidenceOwner, changes: readonly EvidenceChange[], path: string): EvidenceChange | null {
+  if (!completeOwner(ref) || !path.trim()) return null;
+  const matches = changes.filter(({ owner, change }) => owner.session === ref.session && owner.run === ref.run &&
+    owner.message === ref.message && owner.call === ref.call && change.path === path);
+  return matches.length === 1 ? matches[0] : null;
+}
+
 export function evidenceRow<T extends Source>(ref: EvidenceRef, session: string | null, rows: T[]): T | null {
-  if (ref?.type !== "evidence" || !validId(session) || session !== ref.session || !validId(ref.message) ||
-    !validToolAddress(ref.run) || !validToolAddress(ref.call) || !Array.isArray(rows)) return null;
+  if (ref?.type !== "evidence" || !completeOwner(ref) || session !== ref.session || !Array.isArray(rows)) return null;
   const candidates = rows.filter(row => row?.run_id === ref.run && row.key === ref.message && row.tool_call_id === ref.call);
   return candidates.length === 1 ? candidates[0] : null;
 }

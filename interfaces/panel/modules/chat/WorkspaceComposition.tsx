@@ -1,3 +1,5 @@
+import { completeOwner } from "./workspaceReferences";
+import { EvidenceView } from "./EvidenceView";
 import { GridRange, SelectionTrend, type ReadCells, type Trend } from "./GridTrend";
 import { cleanup, computed, signal, Text, View, type JSX } from "nsh";
 import { SimulationChart, SimulationRisk, type ReadRisk, type RiskQuery } from "./SimulationComposition";
@@ -9,6 +11,7 @@ import { canQuote, type Binding, type Range, type Selection } from "./workspaceS
 
 type CurrentSource = CatalogRead["sources"][number] & { binding?: Binding; range?: Range };
 export type CatalogControls = {
+  evidenceSession?: string; splitAt?(width: number): boolean;
   openSource?(ref: Reference): void;
   sourceAvailable?(ref: Reference): boolean;
   readCells?: ReadCells; sheetVersion?: string;
@@ -31,7 +34,7 @@ export function currentSource<T extends Omit<CurrentSource, "id" | "rows">>(ref:
   const binding = source?.binding;
   if (binding && (binding.session !== ref.key.session || binding.kind !== ref.key.kind ||
     binding.id !== ref.key.id || binding.revision !== ref.revision)) return undefined;
-  return ref.available === true && source?.revision === ref.revision && source.key.session === ref.key.session &&
+  return ref.available === true && source?.revision === ref.revision && source.key?.session === ref.key.session &&
     source.key.kind === ref.key.kind && source.key.id === ref.key.id ? source : undefined;
 }
 
@@ -46,6 +49,7 @@ function supported(component: Component, version: number, ref?: Reference) {
       if (version !== 2) return false;
       switch (component.role) {
         case "grid": case "trend": return kind === "sheet";
+        case "diagnostic": case "diff": case "verification": return kind === "evidence";
         case "paragraph": return kind === "document";
         case "price_chart": case "risk_table": return kind === "simulation";
         default: return false;
@@ -60,7 +64,12 @@ export function indexComposition(surface: Surface, sources: CurrentSource[]) {
   const references = new Map<string, { ref: Reference; source?: CurrentSource }>();
   let blocked = false;
   for (const ref of surface.references) {
-    const source = currentSource(ref, byId.get(ref.id));
+    let source = currentSource(ref, byId.get(ref.id));
+    if (ref.key.kind === "evidence" && (!surface.complete || typeof ref.id !== "string" || !ref.id.trim() ||
+      typeof ref.revision !== "string" || !/^[1-9]\d*$/.test(ref.revision) ||
+      surface.references.filter(r => r.id === ref.id).length !== 1 || sources.filter(s => s.id === ref.id).length !== 1 ||
+      source?.available === false || !completeOwner(source?.owner) || source.owner.session !== ref.key.session ||
+      source.owner.message !== ref.key.id)) source = undefined;
     if (!source) blocked = true;
     references.set(ref.id, { ref, source });
   }
@@ -171,6 +180,11 @@ export function WorkspaceComposition(props: CompositionProps): JSX.Element {
               onPress={() => { const pick = selection(); if (pick) props.select?.(pick); }} /></If>
           </View></If>;
         }
+        if (c.type === "embed" && (c.role === "diff" || c.role === "diagnostic" || c.role === "verification")) {
+          const role = c.role;
+          return <EvidenceView t={props.t} role={role} splitAt={width => props.controls?.splitAt?.(width) ?? false}
+            source={props.controls?.evidenceSession === p.item.ref?.key.session ? p.item.source : undefined} />;
+        }
         if (c.type === "embed" && (c.role === "price_chart" || c.role === "risk_table")) {
           const ref = p.item.ref!;
           const id = JSON.stringify([props.controls?.marketVersion, ref.id, ref.key, ref.revision]);
@@ -184,8 +198,8 @@ export function WorkspaceComposition(props: CompositionProps): JSX.Element {
             <Text class="text-xs text-muted-foreground">{props.t("chat.panel.catalog_version", { id: ref.key.id, revision: ref.revision })}</Text>
             <If when={!p.item.source || !props.surface.complete}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_hidden")}</Text></If>
             <If when={p.item.source && props.surface.complete}>{() => c.role === "price_chart" ?
-              <SimulationChart t={props.t} rows={p.item.source!.rows} selection={windows().get(id)} select={select} /> :
-              <SimulationRisk t={props.t} component={c.id} reference={ref} selection={windows().get(id)} read={props.controls?.readRisk} empty={!p.item.source!.rows.length} />}</If>
+              <SimulationChart t={props.t} rows={p.item.source!.rows ?? []} selection={windows().get(id)} select={select} /> :
+              <SimulationRisk t={props.t} component={c.id} reference={ref} selection={windows().get(id)} read={props.controls?.readRisk} empty={!p.item.source!.rows?.length} />}</If>
             <SourceActions />
           </View>;
         }

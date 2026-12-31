@@ -1,3 +1,5 @@
+import { evidenceLines, type EvidenceOwner } from "./workspaceReferences";
+import { evidenceChanges } from "./EvidenceView";
 import { expect, test } from "nsh/test";
 import { indexComposition } from "./WorkspaceComposition";
 import type { Surface } from "./CatalogView";
@@ -36,4 +38,45 @@ test("composition limits simulated summaries to matching simulation data", () =>
     expect(indexComposition(view, [summary]).items.get("p")?.source).toEqual(summary);
     expect(indexComposition(view, [source]).items.get("p")?.source).toBe(undefined);
   }
+});
+
+
+test("workspace evidence keeps run and line", () => {
+  const owner: EvidenceOwner = { session: "s", message: "s:21", call: "c", run: "second" };
+  const versions = { before: "a".repeat(64), after: "b".repeat(64) };
+  const change = { path: "src/login.rs", kind: "modified", versions, added: 1, removed: 1,
+    hunks: [{ old_start: 42, new_start: 43, lines: [{ tag: "del", text: "old" }, { tag: "add", text: "new" }] }] };
+  for (const split of [true, false]) {
+    const records = evidenceChanges(owner, [change, { ...change, path: "test/login.rs" }], false, split);
+    const late = evidenceChanges({ ...owner, run: "first" }, [change], false, split);
+    const all = [...records, ...late];
+    const record = evidenceLines(owner, all, change.path)!;
+    expect(record.owner.run).toBe("second");
+    expect(record.versions).toEqual(versions);
+    expect(split ? record.change.pairs[0].old?.old_no : record.change.lines[0].old_no).toBe(42);
+    expect(split ? record.change.pairs[0].new?.new_no : record.change.lines[1].new_no).toBe(43);
+    for (const field of ["session", "message", "call", "run"]) {
+      expect(evidenceLines({ ...owner, [field]: "other" }, all, change.path)).toBe(null);
+    }
+    expect(evidenceLines(owner, all, "login.rs")).toBe(null);
+    expect(evidenceLines(owner, [...all, record], change.path)).toBe(null);
+    expect(evidenceChanges(owner, [{ ...change, versions: undefined }], false, split)).toEqual([]);
+    expect(evidenceChanges(owner, [change, change], false, split)).toEqual([]);
+  }
+});
+
+test("workspace evidence requires a complete current v2 binding and a unique source", () => {
+  const reference = { ...ref, key: { ...ref.key, kind: "evidence" as const } };
+  const body: Surface = { ...surface, references: [reference], components: [{ id: "p", type: "embed", role: "diff", reference: "ref" }] };
+  const owner = { session: "s", run: "r", message: "doc", call: "c" };
+  const item = { ...reference, owner };
+  for (const change of [{ complete: false }, { catalog_version: 1 as const }, { references: [reference, reference] },
+    { references: [{ ...reference, available: false }] }]) {
+    expect(indexComposition({ ...body, ...change }, [item]).items.get("p")?.source).toBe(undefined);
+  }
+  for (const sources of [[], [item, item], [{ ...item, available: false }], [{ ...item, revision: "1" }],
+    ...[{ session: "different" }, { run: "" }, { call: " " }, { message: "different" }].map(fields => [{ ...item, owner: { ...owner, ...fields } }])]) {
+    expect(indexComposition(body, sources).items.get("p")?.source).toBe(undefined);
+  }
+  expect(indexComposition(body, [item]).items.get("p")?.source).toEqual(item);
 });

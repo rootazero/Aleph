@@ -1621,6 +1621,18 @@
     "chat.panel.edit_draft": {},
     "chat.panel.element_screenshot": {},
     "chat.panel.empty": {},
+    "chat.panel.evidence_exited": {
+      "code": "string"
+    },
+    "chat.panel.evidence_failed": {},
+    "chat.panel.evidence_missing": {},
+    "chat.panel.evidence_missing_exit": {},
+    "chat.panel.evidence_not_run": {},
+    "chat.panel.evidence_signal": {
+      "signal": "string"
+    },
+    "chat.panel.evidence_timeout": {},
+    "chat.panel.evidence_truncated": {},
     "chat.panel.explored_calls": {
       "count": "integer"
     },
