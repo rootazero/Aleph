@@ -24,12 +24,18 @@ fn storage_error(error: impl std::fmt::Display) -> CanvasError {
 }
 
 async fn ensure_revisions_dir(dir: &std::path::Path) -> Result<(), CanvasError> {
+    let dir = dir.to_owned();
+    tokio::task::spawn_blocking(move || ensure_revisions_dir_sync(&dir))
+        .await
+        .map_err(storage_error)?
+}
+
+fn ensure_revisions_dir_sync(dir: &std::path::Path) -> Result<(), CanvasError> {
     // A cancelled mkdir may finish after deletion. Never recreate its parent.
-    match fs::create_dir(dir).await {
+    match std::fs::create_dir(dir) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            if fs::symlink_metadata(dir)
-                .await
+            if std::fs::symlink_metadata(dir)
                 .map_err(storage_error)?
                 .is_dir()
             {
@@ -91,6 +97,30 @@ pub(crate) struct PinnedRevisions {
 impl AsRef<[CanvasDoc]> for PinnedRevisions {
     fn as_ref(&self) -> &[CanvasDoc] {
         &self.docs
+    }
+}
+
+/// Staging files must be dropped before the canvas locks, including on denial.
+#[must_use]
+pub(crate) struct PreparedReviewRevisions {
+    staged: Vec<(tempfile::NamedTempFile, PathBuf)>,
+    pinned: PinnedRevisions,
+}
+
+impl AsRef<[CanvasDoc]> for PreparedReviewRevisions {
+    fn as_ref(&self) -> &[CanvasDoc] {
+        self.pinned.as_ref()
+    }
+}
+
+impl PreparedReviewRevisions {
+    /// Run under the synchronous effect guard after checking every live scope.
+    /// Each rename is atomic. On I/O failure earlier snapshots remain reusable.
+    pub(crate) fn publish(self) -> Result<PinnedRevisions, CanvasError> {
+        for (file, path) in self.staged {
+            file.persist(path).map_err(storage_error)?;
+        }
+        Ok(self.pinned)
     }
 }
 
@@ -251,6 +281,52 @@ impl CanvasStore {
         &self,
         sources: &[Source],
     ) -> Result<PinnedRevisions, CanvasError> {
+        self.pin_sources(sources, None).await
+    }
+
+    /// Prepare only retained or exact live revisions. Dropping the result
+    /// without publishing discards all candidates and releases the locks.
+    pub(crate) async fn prepare_review_revisions(
+        &self,
+        sources: &[Source],
+    ) -> Result<PreparedReviewRevisions, CanvasError> {
+        let mut candidates = Vec::new();
+        let pinned = self.pin_sources(sources, Some(&mut candidates)).await?;
+        let mut prepared = PreparedReviewRevisions {
+            staged: Vec::new(),
+            pinned,
+        };
+        if candidates.is_empty() {
+            return Ok(prepared);
+        }
+        // Cancellation cannot release the locks while a staging write is active.
+        tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            for (dir, revision, contents) in candidates {
+                ensure_revisions_dir_sync(&dir)?;
+                let path = dir.join(filename(revision, contents.as_bytes()));
+                // Match atomic_write::is_staging_name for interrupted preparations.
+                let mut file = tempfile::Builder::new()
+                    .prefix(".aleph_atomic_")
+                    .rand_bytes(6)
+                    .suffix(".tmp")
+                    .tempfile_in(dir)
+                    .map_err(storage_error)?;
+                file.write_all(contents.as_bytes()).map_err(storage_error)?;
+                file.as_file().sync_all().map_err(storage_error)?;
+                prepared.staged.push((file, path));
+            }
+            Ok(prepared)
+        })
+        .await
+        .map_err(storage_error)?
+    }
+
+    async fn pin_sources(
+        &self,
+        sources: &[Source],
+        mut candidates: Option<&mut Vec<(PathBuf, u64, String)>>,
+    ) -> Result<PinnedRevisions, CanvasError> {
         if !(1..=MAX_SOURCES).contains(&sources.len()) {
             return Err(CanvasError::Invalid(format!(
                 "expected 1..={MAX_SOURCES} review sources"
@@ -281,15 +357,31 @@ impl CanvasStore {
                 previous = Some(key);
             }
             let current = self.get(id).await?;
-            let selected = self.history(id, &current, &revisions).await?.selected;
-            if selected.len() != revisions.len() {
+            let mut history = self.history(id, &current, &revisions).await?;
+            if history.selected.len() == revisions.len() {
+                self.verify_assets(id, &history.selected.iter().flat_map(references).collect())
+                    .await?;
+            } else if let Some(pending) = candidates.as_deref_mut() {
+                if revisions
+                    .iter()
+                    .any(|r| *r != current.revision && !history.versions.contains(r))
+                {
+                    return Err(CanvasError::Conflict {
+                        current_revision: current.revision,
+                    });
+                }
+                let contents = doc_io::serialize(&current)?;
+                history.reserve(current.revision, contents.len() as u64)?;
+                history.assets.extend(references(&current));
+                self.verify_assets(id, &history.assets).await?;
+                pending.push((self.revisions_dir(id), current.revision, contents));
+                history.selected.push(current);
+            } else {
                 return Err(CanvasError::NotFound(format!(
                     "missing retained revision for canvas {id}"
                 )));
             }
-            self.verify_assets(id, &selected.iter().flat_map(references).collect())
-                .await?;
-            docs.extend(selected);
+            docs.extend(history.selected);
         }
         docs.sort_unstable_by_key(|doc| {
             sources
@@ -328,6 +420,138 @@ mod tests {
             canvas_id: id.into(),
             revision: Revision(revision),
         }
+    }
+
+    #[tokio::test]
+    async fn prepare_review_revisions_publishes_in_source_order_and_keeps_locks() {
+        let root = tempfile::tempdir().unwrap();
+        let store = CanvasStore::new(root.path().into());
+        let mut docs = [
+            store.create(None, None, None).await.unwrap(),
+            store.create(None, None, None).await.unwrap(),
+        ];
+        docs.sort_by(|a, b| a.id.cmp(&b.id));
+        let [a, b] = docs;
+        store.retain_revision(&a.id, 1).await.unwrap();
+        store.apply(&a.id, 1, rename(), None).await.unwrap();
+        let next = store.get(&a.id).await.unwrap();
+        let sources = [source(&b.id, 1), source(&a.id, 2), source(&a.id, 1)];
+        let expected = [b.clone(), next.clone(), a.clone()];
+        let prepared = store.prepare_review_revisions(&sources).await.unwrap();
+        assert_eq!(prepared.as_ref(), &expected);
+        assert_eq!(
+            store
+                .history(&a.id, &next, &[])
+                .await
+                .unwrap()
+                .versions
+                .len(),
+            1
+        );
+        assert!(store
+            .history(&b.id, &b, &[])
+            .await
+            .unwrap()
+            .versions
+            .is_empty());
+        let mut delete = Box::pin(store.delete(&b.id));
+        assert_pending(&mut delete).await;
+        let pinned = tokio::task::spawn_blocking(move || prepared.publish())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pinned.as_ref(), &expected);
+        assert_pending(&mut delete).await;
+        drop(pinned);
+        drop(delete);
+        assert_eq!(
+            store
+                .pin_retained_revisions(&sources)
+                .await
+                .unwrap()
+                .as_ref(),
+            &expected
+        );
+        let retry = store.prepare_review_revisions(&sources).await.unwrap();
+        assert!(retry.staged.is_empty());
+        assert_eq!(retry.publish().unwrap().as_ref(), &expected);
+        assert_eq!(store.get(&a.id).await.unwrap(), next);
+        timeout(Duration::from_secs(2), store.delete(&b.id))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn prepare_review_revisions_denial_cancellation_and_conflict_publish_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let store = CanvasStore::new(root.path().into());
+        let mut ids = [
+            store.create(None, None, None).await.unwrap().id,
+            store.create(None, None, None).await.unwrap().id,
+        ];
+        ids.sort();
+        let [a, b] = ids;
+        let sources = [source(&b, 1), source(&a, 1)];
+        let held = store.locks.acquire(&b).await;
+        let mut pending = Box::pin(store.prepare_review_revisions(&sources));
+        assert_pending(&mut pending).await;
+        assert_pending(store.locks.acquire(&a)).await;
+        drop(pending);
+        drop(held);
+        let prepared = store.prepare_review_revisions(&sources).await.unwrap();
+        let (release, wait) = std::sync::mpsc::channel();
+        let (started, running) = tokio::sync::oneshot::channel();
+        let worker = tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            let _ = wait.recv();
+            // A revoked effect guard rejects the batch before publish.
+            drop(prepared);
+        });
+        running.await.unwrap();
+        worker.abort();
+        assert_pending(store.delete(&a)).await;
+        release.send(()).unwrap();
+        worker.await.unwrap();
+        for id in [&a, &b] {
+            assert!(matches!(
+                store.retained_revision(id, 1).await,
+                Err(CanvasError::NotFound(_))
+            ));
+            assert_eq!(fs::read_dir(store.revisions_dir(id)).unwrap().count(), 0);
+        }
+        store.apply(&b, 1, rename(), None).await.unwrap();
+        assert!(matches!(
+            store.prepare_review_revisions(&sources).await,
+            Err(CanvasError::Conflict {
+                current_revision: 2
+            })
+        ));
+        assert!(matches!(
+            store.retained_revision(&a, 1).await,
+            Err(CanvasError::NotFound(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn prepare_review_revisions_reuses_successful_renames_after_io_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let store = CanvasStore::new(root.path().into());
+        let a = store.create(None, None, None).await.unwrap();
+        let b = store.create(None, None, None).await.unwrap();
+        let sources = [source(&a.id, 1), source(&b.id, 1)];
+        let prepared = store.prepare_review_revisions(&sources).await.unwrap();
+        let first = prepared.staged[0].1.clone();
+        let second = prepared.staged[1].1.clone();
+        fs::create_dir(&second).unwrap();
+        assert!(matches!(prepared.publish(), Err(CanvasError::Internal(_))));
+        assert!(first.is_file());
+        fs::remove_dir(&second).unwrap();
+        let retry = store.prepare_review_revisions(&sources).await.unwrap();
+        assert_eq!(retry.staged.len(), 1);
+        assert_eq!(retry.staged[0].1, second);
+        assert_eq!(retry.publish().unwrap().as_ref(), &[a, b]);
+        assert!(second.is_file());
     }
 
     #[tokio::test]
