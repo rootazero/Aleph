@@ -793,6 +793,39 @@ for (const change of ["erase", "saved", "away", "later"] as const) test(`design 
   await app.waitFor("label:Selection note");
 });
 
+for (const scenario of ["reject", "confirm", "trimmed away", "edited away", "later space"] as const)
+  test(`design selection pending prompt ${scenario}`, async () => {
+    const { app, writes, settle, sends } = await designFixture("pending", "Add image frame");
+    const away = scenario.endsWith("away");
+    await app.waitFor("label:Selection note");
+    await app.type("label:Image prompt", away ? " x " : "x");
+    const saving = app.press("Generate image");
+    try {
+      await app.waitUntil(() => writes.length === 2);
+      if (scenario === "reject" || scenario === "confirm") {
+        await app.type("label:Image prompt", "y");
+        await app.keyboard.press("Backspace");
+        expect(app.value("label:Image prompt")).toBe("x");
+      } else if (scenario === "edited away" || scenario === "later space") {
+        await app.type("label:Image prompt", " ");
+      }
+      expect(app.shows("label:Selection note")).toBe(false);
+      if (away) await openChatView(app, "Canvas");
+    } finally { settle(scenario !== "reject"); await saving; }
+    if (away) {
+      await openChatView(app, "cv-fixture · Design drafts");
+      await app.waitFor("label:Image prompt");
+      expect(sends.length).toBe(0);
+    } else if (scenario === "reject") {
+      await app.waitFor("Save unconfirmed. Check the latest version before editing.");
+      expect(sends.length).toBe(0);
+    } else await app.waitUntil(() => sends.length === 1);
+    expect(app.value("label:Image prompt")).toBe(scenario === "edited away" ? " x  " : scenario === "later space" ? "x " : "x");
+    if (scenario === "confirm" || scenario === "trimmed away") await app.waitFor("label:Selection note");
+    else expect(app.shows("label:Selection note")).toBe(false);
+    expect(writes.length).toBe(2);
+  });
+
 test("design selection after removing the last annotation", async () => {
   const { app, canvas } = await designFixture("pending");
   await openChatView(app, "Canvas");

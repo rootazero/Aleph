@@ -148,7 +148,7 @@ export function CanvasEditor(props: {
   const uploading = signal(false);
   const generating = signal(false);
   const annotation = signal<{ image: string; marks: string[] } | null>(null);
-  const generationDraft = signal<{ frame: string; text: string; revision?: number } | null>(null);
+  const generationDraft = signal<{ frame: string; text: string; revision?: number; submittedPrompt?: string } | null>(null);
   const references = signal<string[]>([]);
   const selection = signal<string | null>(null);
   const preview = signal<Shape | null>(null);
@@ -350,12 +350,7 @@ export function CanvasEditor(props: {
           failedAssets.set(new Set());
           publish();
           const confirmed = pending && model.designBatchVisible(pending);
-          const draft = generationDraft();
-          if (design && draft && (confirmed || (!pending && !unconfirmed())) &&
-              document()?.canvas.shapes.some(shape => shape.type === "ai_image_frame" &&
-                shape.id === draft.frame && (shape.prompt ?? "") === draft.text)) {
-            generationDraft.set(null);
-          }
+          if (confirmed || (!pending && !unconfirmed())) reconcilePrompt(pending);
           if (pending) {
             if (confirmed) {
               pending = null;
@@ -523,6 +518,18 @@ export function CanvasEditor(props: {
     upsert(shape);
   }
 
+  function reconcilePrompt(batch: Batch | null) {
+    const draft = generationDraft();
+    const canvas = document()?.canvas;
+    if (!design || !draft || !canvas) return;
+    if (batch && (canvas.revision !== batch.base_revision + 1 || draft.revision !== batch.base_revision)) return;
+    if (!batch && (draft.revision ?? saved?.base_revision) !== canvas.revision) return;
+    const frame = canvas.shapes.find(shape => shape.type === "ai_image_frame" && shape.id === draft.frame);
+    if (!frame) return;
+    const prompt = frame.prompt ?? "";
+    if (draft.text === prompt || (batch && draft.submittedPrompt === prompt)) generationDraft.set(null);
+  }
+
   function promptFor(frame: Shape) {
     const draft = generationDraft();
     return draft?.frame === frame.id ? draft.text : frame.prompt ?? "";
@@ -565,9 +572,13 @@ export function CanvasEditor(props: {
       const armed: Shape = { ...frame, prompt, status: "pending", reference_asset_ids: references() };
       const batch = model.commit([{ op: "upsert_shape", shape: armed }]) as Batch | null;
       if (!batch) return;
+      // Only this draft carries the normalized value across a view switch. Edits replace it.
+      if (design && submitted?.frame === frame.id) {
+        generationDraft.set({ ...submitted, revision: batch.base_revision, submittedPrompt: prompt });
+      }
       publish();
       if (!await submit(batch) || !active()) return;
-      if (design && submitted?.frame === frame.id && generationDraft() === submitted) generationDraft.set(null);
+      reconcilePrompt(batch);
       const message = model.generationMessage(frame.id);
       if (!message) return;
       const result = await props.send(message, attachments);
@@ -914,8 +925,8 @@ export function CanvasEditor(props: {
               const id = frame().id;
               const draft = generationDraft();
               // Adding a frame can advance the canvas after the workspace opened.
-              const revision = draft?.frame === id ? draft.revision : document()?.canvas.revision;
-              generationDraft.set(design && value === (frame().prompt ?? "") ? null : { frame: id, text: value, revision });
+              const revision = pending?.base_revision ?? (draft?.frame === id ? draft.revision : document()?.canvas.revision);
+              generationDraft.set(design && !pending && !unconfirmed() && value === (frame().prompt ?? "") ? null : { frame: id, text: value, revision });
             }} />
           <Text>{props.t("chat.panel.canvas_references", { count: references().length })}</Text>
           <PanelAction disabled={!references().length || generating()} onPress={() => references.set([])} label={props.t("chat.panel.canvas_clear_references")} />
