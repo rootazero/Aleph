@@ -410,6 +410,7 @@ fn may_stream_deltas(
 fn promote_text_tool_calls(
     response: &mut ProviderResponse,
     tools: &[crate::tool_metadata::ToolDefinition],
+    repaired: &mut std::collections::HashSet<String>,
 ) -> usize {
     if !response.tool_calls.is_empty() || tools.is_empty() {
         return 0;
@@ -418,8 +419,8 @@ fn promote_text_tool_calls(
         return 0;
     };
     let allowed: std::collections::HashSet<&str> = tools.iter().map(|t| t.name.as_str()).collect();
-    let Some(promotion) =
-        crate::tools::text_tool_call::promote_plain_text_tool_calls(text, &allowed)
+    let Some((promotion, repaired_indices)) =
+        crate::tools::text_tool_call::promote_with_repairs(text, &allowed)
     else {
         return 0;
     };
@@ -442,6 +443,7 @@ fn promote_text_tool_calls(
             thought_signature: None,
         })
         .collect();
+    repaired.extend(repaired_indices.into_iter().map(|i| promoted[i].id.clone()));
     let count = promoted.len();
     response.tool_calls = promoted;
     // The promoted markup must not also surface as assistant prose; keep only
@@ -901,7 +903,8 @@ impl AgentHarness {
         }
         let text = visible_tool_text(&carried).into_owned();
         discard_protected_reasoning(&mut response);
-        let promoted = promote_text_tool_calls(&mut response, &metadata_tools);
+        let mut repaired = std::collections::HashSet::new();
+        let promoted = promote_text_tool_calls(&mut response, &metadata_tools, &mut repaired);
         if promoted > 0 {
             tracing::info!(
                 ?session_id,
@@ -1222,10 +1225,11 @@ impl AgentHarness {
                 state: crate::harness::trace::LoopTraceState::Act,
             });
             let executed = self
-                .act(
+                .act_with_repairs(
                     session_id,
                     turn_id,
                     response.tool_calls,
+                    repaired,
                     callback,
                     iterations,
                     parent_cancel,

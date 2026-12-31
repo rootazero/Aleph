@@ -37,6 +37,7 @@ struct ResultCapture {
     offloads: crate::sync_primitives::Arc<crate::sync_primitives::Mutex<Offloads>>,
     call_id: String,
     tool: String,
+    exact_name: bool,
     body: std::cell::RefCell<Option<Result<CapturedBody, ToolSourceGap>>>,
     delivery: std::cell::RefCell<delivery::Capture>,
     code_check: std::cell::RefCell<Option<aleph_protocol::session_thread::HistoryCodeCheck>>,
@@ -265,13 +266,25 @@ type EffectiveResult = (
     Option<serde_json::Value>,
 );
 
-/// A non-scoped service returns its original directly. Capture it here before
-/// the shared turn budget. Never promote a scoped excerpt after a failed write.
+#[cfg(test)]
 pub(crate) async fn with_result_source(
     store: Option<crate::sync_primitives::Arc<ToolResultStore>>,
     session: &str,
     call_id: &str,
     tool: &str,
+    invocation: impl std::future::Future<Output = EffectiveResult>,
+) -> EffectiveResult {
+    with_dispatch_result_source(store, session, call_id, tool, true, invocation).await
+}
+
+/// A non-scoped service returns its original directly. Capture it here before
+/// the shared turn budget. Never promote a scoped excerpt after a failed write.
+pub(crate) async fn with_dispatch_result_source(
+    store: Option<crate::sync_primitives::Arc<ToolResultStore>>,
+    session: &str,
+    call_id: &str,
+    tool: &str,
+    exact_name: bool,
     invocation: impl std::future::Future<Output = EffectiveResult>,
 ) -> EffectiveResult {
     let offloads =
@@ -280,6 +293,7 @@ pub(crate) async fn with_result_source(
         offloads: offloads.clone(),
         call_id: call_id.into(),
         tool: tool.into(),
+        exact_name,
         body: Default::default(),
         delivery: Default::default(),
         code_check: Default::default(),
@@ -300,7 +314,7 @@ pub(crate) async fn with_result_source(
             .metadata
             .code_check
             .take()
-            .filter(|_| matches!(captured, Some(Ok(_))));
+            .filter(|_| exact_name && matches!(captured, Some(Ok(_))));
         output.metadata.clear_sources();
         let store = store.filter(|store| store.matches_session(session));
         let bound = store.is_some();

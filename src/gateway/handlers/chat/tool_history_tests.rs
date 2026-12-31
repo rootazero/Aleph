@@ -504,6 +504,82 @@ fn check_events(run: &str, result: serde_json::Value) -> Vec<SessionEvent> {
 }
 
 #[tokio::test]
+async fn code_check_dispatch_keeps_repaired_results_without_check_evidence() {
+    use crate::tools::result_processing::{
+        capture_scoped_source, carry_result_capture, code_check, with_dispatch_result_source,
+    };
+    use std::collections::HashSet;
+
+    async fn dispatch(id: &str, raw: &str, mut repaired: HashSet<String>) -> ToolOutput {
+        let mut name = raw.to_owned();
+        crate::tools::name_repair::repair_for_dispatch(
+            id,
+            &mut name,
+            &["code_check"],
+            &mut repaired,
+        );
+        assert_eq!(name, "code_check");
+        let identity = crate::approval::CallIdentity {
+            turn_id: Uuid::new_v4(),
+            call_id: id.into(),
+        };
+        let (result, _) =
+            with_dispatch_result_source(None, SESSION, id, &name, !repaired.contains(id), async {
+                let mut output = tokio::spawn(carry_result_capture(async move {
+                    let mut output = ToolOutput {
+                        value: check_result(),
+                        metadata: Default::default(),
+                    };
+                    crate::approval::with_call_identity(Some(identity), async {
+                        code_check::capture(&output.value);
+                    })
+                    .await;
+                    code_check::attach(&mut output, "code_check", true);
+                    output
+                }))
+                .await
+                .unwrap();
+                capture_scoped_source(id, &name, &output.value);
+                output.value = crate::providers::message::value_as_model_text(&output.value)
+                    .into_owned()
+                    .into();
+                (Ok(output), None)
+            })
+            .await;
+        result.unwrap()
+    }
+    for alias in ["code.check", "CODE_CHECK", "code_chek"] {
+        let (exact, corrected) = tokio::join!(
+            dispatch("call", "code_check", HashSet::new()),
+            dispatch("call", alias, HashSet::new())
+        );
+        assert_eq!(corrected.value, exact.value);
+        assert!(exact.metadata.code_check.is_some());
+        assert!(corrected.metadata.code_check.is_none());
+    }
+    for markup in [
+        r#"<tool_call>{"name":"code_check"}</tool_call><tool_call>{"name":" code_check "}</tool_call>"#,
+        "<function=code_check></function><function=code.check></function>",
+    ] {
+        let (promotion, indices) = crate::tools::text_tool_call::promote_with_repairs(
+            markup,
+            &HashSet::from(["code_check"]),
+        )
+        .unwrap();
+        assert_eq!(indices, vec![1]);
+        let ids = ["first", "second"];
+        let repaired: HashSet<_> = indices.into_iter().map(|i| ids[i].to_string()).collect();
+        let (exact, corrected) = tokio::join!(
+            dispatch(ids[0], &promotion.calls[0].name, repaired.clone()),
+            dispatch(ids[1], &promotion.calls[1].name, repaired)
+        );
+        assert_eq!(corrected.value, exact.value);
+        assert!(exact.metadata.code_check.is_some());
+        assert!(corrected.metadata.code_check.is_none());
+    }
+}
+
+#[tokio::test]
 async fn check_history_requires_matching_scoped_capture_before_model_delivery() {
     use crate::tools::result_processing::{
         capture_scoped_source, carry_result_capture, code_check, discard_replaced_source,

@@ -14,7 +14,8 @@ const MAX_DIAGNOSTICS: usize = 8;
 /// the capture frame, so consume the facts there before returning to the caller.
 pub(crate) fn capture(value: &serde_json::Value) {
     let _ = super::RESULT_CAPTURE.try_with(|frame| {
-        if frame.tool == "code_check"
+        if frame.exact_name
+            && frame.tool == "code_check"
             && crate::approval::current_tool_call_id().as_deref() == Some(frame.call_id.as_str())
         {
             frame.code_check.replace(summary(value));
