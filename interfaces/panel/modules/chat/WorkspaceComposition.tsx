@@ -9,6 +9,8 @@ import { canQuote, type Binding, type Range, type Selection } from "./workspaceS
 
 type CurrentSource = CatalogRead["sources"][number] & { binding?: Binding; range?: Range };
 export type CatalogControls = {
+  openSource?(ref: Reference): void;
+  sourceAvailable?(ref: Reference): boolean;
   readCells?: ReadCells; sheetVersion?: string;
   readRisk?: ReadRisk; marketVersion?: string;
   interact?(): void; draft: ReturnType<typeof catalogDraft>; onReview(id: string): void; refresh(id: string, revision: string): void;
@@ -103,7 +105,7 @@ function SourceView(props: { t: Translator; reference: Reference; source?: Curre
     </If>
     <If when={ref().available && !rows().length}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_no_data")}</Text></If>
     <If when={rows().length > 0}>
-      <Text class="text-xs text-muted-foreground">{props.t("chat.panel.catalog_limit")}</Text>
+      <Text class="text-xs text-muted-foreground">{props.t(ref().key.kind === "document" ? "chat.panel.catalog_paragraph_limit" : "chat.panel.catalog_limit")}</Text>
       <If when={props.chart}>
         <Text class="text-xs text-muted-foreground">{series().length ? props.t("chat.panel.catalog_last") : props.t("chat.panel.catalog_empty_chart")}</Text>
         <If when={ref().key.kind === "simulation" && series().length > 0}>
@@ -133,6 +135,7 @@ export function WorkspaceComposition(props: CompositionProps): JSX.Element {
   const draft = () => props.controls?.draft;
   const layout = () => draft()?.layout() ?? props.surface.layout;
   const inputs = () => draft()?.inputs() ?? props.surface.inputs;
+  const composing = signal(false);
   const locked = () => props.readOnly || !props.surface.complete || !draft() || draft()?.busy() === true;
   const movable = (id: string) => !locked() && index().canMove(id);
   function move(item: Surface["layout"][number], index: number) {
@@ -147,7 +150,7 @@ export function WorkspaceComposition(props: CompositionProps): JSX.Element {
     switch (c.type) {
       case "text": return <Text class="text-foreground">{p.item.component.type === "text" ? p.item.component.text : ""}</Text>;
       case "input": return <CompositionInput label={label()} disabled={locked()} value={Object.hasOwn(inputs(), c.id) ? inputs()[c.id] : ""}
-        onFocus={props.controls?.interact} change={value => { if (active()) draft()?.input(c.id, value); }} />;
+        onComposition={composing.set} onBlur={() => composing.set(false)} onFocus={props.controls?.interact} change={value => { if (active()) draft()?.input(c.id, value); }} />;
       case "design_selection": return <View class="flex-row flex-wrap gap-1">
         <Each of={p.item.component.type === "design_selection" ? p.item.component.options : []}>{option => <PanelAction label={(inputs()[c.id] === option() ? "✓ " : "") + option()}
           disabled={locked()} onPress={() => { if (active()) draft()?.input(c.id, option()); }} />}</Each></View>;
@@ -192,6 +195,12 @@ export function WorkspaceComposition(props: CompositionProps): JSX.Element {
             {result => <SelectionTrend t={props.t} result={result()} />}
           </If>;
         }
+        const report = c.type === "embed" && (c.role === "grid" || c.role === "paragraph");
+        const ref = p.item.ref!;
+        let mounted = true;
+        cleanup(() => { mounted = false; });
+        const openable = () => mounted && report && props.surface.complete && !!current()?.source &&
+          !composing() && !draft()?.dirty() && !locked() && props.controls?.sourceAvailable?.(ref);
         const selectable = () => c.type === "embed" && c.role === "grid" && props.surface.complete && p.item.source &&
           props.surface.components.some(t => t.type === "embed" && t.role === "trend" && t.reference === c.reference) ? props.controls?.readCells : undefined;
         const publish = (results?: Map<string, Trend>) => {
@@ -205,11 +214,17 @@ export function WorkspaceComposition(props: CompositionProps): JSX.Element {
         return <View class="gap-1">
           <If when={selectable()}>{read => <GridRange t={props.t} read={read()} reference={p.item.ref!} grid={c.id}
             interact={props.controls?.interact} active={() => trends().get(c.reference)?.grid === c.id} publish={publish} />}</If>
-          <If when={p.item.source || c.type !== "embed"}>
-            <SourceView t={props.t} reference={p.item.ref!} source={p.item.source} readOnly={locked() || c.type === "embed"}
+          <If when={p.item.source || c.type !== "embed" || (report && !ref.available)}>
+            <SourceView t={props.t} reference={p.item.ref!} source={p.item.source} readOnly={locked() || (c.type === "embed" && (!report || composing() || !!draft()?.dirty()))}
               chart={c.type === "chart"} refresh={props.controls?.refresh} />
           </If>
-          <If when={!p.item.source && c.type === "embed"}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_hidden")}</Text></If>
+          <If when={!p.item.source && c.type === "embed" && (!report || ref.available)}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_hidden")}</Text></If>
+          <If when={report && props.surface.complete && p.item.source && props.controls?.openSource}>
+            <If when={props.controls?.sourceAvailable?.(ref)} else={<Text class="text-muted-foreground">{props.t("chat.panel.catalog_source_unavailable")}</Text>}>
+              <PanelAction label={props.t("chat.panel.catalog_open_source")} disabled={!openable()}
+                onPress={() => { if (openable()) props.controls?.openSource?.(ref); }} />
+            </If>
+          </If>
           <SourceActions />
         </View>;
       }
@@ -220,7 +235,7 @@ export function WorkspaceComposition(props: CompositionProps): JSX.Element {
     const sheet = c.type === "embed" && (c.role === "grid" || c.role === "trend");
     const market = c.type === "embed" && (c.role === "price_chart" || c.role === "risk_table");
     return JSON.stringify([c.id, c.type, c.type === "embed" ? c.role : undefined,
-      item.ref?.id, item.ref?.key, item.ref?.revision, item.source?.binding, props.readOnly,
+      item.ref?.id, item.ref?.key, item.ref?.revision, item.ref?.available, item.source?.binding, props.readOnly,
       sheet ? [props.controls?.sheetVersion, !!props.controls?.readCells, !!item.source, props.surface.complete] : undefined,
       market ? [props.controls?.marketVersion, !!item.source, props.surface.complete] : undefined]);
   }

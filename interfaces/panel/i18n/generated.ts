@@ -1101,11 +1101,14 @@ export type Args = {
   "chat.panel.catalog_not_sent": undefined;
   "chat.panel.catalog_open": undefined;
   "chat.panel.catalog_open_source": undefined;
+  "chat.panel.catalog_paragraph_limit": undefined;
   "chat.panel.catalog_query": undefined;
   "chat.panel.catalog_receipt": undefined;
   "chat.panel.catalog_refresh": undefined;
   "chat.panel.catalog_reload": undefined;
+  "chat.panel.catalog_replaced": undefined;
   "chat.panel.catalog_retry": undefined;
+  "chat.panel.catalog_return": undefined;
   "chat.panel.catalog_review": { "label": string };
   "chat.panel.catalog_revision": undefined;
   "chat.panel.catalog_save": undefined;
@@ -1116,6 +1119,8 @@ export type Args = {
   "chat.panel.catalog_send_unknown": undefined;
   "chat.panel.catalog_sending": undefined;
   "chat.panel.catalog_sent": undefined;
+  "chat.panel.catalog_source_changed": undefined;
+  "chat.panel.catalog_source_unavailable": undefined;
   "chat.panel.catalog_start": undefined;
   "chat.panel.catalog_symbol": { "symbol": string };
   "chat.panel.catalog_unavailable": undefined;
@@ -12937,6 +12942,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "打开来源";
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.catalog_paragraph_limit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Preview up to 50 paragraphs, with 128 characters per paragraph";
+          case "zh-Hans": return "预览最多 50 段，每段 128 字";
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.catalog_query":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -12965,11 +12977,25 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "重新读取";
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.catalog_replaced":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This session was replaced. Reopen the composition.";
+          case "zh-Hans": return "会话已换代，请重新打开组合。";
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.catalog_retry":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
           case "en": return "Retry original save";
           case "zh-Hans": return "按原请求重试保存";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.catalog_return":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to composition";
+          case "zh-Hans": return "返回组合";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.catalog_review":
@@ -13040,6 +13066,20 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Sent to this conversation";
           case "zh-Hans": return "已发送到当前对话";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.catalog_source_changed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The source version changed. Refresh the reference to use a newer version.";
+          case "zh-Hans": return "来源版本已变化。如需使用新版，请刷新引用。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.catalog_source_unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Source view unavailable";
+          case "zh-Hans": return "来源视图不可用";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.catalog_start":

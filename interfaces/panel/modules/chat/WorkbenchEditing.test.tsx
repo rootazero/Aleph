@@ -1227,7 +1227,7 @@ async function openChatView(app: Awaited<ReturnType<typeof open>>, view: string)
 
 async function openReport(delay?: Promise<void>, rejectTable = false, files = false, loseImport = false) {
   let unavailableExport = false;
-  const source = { instance: "one", duplicate: false };
+  const source = { instance: "one", duplicate: false, value: "999" };
   const endpoint = "https://aleph.test", subject = "0123456789abcdef0123456789abcdef", width = 1300;
   const exports: any[] = [];
   let sheetRevision = 0;
@@ -1271,8 +1271,12 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
             doc = { ...params.document, revision: "1" };
             if (delay) doc.body.blocks.push({ kind: "grid", id: "existing", grid: { rows: ["1"], columns: ["A"], cells: {} } });
             return ok({ key: doc.key, revision: doc.revision, request_id: params.request_id });
-          case "workbench.get": return ok(params.key.kind === "sheet" ? presentation(String(++sheetRevision))
-            : { session_instance: source.instance, document: doc, can_edit: true });
+          case "workbench.get": {
+            if (params.key.kind !== "sheet") return ok({ session_instance: source.instance, document: doc, can_edit: true });
+            const sheet = presentation(String(++sheetRevision));
+            sheet.document.body.cells = { r: { c: source.value } };
+            return ok(sheet);
+          }
           case "workbench.apply": {
             writes.push(params.edit);
             if (writes.length === 1) await delay;
@@ -1282,7 +1286,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
                 const i = doc.body.blocks.findIndex((b: any) => b.id === op.block.id);
                 if (i < 0) doc.body.blocks.push(op.block); else doc.body.blocks[i] = op.block;
               } else if (op.op === "copy_grid") {
-                doc.body.blocks.push({ kind: "grid", id: op.block_id, grid: { rows: ["r"], columns: ["c"], cells: {} } });
+                doc.body.blocks.push({ kind: "grid", id: op.block_id, grid: { rows: ["r"], columns: ["c"], cells: { r: { c: source.value } } } });
               } else if (op.op === "edit_grid") doc.body.blocks[2].grid.cells = { "1": { A: op.edits[0].text } };
             }
             doc.revision = String(Number(doc.revision) + 1);
@@ -1958,4 +1962,27 @@ test("workspace opens a Chinese document without permanent categories", async ()
   expect(app.shows("表单与仪表盘")).toBe(false);
   expect(app.shows("label:关闭工作区")).toBe(true);
   expect(app.count("id:workspace-title")).toBe(1);
+});
+
+
+test("report snapshot stays independent when the linked sheet advances", async () => {
+  const { app, source, writes } = await openReport();
+  await app.press("From sheet");
+  await app.press("a");
+  await app.press("Insert independent copy · a v1");
+  await app.waitFor("Saved v2");
+  expect(writes[0].ops[0].op).toBe("copy_grid");
+  expect(writes[0].ops[0].source).toEqual(key);
+  expect(writes[0].ops[0].revision).toBe("1");
+  expect(app.value("label:A 1")).toBe("999");
+  source.value = "1001";
+  await app.press("From sheet");
+  await app.press("a");
+  await app.waitFor("Insert independent copy · a v2");
+  expect(app.value("label:A 1")).toBe("999");
+  await openChatView(app, "Sheets");
+  await app.press("a");
+  await app.waitFor("label:A 1");
+  expect(app.value("label:A 1")).toBe("1001");
+  expect(writes.length).toBe(1);
 });

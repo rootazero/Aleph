@@ -1,5 +1,5 @@
 import { type Translator, messageSignal } from "../../i18n";
-import { catalogMemory, readCatalog, type CatalogRead } from "./CatalogView";
+import { catalogMemory, readCatalog, type CatalogRead, type CompositionOrigin } from "./CatalogView";
 import { referenceState, sameResource, type ResultLink } from "./workspaceReferences";
 import { covers, isRevision } from "./workspaceReads";
 import { createDraft, type Draft, type SheetMemory } from "./workbenchDraft";
@@ -50,7 +50,8 @@ type Result = { effect: "show"; resource: Resource; viewport: Viewport | null }
   | { effect: "close" } | { effect: "explain"; reason: string };
 type Scope = { endpoint: string; subject: string; connection: string; project: string; project_generation: number;
   session: string; run: string | null; generation: number };
-type ViewData = { recordInstance?: string; originalRevision?: string; catalog?: CatalogRead; designInstance?: string; sheet?: Draft; canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[]; selectedTab?: string };
+type NavigationLink = ResultLink & { composition?: CompositionOrigin };
+type ViewData = { composition?: ResultLink; recordInstance?: string; originalRevision?: string; catalog?: CatalogRead; designInstance?: string; sheet?: Draft; canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[]; selectedTab?: string };
 type Read = ViewData & { revision: number | string };
 type Context = {
   sdk: PanelSdk;
@@ -373,7 +374,7 @@ export function createWorkbench(ctx: Context) {
   const opening = new Map<string, Opening>();
   const openingId = (key: ResourceKey) => JSON.stringify([key.kind, key.id]);
   async function resolve(key: ResourceKey, preferred?: ViewId, run?: string, listed?: Read,
-    restore?: SheetMemory["workspace"], seq?: number, discard = false, minimum?: string, link?: ResultLink) {
+    restore?: SheetMemory["workspace"], seq?: number, discard = false, minimum?: string, link?: NavigationLink) {
     const origin = scope;
     if (link?.current && !link.current()) return;
     if (!origin || !sdk.active() || origin.session !== key.session || (run !== undefined && run !== origin.run)) return;
@@ -443,6 +444,9 @@ export function createWorkbench(ctx: Context) {
     }
     const expected = link?.instance ?? restore?.instance;
     if ((link || restore) && status === "granted" && identity !== expected) status = identity ? "replaced" : "denied";
+    // A pinned composition must never silently open another revision for editing.
+    const changed = link?.composition && status === "granted" && link.ref.revision !== data?.revision;
+    if (changed) status = "failed";
     // Discard belongs to this navigation only. A later edit must pass capture again.
     const saved = (discard && leavingAt === interaction) || save();
     // Settle only the matching request, without switching away from an unsaved editor.
@@ -478,11 +482,13 @@ export function createWorkbench(ctx: Context) {
         const visible = resource()?.instance;
         closeUnavailable({ replaced: !!identity && !!visible && visible !== identity });
       }
+      if (changed || status === "denied") link?.composition?.unavailable(changed ? String(data?.revision) : undefined);
       if (status === "denied") removeLocation(key);
       if (reopening) pick();
       if (!run) {
-        error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined });
-        retry.set(status === "failed" ? () => {
+        error.set({ key: changed ? "chat.panel.catalog_source_changed" : link?.composition && status === "replaced" ? "chat.panel.catalog_replaced" :
+          link?.composition && status === "denied" ? "chat.panel.sheet_editor_access_denied" : "workbench.panel.cannot_open_this_resource", args: undefined });
+        retry.set(!changed && status === "failed" ? () => {
           if (scope !== origin) return;
           if (restore) restoring = restore;
           void resolve(key, preferred, undefined, undefined, restore, undefined, false, slot.minimum, link);
@@ -512,6 +518,8 @@ export function createWorkbench(ctx: Context) {
       if (cache) { cache.view = "design_draft"; cache.instance = data.designInstance; }
       viewport = cache ? design?.viewport ?? null : result.viewport;
       remember(result.resource.view, result.resource.key, identity);
+      if (link?.composition) data.composition = { ref: { type: "object", key: link.composition.key }, instance: link.instance,
+        current: () => loaded() === data && scope === origin };
       if (link && (key.kind === "simulation" || referenceState(link.ref, String(data.revision)) === "changed")) data.originalRevision = link.ref.revision;
       // The authorized trade reader is already mounted. Preserve its drafts and viewer lease.
       if (listed && key.kind === "simulation") {
@@ -551,7 +559,7 @@ export function createWorkbench(ctx: Context) {
     }
     void resolve(key, "trade", undefined, { recordInstance: instance, revision: version });
   }
-  function openResult(link: ResultLink) {
+  function openResult(link: NavigationLink) {
     void resolve(link.ref.key, undefined, undefined, undefined, undefined, undefined, false, undefined, link);
   }
   function openResource(key: ResourceKey, preferred?: ViewId): void {
@@ -745,6 +753,8 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
     return view ? [{ view, instance: controller.instance() }] : [];
   };
   const notices = () => <View class="shrink-0 gap-1 px-3">
+    <If when={controller.loaded()?.composition}>{link => <PanelAction label={props.t("chat.panel.catalog_return")}
+      onPress={() => controller.openResult(link())} />}</If>
     <If when={controller.loaded()?.originalRevision === controller.resource()?.revision ? undefined : controller.loaded()?.originalRevision}>{original => <Text>{props.t("workbench.panel.result_changed", {
       original: original(), current: String(controller.resource()?.revision) })}</Text>}</If>
     <If when={controller.pendingLeave()}>

@@ -1,3 +1,4 @@
+import type { ResultLink } from "./workspaceReferences";
 import { trendValues, type ReadCells, type Trend } from "./GridTrend";
 import { readSheet, sheetAvailable } from "./workbenchDraft";
 import { resolveMessage, type MessageRef, type Translator } from "../../i18n";
@@ -142,7 +143,8 @@ export function catalogMemory(sdk: PanelSdk, session: string, project: string | 
   return sdk.sheetMemory?.(session, JSON.stringify(["surface", endpoint, subject, project, id]));
 }
 
-type PanelProps = { setTitle?(read: () => string): void; interact?(): void; catalog?: CatalogRead; project?: string; t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
+export type CompositionOrigin = { key: Key; unavailable(revision?: string): void };
+type PanelProps = { openResult(link: ResultLink & { composition: CompositionOrigin }): void; setTitle?(read: () => string): void; interact?(): void; catalog?: CatalogRead; project?: string; t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
   modelOverride(): CatalogSend["model_override"];
   agentBinding?(): CatalogSend["binding"];
   send(request: CatalogSend, recovery: boolean): Promise<string> };
@@ -255,6 +257,30 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
       !Number.isSafeInteger(risk.count) || risk.count <= 0 || typeof risk.downside !== "string" || !/^\d+(\.\d+)?$/.test(risk.downside)) throw new InvalidProjection();
     return { count: risk.count, downside: risk.downside };
   };
+  function sourceAvailable(ref: Reference) {
+    const { kind, id } = ref.key;
+    return current() && (kind === "sheet" || kind === "document") && ref.key.session === session && !!id &&
+      isRevision(ref.revision) && ref.revision !== "0" && sheetAvailable(sdk, session, kind);
+  }
+  function openSource(ref: Reference) {
+    const read = state(), access = queryAccess(), kind = ref.key.kind;
+    if (!read || !read.session_instance || (kind !== "sheet" && kind !== "document")) return;
+    const body = read.document.body;
+    const valid = () => state() === read && queryAccess() === access && !access.pending && sourceAvailable(ref) &&
+      writable() && !pending() && !conflict() && !unknown() && !sending() && !draft()?.busy() && !draft()?.dirty() &&
+      body.kind === "surface" && body.catalog_version === 2 && body.complete &&
+      body.references.some(r => r.id === ref.id && r.available && currentSource(ref, r)) &&
+      !!currentSource(ref, read.sources.find(source => source.id === ref.id));
+    const unavailable = (revision?: string) => {
+      if (!valid() || body.kind !== "surface") return;
+      const change = { session_key: session, kind, id: ref.key.id, revision };
+      for (const item of body.references) if (matches(item.key, change)) invalidateSource(item.id, change);
+      draft()?.invalidate();
+      publish(read);
+    };
+    if (valid()) props.panel.openResult({ composition: { key, unavailable }, instance: read.session_instance, current: valid,
+      ref: { type: "object", key: { ...ref.key, kind }, revision: ref.revision } });
+  }
   const sheetsAvailable = () => current() && sheetAvailable(sdk, session);
   const readCells: ReadCells = async (ref, grid, range, active) => {
     const read = state(), access = queryAccess();
@@ -627,7 +653,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
       <PanelAction label={props.panel.t("chat.panel.catalog_allow")} disabled={sdk.chatSendPending(session)} onPress={allowNew} /></If>
     <If when={draft()}>{d => <View class="gap-2">
       <If when={!writable()}><Text class="text-muted-foreground">{props.panel.t("chat.panel.sheet_editor_read_only")}</Text></If>
-      <CatalogView marketVersion={JSON.stringify([state()!.session_instance, state()!.document.revision, tradeAvailable()])}
+      <CatalogView sourceAvailable={sourceAvailable} openSource={queryAccess().pending ? undefined : openSource} marketVersion={JSON.stringify([state()!.session_instance, state()!.document.revision, tradeAvailable()])}
         sheetVersion={JSON.stringify([state()!.session_instance, key, state()!.document.revision])}
         readCells={sheetsAvailable() && !queryAccess().pending ? readCells : undefined}
         readRisk={tradeAvailable() && !queryAccess().pending ? readRisk : undefined} interact={props.panel.interact} t={props.panel.t} surface={state()!.document.body as Surface} draft={d()} sources={state()!.sources}

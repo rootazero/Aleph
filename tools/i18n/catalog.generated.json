@@ -1348,11 +1348,14 @@
     "chat.panel.catalog_not_sent": {},
     "chat.panel.catalog_open": {},
     "chat.panel.catalog_open_source": {},
+    "chat.panel.catalog_paragraph_limit": {},
     "chat.panel.catalog_query": {},
     "chat.panel.catalog_receipt": {},
     "chat.panel.catalog_refresh": {},
     "chat.panel.catalog_reload": {},
+    "chat.panel.catalog_replaced": {},
     "chat.panel.catalog_retry": {},
+    "chat.panel.catalog_return": {},
     "chat.panel.catalog_review": {
       "label": "string"
     },
@@ -1365,6 +1368,8 @@
     "chat.panel.catalog_send_unknown": {},
     "chat.panel.catalog_sending": {},
     "chat.panel.catalog_sent": {},
+    "chat.panel.catalog_source_changed": {},
+    "chat.panel.catalog_source_unavailable": {},
     "chat.panel.catalog_start": {},
     "chat.panel.catalog_symbol": {
       "symbol": "string"

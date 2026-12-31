@@ -50,6 +50,8 @@ async function survey(width = 1320, manualClock = false, trade = false, sheet = 
   const view = declaration;
   const sheetView = { ...view, descriptor: { ...view.descriptor, key: { plugin_id: "aleph", tab_id: "sheet" }, icon: "sheet", label: "sheet",
     entry: "./workspace/sheet", permissions: ["workbench.create", "workbench.apply"], view_id: "sheet", document_kind: "sheet", accepts: ["sheet"], capability: "sheet", context: ["session", "project"] } };
+  const documentView = JSON.parse(JSON.stringify(sheetView).replaceAll("sheet", "document"));
+  const report = { revision: "1", text: "文".repeat(128) + "原稿", writable: true, denied: false, reads: 0 };
   const tradeView = { ...view, descriptor: { ...view.descriptor, key: { plugin_id: "aleph", tab_id: "trade" }, icon: "trade", label: "trade",
     entry: "./workspace/trade", permissions: ["workbench.trade"], view_id: "trade", document_kind: "simulation", accepts: ["simulation"], capability: "trade", context: ["session", "project"] } };
   const key = { session: "s", kind: "surface", id: "survey" };
@@ -77,7 +79,7 @@ async function survey(width = 1320, manualClock = false, trade = false, sheet = 
       "aleph.rpc": async ({ method, params }: { method: string; params: any }) => {
         const ok = (result: unknown) => ({ result });
         switch (method) {
-          case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: trade ? [view, tradeView] : sheet ? [view, sheetView] : [view], project_context: { project_id: null, generation: 0 } });
+          case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: trade ? [view, tradeView] : sheet ? [view, sheetView, documentView] : [view], project_context: { project_id: null, generation: 0 } });
           case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
           case "sessions.directory": return ok({ state: "default", revision: 0 });
           case "sessions.list": return ok({ sessions: [{ key: "s", label: "Catalog room", message_count: 1 }, { key: "other", label: "Other room", message_count: 1 }], count: 2 });
@@ -91,6 +93,15 @@ async function survey(width = 1320, manualClock = false, trade = false, sheet = 
               ? { kind: "unsupported_surface", catalog_version: 9, original_document: "{}" } : body };
             reads.push(params);
             if (params.query) queries.push(params.query);
+            if (params.key.kind === "document" && sheet) {
+              report.reads++;
+              if (report.denied) return { error: { code: -32008, message: "Denied" } };
+              const response = ok({ session_instance: state.instance, can_edit: report.writable,
+                document: { key: params.key, revision: report.revision, body: { kind: "document",
+                  blocks: [{ kind: "paragraph", id: "block", text: report.text }] } } });
+              if (gate) await gate;
+              return response;
+            }
             if (params.key.kind === "sheet" && sheet) {
               const axes = state.grouped ? { kind: "grouped_sheet", row_groups: [Array.from({ length: 4096 }, (_, i) => String(i)), ["last"]] }
                 : { kind: "sheet", rows: Array.from({ length: 51 }, (_, i) => "行-" + (51 - i)) };
@@ -117,9 +128,22 @@ async function survey(width = 1320, manualClock = false, trade = false, sheet = 
             return { error: { code: -32601, message: "Unexpected trade" } };
           case "workbench.apply":
             requests.push(params.edit.request_id);
+            if (params.edit.key.kind === "document") {
+              edits.push(params.edit.ops);
+              report.text = params.edit.ops[0].block.text;
+              report.revision = "2";
+              ref.available = false;
+              return ok({ key: params.edit.key, request_id: params.edit.request_id, revision: report.revision });
+            }
             state.revision = String(Number(state.revision) + 1);
             edits.push(params.edit.ops);
-            for (const op of params.edit.ops) body = { ...body, inputs: { ...body.inputs, [op.id]: op.value } };
+            for (const op of params.edit.ops) {
+              if (op.op === "refresh_reference") {
+                ref.revision = op.revision;
+                ref.available = true;
+                rows = [[report.text.slice(0, 128)]];
+              } else body = { ...body, inputs: { ...body.inputs, [op.id]: op.value } };
+            }
             if (width === 540 && requests.length === 1) return { error: { code: -32090, message: "response lost" } };
             return ok({ key, request_id: params.edit.request_id, revision: state.revision });
           case "workbench.review": {
@@ -161,7 +185,7 @@ async function survey(width = 1320, manualClock = false, trade = false, sheet = 
     await app.waitFor("survey");
   }
   await directory();
-  return { app, state, reads, queries, change, connection, enterChat, ref, other, sent, attempts, requests, receipts, edits,
+  return { app, state, report, reads, queries, change, connection, enterChat, ref, other, sent, attempts, requests, receipts, edits,
     get body() { return body; }, set body(value: Surface) { body = value; }, set rows(value: string[][]) { rows = value; },
     hold(onlyQueries = false) { queryOnly = onlyQueries; let release!: () => void; gate = new Promise<void>(resolve => { release = resolve; }); return release; } };
 }
@@ -1203,4 +1227,123 @@ test("controller grid revocation during axis read prevents cells request", async
   release();
   await app.wait(100);
   expect(queries.length).toBe(0);
+});
+
+async function reportSurvey(input = false) {
+  const fixture = await survey(1300, false, false, true);
+  const { app, ref, state, report } = fixture;
+  state.unsupported = false;
+  state.editable = true;
+  Object.assign(ref.key, { kind: "document", id: "weekly" });
+  fixture.rows = [[report.text.slice(0, 128)]];
+  fixture.body = { ...surface, catalog_version: 2, references: [ref], layout: [{ id: "summary" }],
+    components: [{ type: "embed", id: "summary", reference: ref.id, role: "paragraph" }] };
+  if (input) {
+    fixture.body.layout.push({ id: "name" });
+    fixture.body.components.push({ type: "input", id: "name", label: "Name" });
+  }
+  await app.press("survey");
+  await app.waitFor("Open source");
+  return fixture;
+}
+
+test("report source edits the full paragraph and returns to the pinned composition", async () => {
+  const { app, report, edits, sent, requests } = await reportSurvey();
+  expect(app.shows("Preview up to 50 paragraphs, with 128 characters per paragraph")).toBe(true);
+  await app.press("Open source");
+  await app.waitFor("label:Paragraph");
+  expect(app.value("label:Paragraph")).toBe(report.text);
+  const updated = report.text + "更新";
+  await app.type("label:Paragraph", "更新");
+  await app.press("Save report");
+  await app.waitFor("Saved v2");
+  expect(edits).toEqual([[{ op: "put_block", block: { kind: "paragraph", id: "block", text: updated } }]]);
+  await app.press("Back to composition");
+  await app.waitFor("Use this version");
+  expect(app.shows("Open source")).toBe(false);
+  expect(requests.length).toBe(1);
+  expect(sent).toEqual([]);
+  expect(app.value("label:Message")).toBe("untouched draft");
+  await app.type("label:New source version", "2");
+  await app.press("Use this version");
+  await app.waitFor("weekly · v2");
+  expect(edits[1]).toEqual([{ op: "refresh_reference", id: "r", revision: "2" }]);
+  expect(app.shows("Open source")).toBe(true);
+});
+
+test("report source ignores late reads after source invalidation", async () => {
+  const { app, report, ref, hold, change, requests } = await reportSurvey();
+  const release = hold();
+  try {
+    await app.press("Open source");
+    await app.waitUntil(() => report.reads === 1);
+    ref.available = false;
+    await change("document", "weekly", "2");
+    await app.waitUntil(() => !app.shows("Open source"));
+  } finally { release(); }
+  await app.waitFor("Use this version");
+  expect(app.shows("label:Paragraph")).toBe(false);
+  expect(requests).toEqual([]);
+});
+
+for (const mode of ["revision", "instance", "denied", "readonly"] as const) test("report source checks " + mode, async () => {
+  const { app, report, state, requests } = await reportSurvey();
+  if (mode === "revision") report.revision = "2";
+  if (mode === "instance") state.instance = "two";
+  if (mode === "denied") report.denied = true;
+  if (mode === "readonly") report.writable = false;
+  await app.press("Open source");
+  await app.waitFor({ revision: "The source version changed. Refresh the reference to use a newer version.",
+    instance: "This session was replaced. Reopen the composition.", denied: "Access denied", readonly: "Read only" }[mode]);
+  if (mode === "readonly") expect(app.enabled("New table")).toBe(false);
+  else expect(app.shows("label:Paragraph")).toBe(false);
+  if (mode === "revision" || mode === "denied") {
+    expect(app.shows("Open source")).toBe(false);
+    expect(app.shows("Use this version")).toBe(true);
+  }
+  expect(requests).toEqual([]);
+});
+
+test("report source opens a grid through the sheet editor without sending a selection", async () => {
+  const fixture = await survey(1300, false, false, true);
+  const { app, ref, state, sent, requests } = fixture;
+  state.unsupported = false;
+  state.editable = true;
+  const body: Surface = { ...surface, catalog_version: 2, references: [ref], layout: [{ id: "table" }],
+    components: [{ type: "embed", id: "table", reference: ref.id, role: "grid" }] };
+  fixture.body = body;
+  await app.press("survey");
+  await app.press("Open source");
+  await app.waitFor("label:A 1");
+  await app.press("Back to composition");
+  await app.waitFor("Open source");
+  expect(sent).toEqual([]);
+  expect(requests).toEqual([]);
+});
+
+
+test("report source preserves marked text and dirty composition inputs", async () => {
+  const { app, report, requests } = await reportSurvey(true);
+  await app.compose("label:Name", "zhong");
+  expect(app.enabled("Open source")).toBe(false);
+  await app.compose("label:Name", "");
+  await app.type("label:Name", "draft");
+  expect(app.enabled("Open source")).toBe(false);
+  expect(app.value("label:Name")).toBe("Adadraft");
+  expect(report.reads).toBe(0);
+  expect(requests).toEqual([]);
+});
+
+test("report source requires an enabled document view", async () => {
+  const fixture = await survey(1300);
+  const { app, ref, state, report } = fixture;
+  state.unsupported = false;
+  state.editable = true;
+  Object.assign(ref.key, { kind: "document", id: "weekly" });
+  fixture.body = { ...surface, catalog_version: 2, references: [ref], layout: [{ id: "summary" }],
+    components: [{ type: "embed", id: "summary", reference: ref.id, role: "paragraph" }] };
+  await app.press("survey");
+  await app.waitFor("Source view unavailable");
+  expect(app.shows("Open source")).toBe(false);
+  expect(report.reads).toBe(0);
 });
