@@ -64,6 +64,7 @@ type Context = {
   project(): string | null;
   ready(): boolean;
   reviewInstance?(): string | undefined;
+  onRetainInstance?(instance: string): void;
   run(): string | null;
   fullscreen(): boolean;
   team(): boolean;
@@ -347,6 +348,7 @@ export function createWorkbench(ctx: Context) {
     }
   }
   function retainInstance(identity: string) {
+    ctx.onRetainInstance?.(identity);
     if (suspended?.instance && suspended.instance !== identity) suspended = null;
     remembered = remembered.filter(item => !item.instance || item.instance === identity);
     if (continuity?.workspace && continuity.workspace.instance !== identity) forget();

@@ -413,7 +413,6 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     return { text: request.text, textOwner: request.textOwner };
   }
   function recoverableFeedback(request: FeedbackRequest, revoked: boolean): FailedFeedback | null {
-    // Legacy history can still send feedback, but cannot establish ownership for recovery.
     if (!request.textOwner) return null;
     const owned = { ...request, textOwner: request.textOwner };
     return revoked ? feedbackText(owned) : owned;

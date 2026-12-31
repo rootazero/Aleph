@@ -296,7 +296,7 @@ export function Chat(props: {
     pendingSendEvents.set(run, { ...prior, ...event });
   };
   const workbench = createWorkbench({
-    reviewInstance, fullTranscript: () => fullTranscript(),
+    reviewInstance, onRetainInstance: retainSheetInstance, fullTranscript: () => fullTranscript(),
     sdk, t: props.t, session: () => sessionKey(), project: () => roomProjectId() ?? activeProjectId(),
     ready: () => sessionReady(), run: () => activeRun(), fullscreen: () => !!fullscreen(), team: () => !!team(),
     compact: () => horizontalSizeClass() === "compact", hidden: () => !!thoughtTarget(), editing: () => thinking.focused() && !!draft(), composing: () => composing(), dirty: () => !!draft() || attachments.files().length > 0,
@@ -969,7 +969,13 @@ export function Chat(props: {
   };
 
   // A child read starts while the workbench still belongs to its parent.
-  const chatInstance = signal<{ key: string; instance?: string } | null>(null);
+  const chatInstance = signal<{ key: string; instance?: string; sheetInstance?: string } | null>(null);
+  function retainSheetInstance(sheetInstance: string) {
+    const chat = chatInstance();
+    if (chat && chat.key === sessionKey() && chat.instance === undefined && chat.sheetInstance !== sheetInstance) {
+      chatInstance.set({ ...chat, sheetInstance });
+    }
+  }
   const reviewHistory = signal<{ grant: string; instance: string } | null>(null);
   function reviewGrant(key: string) {
     const { endpoint, subject } = sdk.connection();
@@ -1099,7 +1105,20 @@ export function Chat(props: {
         terminal_run: terminalRun ?? null,
       }, null) as Snapshot | null;
       if (!snapshot) throw new MessageError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
-      chatInstance.set({ key, instance: read.history.session_instance });
+      const chat = { key, instance: read.history.session_instance };
+      chatInstance.set(chat);
+      // A reopened legacy chat must confirm its workspace instance before exposing retained text.
+      if (chat.instance === undefined && read.grant && read.grant === historyGrant(key)) {
+        const composer = sdk.chatComposer(key);
+        if (composer?.textOwner || composer?.failedFeedback?.length || sdk.chatSendPending(key) || sdk.feedbackRequest(key)) {
+          void sdk.invoke("workbench.list", { session: key, presentation: "editor" }).then(result => {
+            const instance = (result as { session_instance?: string })?.session_instance;
+            if (current() && chatInstance() === chat && read.grant === historyGrant(key) && typeof instance === "string" && instance) {
+              retainSheetInstance(instance);
+            }
+          }, () => { /* Keep unverified feedback hidden. */ });
+        }
+      }
       reviewHistory.set(read.reviewGrant && read.history.session_instance && read.reviewGrant === reviewGrant(key)
         ? { grant: read.reviewGrant, instance: read.history.session_instance } : null);
       latestHistoryRead = optionRequest;
@@ -2109,10 +2128,15 @@ export function Chat(props: {
     const request = sdk.feedbackRequest(sessionKey());
     return request && feedbackMatches(request) ? request : undefined;
   };
-  function feedbackTextOwner() {
+  function feedbackTextOwner(selectionInstance?: string) {
     const chat = chatInstance(), owner = resultOwner(), agent = binding();
-    return owner && chat?.instance && chat.key === sessionKey() && historyReady() && !historyFailed() && !recovering()
-      ? JSON.stringify([owner, chat.instance, agent?.agent_id, agent?.revision]) : null;
+    if (!owner || !chat || chat.key !== sessionKey() || !historyReady() || historyFailed() || recovering()) return null;
+    // A new selection is provisional until currentSelection verifies it before dispatch.
+    const instance = chat.instance === undefined ? chat.sheetInstance ?? selectionInstance : chat.instance;
+    if (!instance || (selectionInstance !== undefined && selectionInstance !== instance)) return null;
+    if (chat.instance !== undefined) return JSON.stringify([owner, instance, agent?.agent_id, agent?.revision]);
+    // Without a history instance, even text-only recovery depends on the original sheet grant.
+    return workbench.available("sheet") ? JSON.stringify([sheetOwner(), instance, agent?.agent_id, agent?.revision]) : null;
   }
   const failedFeedback = () => sdk.chatComposer(sessionKey())?.failedFeedback?.find(request =>
     request.textOwner === feedbackTextOwner() && (!("files" in request) || feedbackMatches(request)));
@@ -2188,7 +2212,7 @@ export function Chat(props: {
     if (taskId) params.worktree_id = taskId;
     if (feedback) params.message = feedback;
     const request = feedback && owner ? { params, owner, binding: submittedBinding, text: submittedText, files: submittedFiles,
-      textOwner: feedback.selection.items[0].session_instance === chatInstance()?.instance ? feedbackTextOwner() : null } : undefined;
+      textOwner: feedbackTextOwner(feedback.selection.items[0].session_instance) } : undefined;
     const lease = sdk.acquireChatSend(key, {
       attempt: feedback ? String(params.idempotency_key) : retry?.catalogRequest?.idempotency_key,
       feedback: request,
@@ -2248,6 +2272,7 @@ export function Chat(props: {
             notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
             return "refused";
           }
+          if (feedback && !lines && !chatInstance()?.sheetInstance) retainSheetInstance(feedback.selection.items[0].session_instance);
         } else params.attachments = payload;
       } catch {
         if (attachments.active() && !sendIsStale()) notice.set({ key: "chat.panel.attachment_read_failed", args: undefined });
@@ -2353,7 +2378,7 @@ export function Chat(props: {
       if (failure instanceof RpcError && failure.code !== HOST_UNAVAILABLE) {
         if (feedback && failure.code === -32602 && failure.message === "Invalid params: invalid type: map, expected a string") {
           // The unsupported-service notice promises a retained draft, which requires a verified owner.
-          notice.set({ key: !request?.textOwner ? "workbench.panel.selection_unavailable"
+          notice.set({ key: !request?.textOwner || request.textOwner !== feedbackTextOwner() ? "workbench.panel.selection_unavailable"
             : lines ? "chat.panel.evidence_unsupported" : "workbench.panel.selection_unsupported", args: undefined });
           return "refused";
         }

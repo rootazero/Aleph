@@ -29016,22 +29016,28 @@ test("controller sheet A1:B2 sends full actual range and untouched user text", a
   expect(rpcParams(app,"workbench.apply")).toEqual([]);
 });
 
-for (const scenario of [
-  "late note", "changed instance", "unknown", "refused", "old server", "new session", "revoked", "mixed", "late success",
-  "changed project", "new text", "remove", "no changes", "late refused", "late legacy", "late file", "late removed file", "late same",
-  "unknown refused", "missing", "legacy", "legacy without instance", "different code", "late switch", "late project", "late revoked",
-]) test(`sheet selection protects draft · ${scenario}`, async () => {
+const sheetRecoveryScenarios = [
+  "refused", "old server", "no changes", "late refused", "late legacy", "late file", "late removed file",
+  "late same", "unknown refused", "legacy", "different code", "late switch",
+];
+for (const legacyHistory of [false, true]) for (const scenario of legacyHistory ? [
+  ...sheetRecoveryScenarios, "late note", "changed instance", "unknown", "new session", "revoked", "mixed", "late success",
+  "changed project", "new text", "remove", "missing", "late project", "late revoked", "late switch replaced", "refreshed history",
+] : sheetRecoveryScenarios) test(`sheet selection protects draft · ${scenario}${legacyHistory && sheetRecoveryScenarios.includes(scenario) ? " · legacy history" : ""}`, async () => {
   const key = { session: "s-1", kind: "sheet", id: "weekly" };
   const document = { key, revision: "1", body: { kind: "sheet", rows: ["r1", "r2"], columns: ["c1", "c2"], cells: {} } };
   let instance = "one", delay = false, project = false;
-  const pending = deferredReply<void>();
+  const pending = deferredReply<void>(), directory = deferredReply<void>();
+  const switching = scenario.startsWith("late switch");
+  let reopening = false;
   const paths = workspacePaths.slice();
-  const restores = ["refused", "old server", "no changes", "late refused", "late legacy", "late file", "late removed file",
-    "late same", "unknown refused", "legacy", "different code", "late switch"].includes(scenario);
   const handlers = projectedChat(paths, {
-    ...(restores && { "chat.history": () => ({ session_key: "s-1", session_instance: "one",
+    ...(!legacyHistory && { "chat.history": () => ({ session_key: "s-1", session_instance: "one",
       messages: [{ role: "assistant", content: "Earlier answer", message_id: "s-1:1" }], total: 1 }) }),
-    "workbench.list": () => ({ session_instance: instance, keys: [key] }),
+    "workbench.list": async () => {
+      if (reopening) await directory.wait();
+      return { session_instance: instance, keys: [key] };
+    },
     "workbench.get": async () => {
       if (delay) await pending.wait();
       return { session_instance: instance, can_edit: true, document };
@@ -29059,7 +29065,7 @@ for (const scenario of [
       if (sends !== 1) return base(call);
       if (late) await pending.wait();
       if (scenario === "different code") return { error: { code: -32001, message: legacy } };
-      if (scenario === "legacy" || scenario === "legacy without instance" || scenario === "late legacy") return { error: { code: -32602, message: legacy } };
+      if (scenario === "legacy" || scenario === "late legacy") return { error: { code: -32602, message: legacy } };
       if (scenario === "late success") {
         return base(call);
       }
@@ -29125,6 +29131,12 @@ for (const scenario of [
     expect(app.shows("Sheet · weekly · A1:B2 · v1")).toBe(true);
     return;
   }
+  if (scenario === "refreshed history") {
+    const reads = rpcCalls(app, "chat.history");
+    await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+    await app.waitUntil(() => rpcCalls(app, "chat.history") > reads);
+    await app.waitFor("Earlier answer");
+  }
   if (scenario === "changed instance") instance = "two";
   const remove = "label:Remove Sheet · weekly · A1:B2 · v1";
   const restore = "label:Restore failed draft";
@@ -29139,7 +29151,7 @@ for (const scenario of [
       if (delay) {
         await app.press(remove);
         await app.waitFor(remove, { state: "gone" });
-      } else if (scenario === "late switch") {
+      } else if (switching) {
         await app.press("label:Start new conversation");
         await app.type("label:Message", "Next draft");
       } else if (scenario === "late project" || scenario === "late revoked") {
@@ -29170,14 +29182,31 @@ for (const scenario of [
       pending.resolve();
     }
   }
-  if (scenario === "late switch" || scenario === "late project" || scenario === "late revoked") {
+  if (switching || scenario === "late project" || scenario === "late revoked") {
     await app.wait(350);
     expect(sends).toBe(1);
     expect(app.shows(restore)).toBe(false);
     expect(app.shows(remove)).toBe(false);
-    expect(app.value("label:Message")).toBe(scenario === "late switch" ? "Next draft" : "");
-    if (scenario === "late switch") {
+    expect(app.value("label:Message")).toBe(switching ? "Next draft" : "");
+    if (switching) {
+      reopening = legacyHistory;
+      if (scenario === "late switch replaced") instance = "two";
       await app.press("label:Open chat Release notes");
+      if (reopening) {
+        try {
+          await app.waitUntil(() => directory.hasStarted());
+          expect(app.shows(restore)).toBe(false);
+          expect(app.value("label:Message")).toBe("");
+        } finally { directory.resolve(); }
+        if (instance === "two") {
+          await app.wait(350);
+          expect(app.shows(restore)).toBe(false);
+          expect(app.shows(remove)).toBe(false);
+          expect(app.value("label:Message")).toBe("");
+          expect(sends).toBe(1);
+          return;
+        }
+      }
       await app.waitFor(restore);
       expect(app.shows(remove)).toBe(false);
     } else return;
@@ -29230,10 +29259,10 @@ for (const scenario of [
   }
   if (late || scenario === "unknown refused") {
     await app.waitFor(restore);
-    if (scenario !== "late switch") await app.waitFor(scenario === "late legacy" ? unsupported : unavailable);
+    if (!switching) await app.waitFor(scenario === "late legacy" ? unsupported : unavailable);
     expect(app.shows(remove)).toBe(false);
     const file = scenario === "late file";
-    const empty = scenario === "late same" || scenario === "late removed file" || scenario === "late switch";
+    const empty = scenario === "late same" || scenario === "late removed file" || switching;
     expect(app.value("label:Message")).toBe(file || empty ? "" : "Next draft");
     expect(app.enabled(restore)).toBe(empty);
     if (file) {
@@ -29250,14 +29279,6 @@ for (const scenario of [
     const calls = rpcParams(app, "chat.send");
     expect(calls[sends - 1].message).toEqual(calls[0].message);
     expect(calls[sends - 1].idempotency_key === calls[0].idempotency_key).toBe(false);
-    return;
-  }
-  if (scenario === "legacy without instance") {
-    await app.waitFor(unavailable);
-    expect(sends).toBe(1);
-    expect(app.value("label:Message")).toBe("");
-    expect(app.shows(restore)).toBe(false);
-    expect(app.shows(unsupported)).toBe(false);
     return;
   }
   await app.waitFor(scenario === "old server" ? "Invalid structured chat message" : scenario === "legacy" ? unsupported : scenario === "different code" ? legacy : unavailable);
@@ -29776,7 +29797,7 @@ for (const [scenario, order, grant, historyOwner = "one"] of [
       if (!late) await refreshGrants(paths);
       if (edited) await app.type("label:Message", "New draft");
     } finally { pending.resolve(); }
-    if (historyOwner !== "one") {
+    if (historyOwner === "two" || (historyOwner === "missing" && !late)) {
       await app.waitFor("This selection is no longer available. Select it again.");
       expect(app.value("label:Message")).toBe(edited ? "New draft" : "");
       expect(app.shows("label:Restore failed draft")).toBe(false);
@@ -29793,6 +29814,13 @@ for (const [scenario, order, grant, historyOwner = "one"] of [
         expect(app.shows("Sheet · weekly · A 1 · v1")).toBe(true);
       }
       await refreshGrants(paths);
+    }
+    if (historyOwner === "missing") {
+      expect(app.shows("label:Restore failed draft")).toBe(false);
+      expect(app.shows("Sheet · weekly · A 1 · v1")).toBe(false);
+      expect(app.value("label:Message")).toBe(edited ? "New draft" : "");
+      expect(sends).toBe(1);
+      return;
     }
     await verifyDeniedSelection(app, edited, "Keep me\nweekly");
     return;
