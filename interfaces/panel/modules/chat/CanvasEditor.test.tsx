@@ -919,16 +919,16 @@ for (const width of [390, 1320]) for (const granted of [false, true]) {
   });
 }
 
-async function reviewFixture(width: number, fault?: "prototype" | "receipt" | "chunk" | "pending" | "capacity" | "reading" | "images" | "large" | "conflict" | "lost" | "saving" | "wrongRead" | "duplicate" | "third" | "busy" | "denied") {
+async function reviewFixture(width: number, fault?: "configure" | "prototype" | "receipt" | "chunk" | "pending" | "capacity" | "reading" | "images" | "large" | "conflict" | "lost" | "saving" | "wrongRead" | "duplicate" | "third" | "busy" | "denied") {
   const assets: Params[] = [];
   const creates: Params[] = [], reads: Params[] = [], applies: Params[] = [];
-  type Option = { source: Params; interaction: null; decision: unknown; annotations: Params[] };
+  type Option = { source: Params; interaction: unknown; decision: unknown; annotations: Params[] };
   const reviews = new Map<unknown, Option[][]>();
   const receipts = new Map<unknown, Params>();
   function collaborate() {
     const versions = [...reviews.values()][0];
     versions.push(versions[versions.length - 1].map((option, i) => ({ ...option, decision: "keep",
-      annotations: [...option.annotations, { id: `note${versions.length}-${i}`, anchor: { kind: "element", element_id: "box" }, text: `Check spacing ${i}` }] })));
+      annotations: [...option.annotations, { id: `note${versions.length}-${i}`, anchor: { kind: "element", element_id: fault === "large" ? "box0" : "box" }, text: `Check spacing ${i}` }] })));
   }
   let lists = 0, release!: () => void;
   const waiting = new Promise<void>(resolve => { release = resolve; });
@@ -971,6 +971,8 @@ async function reviewFixture(width: number, fault?: "prototype" | "receipt" | "c
         versions.push(versions[versions.length - 1].map(option => {
           if (option.source.canvas_id !== selected.canvas_id || option.source.revision !== selected.revision) return option;
           return change.op === "decide" ? { ...option, decision: change.decision }
+            : change.op === "configure" ? { ...option, interaction: change.interaction }
+            : change.op === "clear_interaction" ? { ...option, interaction: null }
             : { ...option, annotations: [...option.annotations, change.annotation as Params] };
         }));
         const result = { ...key, revision: String(versions.length) };
@@ -1004,7 +1006,7 @@ async function reviewFixture(width: number, fault?: "prototype" | "receipt" | "c
         : state.fault === "duplicate" ? [{ ...box, type: "text", text: "Find offers" }, { ...box, type: "text", text: "Another box" }]
         : state.fault === "images" ? [{ ...box, type: "image", asset_id: first ? "old" : "other" },
           { ...box, id: "html", type: "html", asset_id: "never", z: "a2", x: 0 }]
-        : state.fault === "prototype" && !first ? [{ ...box, type: "text", text: "Latest deals" },
+        : (fault === "configure" || state.fault === "prototype") && !first ? [{ ...box, type: "text", text: "Latest deals" },
           { ...box, id: "match", y: 10, z: "a2", type: "text", text: "April invoice" },
           { ...box, id: "other", y: 60, z: "a3", type: "text", text: "March invoice" }]
         : [{ ...box, type: "text", text: first ? "Find offers" : "Latest deals" }];
@@ -1760,6 +1762,7 @@ for (const width of [390, 1320]) test(`design review local prototype and combine
   await app.waitFor("Appearance · Option 1 · v1 · box");
   await app.waitFor("Position · Option 2 · v1 · box");
   await app.waitFor("Interaction · Option 2 · v1 · box");
+  expect(app.shows("Configure interaction")).toBe(false);
   expect(app.shows("Adopt")).toBe(false);
   expect(app.shows("Annotate box")).toBe(false);
   if (width === 1320) await app.press("Show results");
@@ -1904,3 +1907,151 @@ for (const mode of ["source", "combined", "annotation"]) {
     });
   }
 }
+
+for (const width of [390, 1320]) {
+  test(`design review configure interaction ${width}`, async () => {
+    const { app, applies, writes, sends, creates, notify, reads, canvas } = await reviewFixture(width, "configure");
+    await app.waitFor("Find offers");
+    await app.press("Option 2");
+    await app.waitFor("Configure interaction");
+    await app.press("Annotate box");
+    await app.compose("label:Annotation", "pin");
+    expect(app.enabled("Configure interaction")).toBe(false);
+    await app.compose("label:Annotation", "");
+    await app.type("label:Annotation", "Private");
+    await app.press("Configure interaction");
+    expect(app.enabled("Save interaction")).toBe(false);
+    await app.press("Input box");
+    expect(app.enabled("Result box")).toBe(false);
+    await app.press("Result other");
+    await app.press("Result match");
+    expect(app.enabled("Save interaction")).toBe(false);
+    await app.press("Toggle visibility");
+    const before = reads.length;
+    await notify("one");
+    await app.waitUntil(() => reads.length > before && app.enabled("Save interaction"));
+    expect(applies.length).toBe(0);
+    await app.press("Save interaction");
+    await app.waitFor("Show results");
+    const source = { canvas_id: canvas.id, revision: "1" };
+    expect(applies[0].change).toEqual({ op: "configure", source, interaction: { action: "toggle", input: "box", targets: ["other", "match"] } });
+    expect(app.value("label:Annotation")).toBe("Private");
+    expect(app.shows("March invoice")).toBe(false);
+    await app.press("Review list");
+    await app.press("Review 1 · v2");
+    await app.waitFor("Find offers");
+    await app.press("Option 2");
+    await app.press("Configure interaction");
+    await app.waitFor("✓ Result other");
+    await app.press("Filter by text");
+    await app.press("Cancel interaction");
+    expect(applies.length).toBe(1);
+    await app.press("Configure interaction");
+    await app.press("Filter by text");
+    await app.press("Save interaction");
+    await app.waitFor("label:Filter results");
+    await app.type("label:Filter results", "March");
+    expect(app.shows("April invoice")).toBe(false);
+    await app.press("Configure interaction");
+    await app.waitFor("✓ Result match");
+    await app.press("Remove interaction");
+    await app.waitFor("April invoice");
+    expect(app.shows("label:Filter results")).toBe(false);
+    expect(applies[2].change).toEqual({ op: "clear_interaction", source });
+    expect(applies.length).toBe(3);
+    expect([creates.length, writes.length, sends.length]).toEqual([1, 1, 0]);
+  });
+}
+
+for (const width of [390, 1320]) test(`design review configure conflict and revocation ${width}`, async () => {
+  const { app, applies, notify, state } = await reviewFixture(width, "configure");
+  await app.waitFor("Find offers");
+  await app.press("Option 2");
+  await app.press("Configure interaction");
+  await app.press("Input box");
+  await app.press("Result match");
+  await app.press("Filter by text");
+  state.fault = "conflict";
+  await app.press("Save interaction");
+  await app.waitFor("Review changed. Refresh and confirm your change again.");
+  state.fault = undefined;
+  await app.press("Refresh");
+  await app.waitFor("Latest deals");
+  await app.press("Configure interaction");
+  await app.press("Input other");
+  state.fault = "denied";
+  await notify("one");
+  await app.waitFor("Could not verify this review. Refresh to try again.");
+  expect(app.shows("✓ Input other")).toBe(false);
+  state.fault = undefined;
+  await app.press("Refresh");
+  await app.waitFor("Review 1 · v2");
+  await app.press("Review 1 · v2");
+  await app.waitFor("Find offers");
+  await app.press("Option 2");
+  await app.press("Configure interaction");
+  expect(app.shows("✓ Input other")).toBe(false);
+  expect(applies.length).toBe(1);
+});
+
+test("design review configure rejects reordered readback and never resends acknowledged changes", async () => {
+  const { app, state, applies } = await reviewFixture(390, "configure");
+  await app.waitFor("Find offers");
+  await app.press("Option 2");
+  await app.press("Configure interaction");
+  await app.press("Input box");
+  await app.press("Result other");
+  await app.press("Result match");
+  await app.press("Filter by text");
+  state.fault = "prototype";
+  await app.press("Save interaction");
+  await app.waitFor("Could not verify this review. Refresh to try again.");
+  state.fault = undefined;
+  await app.press("Refresh");
+  await app.waitFor("label:Filter results");
+  expect(applies.length).toBe(1);
+});
+
+test("design review configure paginates candidates and rejects changed revisions", async () => {
+  const { app, applies, notify, collaborate } = await reviewFixture(390, "large");
+  await app.waitFor("Line 0");
+  await app.press("Configure interaction");
+  await app.press("Input box0");
+  await app.press("Next elements");
+  await app.press("Result box24");
+  await app.press("Filter by text");
+  expect(app.enabled("Save interaction")).toBe(true);
+  collaborate();
+  await notify("one");
+  await app.waitFor("Review changed. Refresh and confirm your change again.");
+  expect(app.shows("Save interaction")).toBe(false);
+  await app.press("Refresh");
+  await app.waitFor("Review version · v2");
+  await app.type("label:Review version", "1");
+  await app.press("View version");
+  await app.waitFor("Review version · v1");
+  expect(app.shows("Configure interaction")).toBe(false);
+  expect(applies.length).toBe(0);
+});
+
+test("design review configure lost receipt reuses the exact change", async () => {
+  const { app, applies, state } = await reviewFixture(1320, "configure");
+  await app.waitFor("Find offers");
+  await app.press("Configure interaction");
+  await app.waitFor("This option needs two distinct text, note or geometry elements, including a result with text.");
+  await app.press("Cancel interaction");
+  await app.press("Option 2");
+  await app.press("Configure interaction");
+  await app.press("Input box");
+  await app.press("Result other");
+  await app.press("Filter by text");
+  state.fault = "lost";
+  await app.press("Save interaction");
+  await app.waitFor("Retry same request");
+  expect(applies.length).toBe(1);
+  await app.press("Retry same request");
+  await app.waitFor("label:Filter results");
+  expect(applies).toEqual([applies[0], applies[0]]);
+  await app.compose("label:Filter results", "pin");
+  expect(app.enabled("Configure interaction")).toBe(false);
+});

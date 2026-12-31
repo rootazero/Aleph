@@ -16,6 +16,14 @@ type Preview = { source: Source | null; title?: string; shapes: DrawingShape[] }
 export function prototypeDrawing(model: DesignReviewModel, source: Source | null, rule?: Interaction | null, demo?: Demo | null) {
   const value = model.preview(source) as Preview;
   if (source ? !value.source || !sameSource(value.source, source) : value.source !== null) throw new Error("Invalid preview");
+  const elements = new Set<string>(), seen = new Set<string>();
+  for (const { id, type, x, y, w, h } of value.shapes) {
+    if (seen.has(id)) elements.delete(id);
+    else if (/^[A-Za-z0-9_-]{1,64}$/.test(id) && ["text", "note", "geo"].includes(type) &&
+        [x, y, w, h].every(Number.isFinite) && w > 0 && h > 0) elements.add(id);
+    seen.add(id);
+  }
+  const candidates = value.shapes.filter(shape => elements.has(shape.id));
   const targets = new Set(rule?.targets);
   function render(query: string, expanded: boolean) {
     const ids = rule ? model.visibleTargets(source, query, expanded) as string[] : [];
@@ -23,15 +31,10 @@ export function prototypeDrawing(model: DesignReviewModel, source: Source | null
     const visible = new Set(ids);
     const hidden = (id: string) => targets.has(id) && !visible.has(id);
     const shapes = rule ? value.shapes.filter(shape => !hidden(shape.id)) : value.shapes;
-    const elements = new Set<string>(), seen = new Set<string>();
-    for (const { id, type, w, h } of shapes) {
-      if (seen.has(id)) elements.delete(id);
-      else if (/^[A-Za-z0-9_-]{1,64}$/.test(id) && ["text", "note", "geo"].includes(type) && w > 0 && h > 0) elements.add(id);
-      seen.add(id);
-    }
+    const elements = new Set(candidates.filter(shape => !hidden(shape.id)).map(shape => shape.id));
     return { ...value, shapes, elements, visible, hidden, ...preparePreview(shapes) };
   }
-  return { rule, render, ...render(demo?.query ?? "", demo?.expanded ?? false) };
+  return { rule, candidates, render, ...render(demo?.query ?? "", demo?.expanded ?? false) };
 }
 export type Drawing = ReturnType<typeof prototypeDrawing>;
 
