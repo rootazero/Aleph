@@ -304,6 +304,58 @@ struct Plan {
     parser: Parser,
 }
 
+/// Recognize only simple invocations. Shell expressions and wrappers are ambiguous.
+fn explicit_command_kind(cmd: &str) -> CommandKind {
+    if !cmd
+        .chars()
+        .all(|c| c.is_alphanumeric() || " \t_./:+-=,@".contains(c) || (cfg!(windows) && c == '\\'))
+    {
+        return CommandKind::Other;
+    }
+    let mut words = cmd.split_ascii_whitespace();
+    let executable = words
+        .next()
+        .unwrap_or_default()
+        .rsplit(std::path::is_separator)
+        .next()
+        .unwrap_or_default();
+    let executable = executable.strip_suffix(".exe").unwrap_or(executable);
+    match executable {
+        "cargo" => cargo_command_kind(words),
+        "pytest" => CommandKind::Test,
+        "lint" | "eslint" | "tsc" => CommandKind::Check,
+        _ => match (executable, words.next()) {
+            ("go" | "npm", Some("test")) => CommandKind::Test,
+            ("go", Some("vet")) | ("ruff", Some("check")) | ("npx", Some("eslint" | "tsc")) => {
+                CommandKind::Check
+            }
+            _ => CommandKind::Other,
+        },
+    }
+}
+
+fn cargo_command_kind<'a>(mut words: impl Iterator<Item = &'a str>) -> CommandKind {
+    let mut word = words.next();
+    if word.is_some_and(|arg| arg.starts_with('+') && arg.len() > 1) {
+        word = words.next();
+    }
+    while let Some(arg) = word {
+        match arg {
+            "test" | "t" => return CommandKind::Test,
+            "check" | "clippy" => return CommandKind::Check,
+            "--locked" | "--offline" | "--frozen" | "-q" | "--quiet" | "-v" | "-vv"
+            | "--verbose" => {}
+            "--config" | "--color" => {
+                words.next();
+            }
+            _ if arg.starts_with("--config=") || arg.starts_with("--color=") => {}
+            _ => return CommandKind::Other,
+        }
+        word = words.next();
+    }
+    CommandKind::Other
+}
+
 /// Build the run plan from an optional explicit command and a path hint.
 fn build_plan(command: Option<&str>, path: Option<&str>) -> Plan {
     if let Some(cmd) = command.map(str::trim).filter(|c| !c.is_empty()) {
@@ -318,14 +370,7 @@ fn build_plan(command: Option<&str>, path: Option<&str>) -> Plan {
         } else {
             "explicit"
         };
-        let mut words = cmd.split_ascii_whitespace();
-        let kind = match (words.next(), words.next()) {
-            (Some("cargo" | "go" | "npm"), Some("test")) | (Some("pytest"), _) => CommandKind::Test,
-            (Some("cargo"), Some("check" | "clippy")) | (Some("go"), Some("vet")) => {
-                CommandKind::Check
-            }
-            _ => CommandKind::Other,
-        };
+        let kind = explicit_command_kind(cmd);
         return Plan {
             auto_detect: false,
             kind,
@@ -490,7 +535,7 @@ fn interpret(
     // Preserve warning-only linter behaviour without hiding the actual exit code.
     let diagnostic_exit = match execution.process {
         ProcessStatus::Exited { exit_code: 0 } => true,
-        ProcessStatus::Exited { .. } => plan.kind != CommandKind::Test && warning_only,
+        ProcessStatus::Exited { .. } => plan.kind == CommandKind::Check && warning_only,
         _ => false,
     };
     CodeCheckOutput {
@@ -924,8 +969,72 @@ not json at all"#;
     }
 
     #[test]
+    fn cargo_test_with_global_options_keeps_failed_exit_despite_json_warning() {
+        for prefix in [
+            "cargo +stable test",
+            "cargo --locked test",
+            "cargo +stable --offline -q test",
+            "cargo t",
+            "/opt/rust/bin/cargo test",
+            "./cargo --config test test",
+            "cargo --config=build.target-dir=test t",
+        ] {
+            let command = format!("{prefix} --message-format=json");
+            let out = interpret(
+                Ok(SandboxOutput {
+                    stdout: br#"{"reason":"compiler-message","message":{"level":"warning","message":"unused","spans":[]}}"#.to_vec(),
+                    exit_code: Some(101),
+                    ..Default::default()
+                }),
+                build_plan(Some(&command), None),
+            );
+            assert_eq!(out.warning_count, 1, "{command}");
+            assert!(!out.ok, "{command}");
+            let execution = out.execution.unwrap();
+            assert_eq!(execution.kind, CommandKind::Test, "{command}");
+            assert_eq!(execution.process, ProcessStatus::Exited { exit_code: 101 });
+        }
+    }
+
+    #[test]
+    fn ambiguous_commands_cannot_claim_warning_only_success() {
+        for command in [
+            "cargo --config test",
+            "cargo --config=test build",
+            "cargo --unknown test",
+            "cargo run -- test",
+            "check-project test",
+            "cargo check && cargo test",
+            "lint; cargo test",
+            "lint | cargo test",
+            "lint $(cargo test)",
+            "lint\ncargo test",
+        ] {
+            let out = interpret(
+                Ok(SandboxOutput {
+                    stderr: b"x.rs:1:2: warning: unused\n".to_vec(),
+                    exit_code: Some(1),
+                    ..Default::default()
+                }),
+                build_plan(Some(command), None),
+            );
+            assert_eq!(out.warning_count, 1);
+            assert!(!out.ok, "{command}");
+            assert_eq!(out.execution.unwrap().kind, CommandKind::Other, "{command}");
+        }
+    }
+
+    #[test]
     fn warning_only_preserves_nonzero_exit() {
-        for (command, diagnostic_ok) in [("lint", true), ("cargo test", false)] {
+        for (command, diagnostic_ok) in [
+            ("lint", true),
+            ("cargo test", false),
+            ("cargo --config test check", true),
+            ("cargo clippy", true),
+            ("go vet ./...", true),
+            ("npx eslint .", true),
+            ("ruff check .", true),
+        ] {
             let out = interpret(
                 Ok(SandboxOutput {
                     stderr: b"x.rs:1:2: warning: unused\n".to_vec(),
