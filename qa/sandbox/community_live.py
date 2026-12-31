@@ -68,6 +68,8 @@ def assert_reaped(pid):
 def rejection_reason(message):
     if 'entry has an untrusted owner' in message:
         return 'untrusted_owner'
+    if 'DACL grants mutation rights outside the operator trust boundary' in message:
+        return 'untrusted_dacl'
     if 'unverified PE import' in message:
         return 'unverified_pe_import'
     return None
@@ -242,8 +244,12 @@ async def turn(call, model, *, cancel=None, arguments=None):
 
 async def exercise(server, root, peer, digest, desktop, plugin):
     model = ToolModel()
-    root.mkdir(mode=0o700)
     windows = sys.platform == 'win32'
+    if windows:
+        # Inherit the private installation's DACL. Python 3.13+ replaces it for 0700.
+        root.mkdir()
+    else:
+        root.mkdir(mode=0o700)
     cli = server.with_name('aleph' + server.suffix)
     output = root / 'observed'
     output.mkdir()
@@ -588,7 +594,9 @@ def run_matrix(server, work, peer, evidence):
                 if isinstance(error, PeerRejected):
                     run['reason'] = str(error)
                     run['stage'] = error.stage
-                traceback.print_exc()
+                for frame, line in traceback.walk_tb(error.__traceback__):
+                    if frame.f_globals is globals():
+                        run['line'] = line
             print(json.dumps(run), flush=True)
             evidence['runs'].append(run)
 

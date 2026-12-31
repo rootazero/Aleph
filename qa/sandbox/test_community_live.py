@@ -1,5 +1,6 @@
 """Check community fixture boundaries and turn correlation without a server."""
 
+import io
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,13 @@ from community_live import ToolModel, turn
 
 
 class CommunityModelTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exercise_root_inherits_windows_parent_only(self):
+        for platform, kwargs in [('win32', {}), ('darwin', {'mode': 0o700})]:
+            with patch.object(sys, 'platform', platform), patch.object(Path, 'mkdir', side_effect=InterruptedError) as mkdir:
+                with self.assertRaises(InterruptedError):
+                    await live.exercise(Path('server'), Path('root'), Path('peer'), '', False, False)
+                mkdir.assert_called_once_with(**kwargs)
+
     async def test_windows_package_and_transport(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -110,6 +118,8 @@ sys.exit(1)
     def test_owner_and_import_errors_remain_distinct(self):
         self.assertEqual(live.rejection_reason('entry has an untrusted owner'), 'untrusted_owner')
         self.assertEqual(live.rejection_reason('unverified PE import'), 'unverified_pe_import')
+        self.assertEqual(live.rejection_reason('DACL grants mutation rights outside the operator trust boundary'),
+                         'untrusted_dacl')
         self.assertIsNone(live.rejection_reason('local terminal confirmation required'))
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows process handles')
@@ -119,6 +129,21 @@ sys.exit(1)
         with subprocess.Popen([sys.executable, '-B', '-c', 'pass']) as child:
             self.assertEqual(child.wait(timeout=10), 0)
             live.assert_reaped(child.pid)
+
+    def test_windows_matrix_redacts_assertion_details(self):
+        async def fail(*args):
+            raise AssertionError('private command and output')
+
+        evidence = {'server': 'a' * 64, 'runs': []}
+        with patch.object(sys, 'platform', 'win32'), patch.object(live, 'exercise', fail), \
+                patch('sys.stderr', new_callable=io.StringIO) as stderr, patch('sys.stdout', new_callable=io.StringIO) as stdout:
+            live.run_matrix(Path('server'), Path('work'), Path('peer'), evidence)
+        self.assertNotIn('private', stderr.getvalue() + stdout.getvalue() + json.dumps(evidence))
+        self.assertNotIn('Traceback', stderr.getvalue())
+        self.assertEqual(len(evidence['runs']), 4)
+        for run in evidence['runs']:
+            self.assertEqual(run['error'], 'AssertionError')
+            self.assertGreater(run['line'], 0)
 
     def test_windows_matrix_retains_failure_and_runs_both_channels(self):
         observed = []
@@ -131,7 +156,7 @@ sys.exit(1)
 
         evidence = {'server': 'a' * 64, 'runs': []}
         with patch.object(sys, 'platform', 'win32'), patch.object(live, 'exercise', exercise), \
-                patch('builtins.print'), patch('traceback.print_exc'):
+                patch('builtins.print'):
             live.run_matrix(Path('aleph-server.exe'), Path('work'), Path('peer.exe'), evidence)
         self.assertEqual(observed, [(False, False), (False, True), (True, False), (True, True)])
         self.assertEqual(len(evidence['runs']), 4)

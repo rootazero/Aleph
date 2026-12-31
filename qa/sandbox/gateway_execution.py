@@ -5,9 +5,10 @@ import asyncio
 import json
 from pathlib import Path
 import shutil
+import sys
 import uuid
 
-from gateway_startup import Gateway, HOST, Model, assert_cold, configure, connect, discover, socket_port
+from gateway_startup import Gateway, HOST, Model, assert_cold, configure, configure_shell, connect, discover, socket_port
 from release_lifecycle import installed_provider, processes, sha256
 
 
@@ -114,7 +115,8 @@ async def probe(server, work, provider, replacement, incompatible, expect_observ
     model = ShellModel()
     async with await asyncio.start_server(model.handle, HOST, 0) as model_server:
         port = socket_port()
-        config, env = configure(work, port, model_server.sockets[0].getsockname()[1])
+        setup = configure_shell if sys.platform == "win32" else configure
+        config, env = setup(work, port, model_server.sockets[0].getsockname()[1])
         with config.open("a", encoding="utf-8") as file:
             file.write("\n[sandbox]\nenabled = true\n")
         with (work / "gateway.log").open("wb") as log:

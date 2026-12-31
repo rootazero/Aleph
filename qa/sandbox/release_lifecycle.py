@@ -82,6 +82,16 @@ def run_case(server, work, name, enabled, options, *, terminate=None, provider=N
     config = work / f"{name}.toml"
     config.write_text(f"[sandbox]\nenabled = {str(enabled).lower()}\n{sandbox_settings}", encoding="utf-8")
     env = {**os.environ, "ALEPH_HOME": str(work / "aleph")}
+    cwd = work
+    if sys.platform == "win32":
+        cwd = work / "workspace"
+        cwd.mkdir(exist_ok=True)
+        profile = work / "home"
+        env.update(HOME=str(profile), USERPROFILE=str(profile), ALEPH_HOME=str(profile / ".aleph"))
+        for key, leaf in (("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")):
+            directory = profile / "AppData" / leaf
+            directory.mkdir(parents=True, exist_ok=True)
+            env[key] = str(directory)
     command = [str(server), "--config", str(config), "sandbox-debug", *options]
     stdout_path = work / f"{name}.stdout"
     stderr_path = work / f"{name}.stderr"
@@ -91,7 +101,7 @@ def run_case(server, work, name, enabled, options, *, terminate=None, provider=N
     terminated = False
     started = time.monotonic()
     with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-        with subprocess.Popen(command, cwd=work, env=env, stdout=stdout, stderr=stderr) as core:
+        with subprocess.Popen(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr) as core:
             try:
                 while core.poll() is None:
                     sample = processes()
