@@ -932,15 +932,16 @@ async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pendi
   }
   let lists = 0, release!: () => void;
   const waiting = new Promise<void>(resolve => { release = resolve; });
-  const state = { fault };
+  const state = { fault, hidden: new Set<unknown>(), listFailed: false };
   const fixture = await designFixture("edit", "Add text", false, false, {
     granted: true, width, call(method, params) {
       const { review_id, session_instance, revision, source, chunk } = params;
       const key = { review_id, session_instance, revision };
       if (method === "workbench.list") {
         lists++;
+        if (state.listFailed) return { error: { code: -32603, message: "Unavailable" } };
         return { result: { session_instance, reviews: [...reviews].map(([review_id, versions]) =>
-          ({ review_id, revision: String(versions.length) })) } };
+          ({ review_id, revision: String(versions.length) })).filter(row => !state.hidden.has(row.review_id)) } };
       }
       const busy = { error: { code: -32099, message: "Busy", data: { outcome: "not_executed" } } };
       if (method === "workbench.create") {
@@ -1627,4 +1628,104 @@ test("design review refresh isolates two revisions of the same canvas after blur
   await app.waitFor("First");
   expect((applies[0].change as Params).source).toEqual({ canvas_id: "second", revision: "1" });
   expect(applies[0].review_id).toBe("history");
+});
+
+for (const width of [390, 1320]) test(`design review filtered during refresh clears the target and drafts ${width}`, async () => {
+  const { app, state, creates, reads, applies, notify, release } = await reviewFixture(width);
+  await app.waitFor("Find offers");
+  await app.press("Annotate box");
+  await app.type("label:Annotation", "Private");
+  await app.press("Option 2");
+  await app.press("Annotate box");
+  await app.type("label:Annotation", "Second");
+  await app.compose("label:Annotation", "pin");
+  state.fault = "reading";
+  await notify("one");
+  await app.waitUntil(() => reads.length === 4);
+  state.hidden.add(creates[0].review_id);
+  await notify("one");
+  release();
+  await app.waitFor("Refresh");
+  expect(app.shows("label:Annotation")).toBe(false);
+  const before = reads.length;
+  state.hidden.clear();
+  await app.press("Refresh");
+  await app.waitFor("Review 1 · v1");
+  expect(reads.length).toBe(before);
+  await app.press("Review 1 · v1");
+  await app.waitFor("Find offers");
+  for (const position of [1, 2]) {
+    await app.press(`Option ${position}`);
+    expect(app.shows("label:Annotation")).toBe(false);
+    await app.press("Annotate box");
+    expect(app.value("label:Annotation")).toBe("");
+  }
+  expect(applies.length).toBe(0);
+});
+
+test("design review filtered in directory retires all canvas revisions but keeps eligible notes", async () => {
+  const { app, reviews, notify, state, applies } = await reviewFixture(1320);
+  await app.waitFor("Find offers");
+  await app.press("Annotate box");
+  await app.type("label:Annotation", "Keep");
+  await app.press("Review list");
+  await app.waitFor("Review 1 · v1");
+  reviews.set("history", [["1", "2"].map(revision => ({ source: { canvas_id: "second", revision },
+    interaction: null, decision: null, annotations: [] }))]);
+  await notify("one");
+  await app.waitFor("Review 2 · v1");
+  await app.press("Review 2 · v1");
+  await app.waitFor("Find offers");
+  for (const position of [1, 2]) {
+    await app.press(`Option ${position}`);
+    await app.press("Annotate box");
+    await app.type("label:Annotation", `Private ${position}`);
+  }
+  state.hidden.add("history");
+  await app.press("Review list");
+  await app.waitFor("Review 1 · v1");
+  expect(app.shows("Review 2 · v1")).toBe(false);
+  state.hidden.clear();
+  await app.press("Review 1 · v1");
+  await app.waitFor("Find offers");
+  state.listFailed = true;
+  await notify("one");
+  await app.waitFor("Refresh");
+  state.listFailed = false;
+  await app.press("Refresh");
+  await app.waitFor("Find offers");
+  expect(app.value("label:Annotation")).toBe("Keep");
+  await app.press("Review list");
+  await app.waitFor("Review 2 · v1");
+  await app.press("Review 2 · v1");
+  await app.waitFor("Find offers");
+  for (const position of [1, 2]) {
+    await app.press(`Option ${position}`);
+    expect(app.shows("label:Annotation")).toBe(false);
+    await app.press("Annotate box");
+    expect(app.value("label:Annotation")).toBe("");
+  }
+  expect(applies.length).toBe(0);
+});
+
+test("design review filtered before a late write receipt forgets the confirmed target without resending", async () => {
+  const { app, state, creates, reads, applies, notify, release } = await reviewFixture(390, "saving");
+  await app.waitFor("Find offers");
+  await app.press("Annotate box");
+  await app.type("label:Annotation", "Sent once");
+  await app.press("Add annotation");
+  await app.waitUntil(() => applies.length === 1);
+  state.hidden.add(creates[0].review_id);
+  await notify("one");
+  release();
+  await app.waitFor("Refresh");
+  expect(app.shows("Retry same request")).toBe(false);
+  state.hidden.clear();
+  await app.press("Refresh");
+  await app.waitFor("Review 1 · v2");
+  expect(reads.length).toBe(3);
+  await app.press("Review 1 · v2");
+  await app.waitFor("Sent once");
+  expect(app.shows("label:Annotation")).toBe(false);
+  expect(applies.length).toBe(1);
 });

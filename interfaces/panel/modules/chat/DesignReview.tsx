@@ -23,7 +23,8 @@ const isApply = (request: Request): request is Apply => "change" in request;
 export type ReviewRetry = { pending?: { session: string; instance: string; canvasId: string; generation: number; request: Request } };
 type Option = { source: Source; decision: Decision | null; annotations: { id: string; text: string; anchor: { kind: string; element_id?: string } }[] };
 const sameSource = (a: Source, b: Source) => a.canvas_id === b.canvas_id && a.revision === b.revision;
-const sourceKey = (id: string, source: Source) => JSON.stringify([id, source.canvas_id, source.revision]);
+// Valid review IDs cannot contain the separator, including in element-specific keys.
+const sourceKey = (id: string, source: Source) => `${id}:${JSON.stringify([source.canvas_id, source.revision])}`;
 type Preview = { source: Source; title: string; shapes: DrawingShape[] };
 type Drawing = Preview & { elements: Set<string> } & ReturnType<typeof preparePreview>;
 type Page = { options: Option[] };
@@ -88,6 +89,15 @@ export function DesignReview(props: {
       verify(typeof row.review_id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(row.review_id) &&
         revision(row.revision) && !ids.has(row.review_id));
       ids.add(row.review_id);
+    }
+    // Only a fully validated directory can retire drafts, including those off screen.
+    for (const key of notes.keys()) if (!ids.has(key.split(":")[0])) notes.delete(key);
+    for (const key of selections.keys()) if (!ids.has(key.split(":")[0])) selections.delete(key);
+    if (target && !ids.has(target.review_id)) {
+      target = restore = expected = confirmed = undefined;
+      latest.set("");
+      closeEditor();
+      throw new Error("Missing design review");
     }
     return list.reviews;
   }
@@ -332,7 +342,7 @@ export function DesignReview(props: {
           (pending() && error.code === -32602))) {
         props.retry.pending = undefined;
         pending.set(null);
-        target = expected = confirmed = undefined;
+        target = restore = expected = confirmed = undefined;
         if (error.code !== -32602) { notes.clear(); selections.clear(); }
       }
       failed.set(true);
