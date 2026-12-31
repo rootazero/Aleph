@@ -71,6 +71,51 @@ pub struct HistoryWindow {
     pub total: Option<usize>,
 }
 
+/// Bounded diagnostic facts only. A process exit never certifies a test outcome.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryCodeCheck {
+    pub diagnostics: Vec<HistoryDiagnostic>,
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<HistoryCheckExecution>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryDiagnostic {
+    pub file: String,
+    pub line: u32,
+    pub col: u32,
+    pub severity: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryCheckExecution {
+    pub kind: HistoryCommandKind,
+    pub process: HistoryProcessStatus,
+    pub output_truncated: bool,
+    pub drain_incomplete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryCommandKind {
+    Check,
+    Test,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum HistoryProcessStatus {
+    NotRun,
+    Exited { exit_code: i32 },
+    TimedOut,
+    Signaled { signal: i32 },
+    MissingExit,
+    Failed,
+}
+
 /// Authorized history for a call, addressed by its original run and call ID.
 /// A request and its delivery can repeat this snapshot on different pages.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +135,8 @@ pub struct HistoryToolCall {
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<crate::Presentation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_check: Option<HistoryCodeCheck>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -879,7 +926,26 @@ mod tests {
         });
         let call: super::HistoryToolCall = serde_json::from_value(legacy.clone()).unwrap();
         assert_eq!(call.request_row_id, None);
+        assert_eq!(call.code_check, None);
         assert_eq!(serde_json::to_value(call).unwrap(), legacy);
+    }
+
+    #[test]
+    fn history_code_check_round_trips_process_facts_without_a_test_verdict() {
+        let wire = serde_json::json!({
+            "run_id":"run", "call_id":"call", "request_row_id":"session:1",
+            "name":"code_check", "status":"succeeded", "observed_through":5,
+            "delivery_missing":false,
+            "code_check":{
+                "diagnostics":[], "truncated":false,
+                "execution":{
+                    "kind":"test", "process":{"status":"exited", "exit_code":0},
+                    "output_truncated":false, "drain_incomplete":true
+                }
+            }
+        });
+        let call: super::HistoryToolCall = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(call).unwrap(), wire);
     }
 
     #[test]

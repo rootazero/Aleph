@@ -475,3 +475,159 @@ fn legacy_delivery_preserves_both_cards_without_anchors() {
     events.drain(2..5);
     assert_history_pages(&snapshot(events), HistoryToolStatus::Unknown, false);
 }
+
+fn check_events(run: &str, result: serde_json::Value) -> Vec<SessionEvent> {
+    let mut events = execution(run, "call");
+    for event in &mut events {
+        match event {
+            SessionEvent::ToolCallRequested { name, input, .. } => {
+                *name = "code_check".into();
+                *input = check_result();
+            }
+            SessionEvent::ToolExecutionAdmitted { attempt, .. } => {
+                attempt.target.name = "code_check".into()
+            }
+            SessionEvent::ToolResult { output, .. } => output.value = result.clone(),
+            _ => {}
+        }
+    }
+    events
+}
+
+fn check_result() -> serde_json::Value {
+    serde_json::json!({"command":"private command", "raw_tail":"private tail", "ok":true,
+        "error_count":0,"warning_count":1,
+        "diagnostics":[{"file":"src/main.rs","line":3,"col":2,"severity":"warning","message":"sk-abcdefghijklmnopqrstuvwxyz123456789012345678"}],
+        "execution":{"kind":"test","process":{"status":"exited","exit_code":0},"output_truncated":true,"drain_incomplete":false}})
+}
+
+#[test]
+fn check_history_binds_request_and_delivery_to_their_own_run() {
+    let mut events = check_events("one", check_result());
+    let mut other = check_result();
+    other["execution"]["process"] = serde_json::json!({"status":"not_run"});
+    events.extend(check_events("two", other));
+    let log = snapshot(events);
+    for (offset, run, status) in [
+        (1, "one", "exited"),
+        (5, "one", "exited"),
+        (7, "two", "not_run"),
+        (11, "two", "not_run"),
+    ] {
+        let seq = FIRST + offset;
+        let page = history_tool_calls(SESSION, &log, &HashSet::from([seq]));
+        let row = &page[&seq];
+        assert_eq!(row.run_id, run);
+        let wire = serde_json::to_value(row).unwrap();
+        let summary = &wire["code_check"];
+        assert_eq!(summary["execution"]["process"]["status"], status);
+        assert_eq!(summary["execution"]["output_truncated"], true);
+        assert_eq!(summary["diagnostics"][0]["line"], 3);
+        for forbidden in [
+            "private", "abcdefgh", "passed", "\"ok\"", "raw_tail", "command",
+        ] {
+            assert!(!wire.to_string().contains(forbidden));
+        }
+    }
+    assert!(history_tool_calls(SESSION, &log, &HashSet::from([FIRST + 2])).is_empty());
+}
+
+#[test]
+fn check_history_requires_available_success_and_structured_delivery() {
+    let mut gap = snapshot(check_events("one", check_result()));
+    gap.history_gap = true;
+    let mut denied = check_events("one", check_result());
+    if let SessionEvent::ToolExecutionSettled { settlement, .. } = &mut denied[4] {
+        *settlement = ToolExecutionSettlement::AuthorizationRefusedBeforeEntry;
+    }
+    let mut missing = check_events("one", check_result());
+    missing.pop();
+    let mut wrong_turn = check_events("one", check_result());
+    if let SessionEvent::ToolResult { turn_id, .. } = &mut wrong_turn[5] {
+        *turn_id = Uuid::new_v4();
+    }
+    let mut retired = snapshot(check_events("one", check_result()));
+    let SessionEvent::ToolCallRequested { turn_id, .. } = retired.events[1].event else {
+        unreachable!()
+    };
+    retired
+        .retired_tool_executions
+        .retire_for_test(turn_id, Some("call"));
+    let mut duplicate = check_events("one", check_result());
+    duplicate.push(duplicate[5].clone());
+    for log in [
+        gap,
+        retired,
+        snapshot(wrong_turn),
+        snapshot(denied),
+        snapshot(missing),
+        snapshot(duplicate),
+        snapshot(check_events("one", check_result().to_string().into())),
+        snapshot(check_events("one", serde_json::json!({}))),
+    ] {
+        let page = history_tool_calls(SESSION, &log, &HashSet::from([FIRST + 1]));
+        assert!(serde_json::to_value(&page[&(FIRST + 1)])
+            .unwrap()
+            .get("code_check")
+            .is_none());
+    }
+}
+
+#[test]
+fn check_history_bounds_diagnostics_and_keeps_legacy_execution_absent() {
+    let mut result = check_result();
+    result.as_object_mut().unwrap().remove("execution");
+    result["diagnostics"][0]["message"] = "错\n".repeat(2000).into();
+    result["diagnostics"] = vec![result["diagnostics"][0].clone(); 50].into();
+    let page = history_tool_calls(
+        SESSION,
+        &snapshot(check_events("one", result)),
+        &HashSet::from([FIRST + 1]),
+    );
+    let wire = serde_json::to_value(&page[&(FIRST + 1)]).unwrap();
+    let summary = &wire["code_check"];
+    assert_eq!(summary["truncated"], true);
+    assert!(summary.get("execution").is_none());
+    let diagnostics = summary["diagnostics"].as_array().unwrap();
+    assert!(!diagnostics.is_empty() && diagnostics.len() < 8);
+    assert!(diagnostics[0]["message"].as_str().unwrap().len() <= 384);
+    assert!(summary.to_string().len() <= 4096);
+}
+
+#[test]
+fn patch_evidence_reuses_masked_presentation_only_with_a_unique_anchor() {
+    let mut events = execution("one", "call");
+    for event in &mut events {
+        match event {
+            SessionEvent::ToolCallRequested { name, .. } => *name = "apply_patch".into(),
+            SessionEvent::ToolExecutionAdmitted { attempt, .. } => {
+                attempt.target.name = "apply_patch".into()
+            }
+            SessionEvent::ToolResult { output, .. } => {
+                output.value = "untrusted model text".into();
+                output.metadata.presentation = Some(serde_json::from_value(serde_json::json!({
+                    "kind":"file_changes", "changes":[{"path":"src/tool.rs", "kind":"modified", "added":1, "removed":0,
+                    "hunks":[{"old_start":1,"new_start":1,"lines":[{"tag":"add","text":"sk-abcdefghijklmnopqrstuvwxyz123456789012345678"}]}]}]
+                })).unwrap());
+            }
+            _ => {}
+        }
+    }
+    let mut log = snapshot(events);
+    let rows = HashSet::from([FIRST + 1]);
+    let page = history_tool_calls(SESSION, &log, &rows);
+    let wire = serde_json::to_string(&page[&(FIRST + 1)]).unwrap();
+    assert_eq!(wire.matches("src/tool.rs").count(), 1);
+    assert!(
+        !wire.contains("abcdefgh") && !wire.contains("untrusted") && !wire.contains("code_check")
+    );
+    for gap in [false, true] {
+        log.history_gap = gap;
+        let (_, source) = history_tool_sources(SESSION, &log, &rows).next().unwrap();
+        let evidence = source.code_evidence(&crate::exec::masker::SecretMasker::new());
+        assert_eq!(
+            matches!(evidence, Some(HistoryCodeEvidence::Changes(_))),
+            !gap
+        );
+    }
+}

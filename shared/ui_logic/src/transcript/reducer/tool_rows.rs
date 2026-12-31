@@ -193,6 +193,7 @@ mod history_tool_tests {
             delivery_missing: false,
             duration_ms: None,
             presentation: None,
+            code_check: None,
         };
         let newer = HistoryToolCall {
             status: HistoryToolStatus::Succeeded,

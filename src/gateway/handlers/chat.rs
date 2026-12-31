@@ -13,6 +13,7 @@
 //!   (server half of edit-and-resend; the client then calls `chat.send`)
 
 mod answers;
+mod code_evidence;
 pub mod feedback;
 mod history_feedback;
 #[cfg(test)]
@@ -470,6 +471,12 @@ pub(super) struct HistoryToolSource<'a> {
     delivery_missing: bool,
 }
 
+pub(super) enum HistoryCodeEvidence {
+    Changes(aleph_protocol::Presentation),
+    Check(aleph_protocol::session_thread::HistoryCodeCheck),
+    PresentationOmitted,
+}
+
 /// Resolve both rows against the entire active log, even for a one-row page.
 /// Only the request establishes the run, since repair can deliver in another run.
 pub(super) fn history_tool_sources<'a>(
@@ -630,10 +637,20 @@ fn history_tool_calls(
                 }
             };
             let duration_ms = call.result.map(|result| result.metadata.latency_ms);
-            let mut presentation = call
-                .result
-                .and_then(|result| result.metadata.presentation.clone());
-            let presentation_omitted = mask_and_bound_presentation(&masker, &mut presentation);
+            let (presentation, presentation_omitted, code_check) = match call.code_evidence(&masker)
+            {
+                Some(HistoryCodeEvidence::Changes(body)) => (Some(body), false, None),
+                Some(HistoryCodeEvidence::Check(check)) => (None, false, Some(check)),
+                Some(HistoryCodeEvidence::PresentationOmitted) => (None, true, None),
+                None => {
+                    // Preserve legacy display cards even when they cannot serve as evidence.
+                    let mut presentation = call
+                        .result
+                        .and_then(|result| result.metadata.presentation.clone());
+                    let omitted = mask_and_bound_presentation(&masker, &mut presentation);
+                    (presentation, omitted, None)
+                }
+            };
             (
                 seq,
                 HistoryToolCall {
@@ -651,6 +668,7 @@ fn history_tool_calls(
                     delivery_missing: presentation_omitted || call.delivery_missing,
                     duration_ms,
                     presentation,
+                    code_check,
                 },
             )
         })
