@@ -319,14 +319,14 @@ test("first_frame_is_hello", async () => {
   socket().open();
   assert.deepEqual(socket().sent, [helloPayload(1)]);
   const expected = JSON.parse(frame("hello").payload);
-  expected.params.features.push("chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_design_review_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_selection_v2", "workspace_trade_v1", "workspace_trade_time_v1");
+  expected.params.features.push("chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_design_review_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_selection_v2", "workspace_selection_v3", "workspace_trade_v1", "workspace_trade_time_v1");
   assert.deepEqual(JSON.parse(helloPayload(1)), expected);
   socket().reply(hello(1, ["live_events", "workspace_tray"]));
   await tick();
   assert.deepEqual(events.at(-1), {
     name: "aleph.connection",
     data: { state: "connected", endpoint: "https://aleph.test:18790", subject: "0123abcd", pairing: false,
-      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, max_message_bytes: golden.max_payload, workspace_v1: false, workspace_selection_v2: false, workspace_design_review_v1: false, can_disconnect: true },
+      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, max_message_bytes: golden.max_payload, workspace_v1: false, workspace_selection_v2: false, workspace_selection_v3: false, workspace_selection_v3_paragraph: false, workspace_selection_v3_time: false, workspace_design_review_v1: false, can_disconnect: true },
   });
   socket().close();
   assert.equal((await host.call("aleph.connection")).workspace_tray, undefined);
@@ -2110,5 +2110,52 @@ test("design review requires this socket's complete grant without transcript or 
     old.reply(hello(1, review));
     await tick();
     assert.equal((await state()).workspace_design_review_v1, undefined);
+  }
+});
+
+test("selection v3 grants paragraph and time independently on the current socket", async () => {
+  const features = ["live_events", "chat_transcript", "workspace_v1", "workspace_catalog_v1", "workspace_catalog_v2",
+    "workspace_selection_v3", "workspace_document_v1", "workspace_trade_v1", "workspace_trade_time_v1"];
+  const { player, env, socket } = harness();
+  const host = await createHost(player, env);
+  const state = () => host.call("aleph.connection");
+  let admitted = 0;
+  for (let mask = 0; mask < 1024; mask++) {
+    const previous = socket();
+    if (mask) {
+      previous.close();
+      previous.reply(hello(1, features));
+      const lost = await state();
+      assert.equal(lost.workspace_selection_v3, undefined);
+      assert.equal(lost.workspace_selection_v3_paragraph, undefined);
+      assert.equal(lost.workspace_selection_v3_time, undefined);
+      await host.call("aleph.connect", null);
+    }
+    socket().open();
+    const offered = features.filter((_, i) => mask & (1 << i));
+    if (mask >= 512) offered.push("workspace_selection_v3", "workspace_selection_v3");
+    if (mask) previous.reply(hello(1, features));
+    socket().reply(hello(1, offered.reverse()));
+    const current = await state();
+    const base = mask < 512 && (mask & 63) === 63;
+    const paragraph = base && !!(mask & 64);
+    const time = base && (mask & 384) === 384;
+    assert.equal(current.workspace_selection_v3, paragraph || time, `mask ${mask}`);
+    assert.equal(current.workspace_selection_v3_paragraph, paragraph, `mask ${mask}`);
+    assert.equal(current.workspace_selection_v3_time, time, `mask ${mask}`);
+    if (current.workspace_selection_v3) admitted++;
+  }
+  assert.equal(admitted, 5);
+  for (const patch of [{ subject: " " }, { connection_id: "" }, { features: [...features, "unknown"] }]) {
+    socket().close();
+    await host.call("aleph.connect", null);
+    socket().open();
+    const reply = hello(1, features);
+    Object.assign(reply.result, patch);
+    socket().reply(reply);
+    const current = await state();
+    assert.equal(current.workspace_selection_v3, false);
+    assert.equal(current.workspace_selection_v3_paragraph, false);
+    assert.equal(current.workspace_selection_v3_time, false);
   }
 });

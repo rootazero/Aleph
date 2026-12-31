@@ -108,6 +108,9 @@ export type ConnectionState = {
   workspace_tray?: true;
   workspace_v1?: boolean;
   workspace_selection_v2?: boolean;
+  workspace_selection_v3?: boolean;
+  workspace_selection_v3_paragraph?: boolean;
+  workspace_selection_v3_time?: boolean;
   workspace_design_review_v1?: boolean;
   max_message_bytes?: number;
   state: "connecting" | "connected" | "disconnected" | "unavailable";

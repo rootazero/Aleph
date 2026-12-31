@@ -33,6 +33,13 @@ export function readConnection(value: unknown): ConnectionState | null {
   if (connection.live_events && connection.workspace_v1 && typeof raw.workspace_selection_v2 === "boolean") {
     connection.workspace_selection_v2 = raw.workspace_selection_v2;
   }
+  if (connection.live_events && connection.workspace_v1 &&
+    typeof raw.workspace_selection_v3_paragraph === "boolean" && typeof raw.workspace_selection_v3_time === "boolean" &&
+    raw.workspace_selection_v3 === (raw.workspace_selection_v3_paragraph || raw.workspace_selection_v3_time)) {
+    connection.workspace_selection_v3 = raw.workspace_selection_v3;
+    connection.workspace_selection_v3_paragraph = raw.workspace_selection_v3_paragraph;
+    connection.workspace_selection_v3_time = raw.workspace_selection_v3_time;
+  }
   if (connection.live_events && connection.workspace_v1 && typeof raw.workspace_design_review_v1 === "boolean") {
     connection.workspace_design_review_v1 = raw.workspace_design_review_v1;
   }
@@ -50,5 +57,8 @@ export function connectionChanged(previous: ConnectionState, next: ConnectionSta
     next.live_events !== previous.live_events || next.native_browser_workspace !== previous.native_browser_workspace ||
     next.max_message_bytes !== previous.max_message_bytes || next.workspace_v1 !== previous.workspace_v1 ||
     next.workspace_design_review_v1 !== previous.workspace_design_review_v1 ||
+    next.workspace_selection_v3 !== previous.workspace_selection_v3 ||
+    next.workspace_selection_v3_paragraph !== previous.workspace_selection_v3_paragraph ||
+    next.workspace_selection_v3_time !== previous.workspace_selection_v3_time ||
     next.workspace_selection_v2 !== previous.workspace_selection_v2 || next.workspace_tray !== previous.workspace_tray;
 }

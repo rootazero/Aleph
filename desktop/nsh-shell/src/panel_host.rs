@@ -761,6 +761,12 @@ impl Shared {
                                     && client.hello_workspace_design_review_v1()
                             );
                         }
+                        let selection = client.hello_workspace_selection_v3();
+                        let enabled = link.live_events && granted && selection.granted();
+                        state["workspace_selection_v3"] = json!(enabled);
+                        state["workspace_selection_v3_paragraph"] =
+                            json!(enabled && selection.paragraph);
+                        state["workspace_selection_v3_time"] = json!(enabled && selection.time);
                         state["workspace_selection_v2"] = json!(
                             link.live_events && granted && client.hello_workspace_selection_v2()
                         );
@@ -1240,6 +1246,7 @@ pub(crate) fn hello() -> HelloParams {
             Feature::WorkspaceCatalogV1,
             Feature::WorkspaceCatalogV2,
             Feature::WorkspaceSelectionV2,
+            Feature::WorkspaceSelectionV3,
             Feature::WorkspaceTradeV1,
             Feature::WorkspaceTradeTimeV1,
         ],
@@ -1548,6 +1555,13 @@ mod tests {
         assert!(hello().features.contains(&Feature::WorkspaceV1));
         assert!(hello().features.contains(&Feature::WorkspaceCatalogV2));
         assert!(hello().features.contains(&Feature::WorkspaceSelectionV2));
+        use aleph_protocol::workbench::selection::Component;
+        for component in [Component::Paragraph, Component::Chart] {
+            assert!(aleph_protocol::system_hello::admits_selection_v3(
+                &hello().features,
+                &component,
+            ));
+        }
         assert!(aleph_protocol::system_hello::admits_design_review(
             &hello().features
         ));

@@ -117,7 +117,7 @@ export function decodeFrame(bytes, maxPayload) {
 
 /** The first request on every socket. Key order is part of the golden vector. */
 const HELLO_PROTOCOL = { major: 1, minor: 0 };
-const HELLO_FEATURES = ["live_events", "chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_design_review_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_selection_v2", "workspace_trade_v1", "workspace_trade_time_v1"];
+const HELLO_FEATURES = ["live_events", "chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_design_review_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_selection_v2", "workspace_selection_v3", "workspace_trade_v1", "workspace_trade_time_v1"];
 
 export function helloPayload(id) {
   return JSON.stringify({
@@ -132,8 +132,8 @@ export function helloPayload(id) {
   });
 }
 
-// Offline retention, design review and v2 selections require a complete grant. The live connection accepts legacy replies.
-function validHello(message, chatAnswerGranted) {
+// Offline retention, design review and selections require a complete grant. The live connection accepts legacy replies.
+function validHello(message, chatAnswerGranted, selectionSourceGranted) {
   const { protocol, server, connection_id, features, limits, subject, first_ai_required } = message.result;
   const nonblank = value => typeof value === "string" && value.trim().length > 0;
   const granted = new Set(features);
@@ -148,6 +148,7 @@ function validHello(message, chatAnswerGranted) {
     (!granted.has("workspace_design_review_v1") ||
       (granted.has("live_events") && granted.has("workspace_design_v1") && granted.has("workspace_catalog_v2"))) &&
     (!granted.has("workspace_selection_v2") || chatAnswerGranted) &&
+    (!granted.has("workspace_selection_v3") || (chatAnswerGranted && selectionSourceGranted)) &&
     (!granted.has("chat_transcript") || granted.has("live_events")) &&
     (!granted.has("workspace_catalog_v2") || (granted.has("workspace_v1") && granted.has("workspace_catalog_v1")));
 }
@@ -518,6 +519,9 @@ async function initializeHost(player, env) {
       delete state.workspace_tray;
       delete state.workspace_v1;
       delete state.workspace_selection_v2;
+      delete state.workspace_selection_v3;
+      delete state.workspace_selection_v3_paragraph;
+      delete state.workspace_selection_v3_time;
       delete state.workspace_design_review_v1;
       delete state.max_message_bytes;
       delete state.live_events;
@@ -634,15 +638,20 @@ async function initializeHost(player, env) {
       toolPresentationGranted = live_events && features.includes("chat_transcript");
       chatAnswerGranted = toolPresentationGranted && features.includes("workspace_v1") &&
         features.includes("workspace_catalog_v1") && features.includes("workspace_catalog_v2");
-      const valid = validHello(message, chatAnswerGranted);
+      const paragraph = features.includes("workspace_document_v1");
+      const time = features.includes("workspace_trade_v1") && features.includes("workspace_trade_time_v1");
+      const valid = validHello(message, chatAnswerGranted, paragraph || time);
       if (!valid) interruptionBlocked = true;
       const workspace_design_review_v1 = valid && features.includes("workspace_design_review_v1");
       const workspace_selection_v2 = valid && features.includes("workspace_selection_v2");
+      const workspace_selection_v3 = valid && features.includes("workspace_selection_v3");
       const connectionId = message.result.connection_id;
       // Gateway v1 issues a fresh ID per socket. This binding never enters RPC params.
       const voiceBinding = typeof connectionId === "string" && connectionId ? { voice_binding: connectionId } : {};
       const workspaceTray = Array.isArray(features) && features.includes("workspace_tray") ? { workspace_tray: true } : {};
-      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, live_events, ...voiceBinding, ...workspaceTray, max_message_bytes: maxPayload, workspace_v1: features.includes("workspace_v1"), workspace_selection_v2, workspace_design_review_v1, can_disconnect: true });
+      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, live_events, ...voiceBinding, ...workspaceTray, max_message_bytes: maxPayload, workspace_v1: features.includes("workspace_v1"), workspace_selection_v2,
+        workspace_selection_v3, workspace_selection_v3_paragraph: workspace_selection_v3 && paragraph,
+        workspace_selection_v3_time: workspace_selection_v3 && time, workspace_design_review_v1, can_disconnect: true });
       pump();
       return;
     }

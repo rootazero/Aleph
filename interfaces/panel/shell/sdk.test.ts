@@ -1084,3 +1084,24 @@ test("design review follows the current live workspace connection", () => {
     expect(readConnection({ ...raw, ...patch })?.workspace_design_review_v1).toBe(undefined);
   }
 });
+
+test("selection v3 tracks each current source independently", () => {
+  const raw = { ...CONNECTED, live_events: true, workspace_v1: true, workspace_selection_v3: true,
+    workspace_selection_v3_paragraph: true, workspace_selection_v3_time: true };
+  const both = readConnection(raw)!;
+  expect(both.workspace_selection_v3).toBe(true);
+  for (const key of ["workspace_selection_v3_paragraph", "workspace_selection_v3_time"] as const) {
+    const single = readConnection({ ...raw, [key]: false })!;
+    expect(single.workspace_selection_v3).toBe(true);
+    expect(single[key]).toBe(false);
+    expect(connectionChanged(both, single)).toBe(true);
+  }
+  for (const patch of [{ state: "disconnected" }, { live_events: false }, { workspace_v1: false },
+    { workspace_selection_v3: "true" }, { workspace_selection_v3: false }, { workspace_selection_v3_time: "true" },
+    { workspace_selection_v3_paragraph: false, workspace_selection_v3_time: false }]) {
+    const current = readConnection({ ...raw, ...patch })!;
+    expect(current.workspace_selection_v3).toBe(undefined);
+    expect(current.workspace_selection_v3_paragraph).toBe(undefined);
+    expect(current.workspace_selection_v3_time).toBe(undefined);
+  }
+});

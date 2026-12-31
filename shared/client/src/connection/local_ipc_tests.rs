@@ -277,6 +277,16 @@ async fn local_client_delivers_live_events_only_when_requested() {
         "workspace_catalog_v2",
         "workspace_selection_v2",
     ];
+    let v3 = [
+        &full[..5],
+        &[
+            "workspace_selection_v3",
+            "workspace_document_v1",
+            "workspace_trade_v1",
+            "workspace_trade_time_v1",
+        ],
+    ]
+    .concat();
     let review = [
         "live_events",
         "workspace_v1",
@@ -291,6 +301,9 @@ async fn local_client_delivers_live_events_only_when_requested() {
         features
     };
     let mut invalid = vec![
+        (&v3[..], v3[..6].to_vec()),
+        (&v3[..], [v3.as_slice(), &v3[5..6]].concat()),
+        (&v3[..6], v3.to_vec()),
         (&review[..5], review.to_vec()),
         (&review[..], vec![review[5]]),
         (&review[..], [review.as_slice(), &review[5..]].concat()),
@@ -310,6 +323,9 @@ async fn local_client_delivers_live_events_only_when_requested() {
             json!(["live_events", "chat_transcript"]),
             json!(full),
             json!(review),
+            json!(v3[..7]),
+            json!([&v3[..6], &v3[7..]].concat()),
+            json!(v3),
         ];
         for features in invalid.iter().map(|(_, grant)| json!(grant)).chain(valid) {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -364,19 +380,27 @@ async fn local_client_delivers_live_events_only_when_requested() {
                 "requested {requested:?}, granted {grant:?}"
             );
         }
-        for (granted, answer, reviewed) in [
-            (false, false, false),
-            (true, false, false),
-            (true, true, false),
-            (false, false, true),
+        for (granted, answer, reviewed, paragraph, time) in [
+            (false, false, false, false, false),
+            (true, false, false, false, false),
+            (true, true, false, false, false),
+            (false, false, true, false, false),
+            (true, true, false, true, false),
+            (true, true, false, false, true),
+            (true, true, false, true, true),
         ] {
-            let requested = [full.as_slice(), &review[4..]].concat();
+            let requested = [full.as_slice(), &review[4..], &v3[5..]].concat();
             let (client, mut events) =
                 AlephClient::connect_local(&endpoint, &hello_params(json!(requested)))
                     .await
                     .unwrap();
             assert!(client.hello_live_events());
-            assert_eq!(client.hello_workspace_selection_v2(), answer);
+            assert_eq!(
+                client.hello_workspace_selection_v2(),
+                answer && !paragraph && !time
+            );
+            let selection = client.hello_workspace_selection_v3();
+            assert_eq!((selection.paragraph, selection.time), (paragraph, time));
             assert_eq!(client.hello_workspace_design_review_v1(), reviewed);
             let mut topics = client.take_topic_events().unwrap();
             if granted {
@@ -406,6 +430,7 @@ async fn local_client_delivers_live_events_only_when_requested() {
                 Err(crate::CliError::Disconnected(_))
             ));
             assert!(!client.hello_workspace_design_review_v1());
+            assert_eq!(client.hello_workspace_selection_v3(), Default::default());
             // IPC EOF alone is ambiguous, even following valid events.
             assert!(!client.transport_interrupted());
         }

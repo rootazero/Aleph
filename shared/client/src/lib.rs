@@ -17,6 +17,7 @@ mod tls;
 pub use config::{CliConfig, ManifestConfig};
 pub use connection::{
     AlephClient, ConnectionCredential, LocalGatewayProof, StreamContinuity, TopicEvent,
+    WorkspaceSelectionV3,
 };
 pub use connection_target::ConnectionTarget;
 pub use credential::{DeviceCredential, VerifiedIdentity};
