@@ -384,3 +384,94 @@ fn repeated_settlement_cannot_repair_late_sandbox_approval() {
     events.insert(7, events[5].clone());
     assert_history_pages(&snapshot(events), HistoryToolStatus::Succeeded, false);
 }
+
+#[derive(Clone, Copy)]
+enum ApprovalStep {
+    Approval,
+    PreHook,
+    Clarification,
+    Trusted,
+    User,
+}
+
+fn phased_history(before: &[ApprovalStep], during: &[ApprovalStep]) -> RecoveryEvents {
+    use crate::session::events::{ApprovalSource, ParkReason};
+    use ApprovalStep::*;
+    let mut events = execution("run", "call");
+    let SessionEvent::ToolCallRequested { turn_id, .. } = events[1] else {
+        unreachable!()
+    };
+    let park = |reason| SessionEvent::ToolCallParked {
+        turn_id,
+        call_id: "call".into(),
+        reason,
+    };
+    let approve = |by| SessionEvent::ToolCallApproved {
+        turn_id,
+        call_id: "call".into(),
+        by,
+        at: 3,
+    };
+    let event = |step: &ApprovalStep| match step {
+        Approval => park(ParkReason::Approval),
+        PreHook => park(ParkReason::PreHook),
+        Clarification => park(ParkReason::Clarification),
+        Trusted => approve(ApprovalSource::Trusted),
+        User => approve(ApprovalSource::User),
+    };
+    events.splice(4..4, during.iter().map(event));
+    events.splice(3..3, before.iter().map(event));
+    snapshot(events)
+}
+
+#[test]
+fn dispatch_rechecks_and_repeated_sandbox_prompts_preserve_anchors() {
+    use ApprovalStep::*;
+    for before in [
+        &[Trusted, Trusted][..],
+        &[PreHook, User],
+        &[Approval, User, PreHook, User, Approval, User],
+    ] {
+        let log = phased_history(before, &[Approval, User, Approval, User]);
+        assert_history_pages(&log, HistoryToolStatus::Succeeded, true);
+    }
+}
+
+#[test]
+fn dispatch_approvals_after_admission_cannot_anchor_history() {
+    use ApprovalStep::*;
+    for during in [&[Trusted][..], &[PreHook, User], &[Approval, User, Trusted]] {
+        let log = phased_history(&[], during);
+        assert_history_pages(&log, HistoryToolStatus::Succeeded, false);
+    }
+}
+
+#[test]
+fn repeated_hook_prompt_cannot_anchor_history() {
+    use ApprovalStep::*;
+    let log = phased_history(&[PreHook, User, PreHook, User], &[]);
+    assert_history_pages(&log, HistoryToolStatus::Succeeded, false);
+}
+
+#[test]
+fn duplicate_answers_overlapping_waits_and_clarification_never_authorize() {
+    use ApprovalStep::*;
+    for steps in [
+        &[Approval, User, User][..],
+        &[Approval, Approval, User],
+        &[PreHook, Approval, User],
+        &[Clarification, User],
+        &[Clarification],
+    ] {
+        for log in [phased_history(steps, &[]), phased_history(&[], steps)] {
+            assert_history_pages(&log, HistoryToolStatus::Succeeded, false);
+        }
+    }
+}
+
+#[test]
+fn legacy_delivery_preserves_both_cards_without_anchors() {
+    let mut events = execution("run", "call");
+    events.drain(2..5);
+    assert_history_pages(&snapshot(events), HistoryToolStatus::Unknown, false);
+}

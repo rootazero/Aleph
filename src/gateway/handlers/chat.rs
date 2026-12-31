@@ -370,8 +370,14 @@ type HistoryCallKey<'a> = (TurnId, &'a str);
 enum HistoryApproval {
     #[default]
     Untracked,
-    Ready,
-    Waiting,
+    Dispatch {
+        hook_seen: bool,
+    },
+    WaitingForDispatch {
+        hook_seen: bool,
+    },
+    Executing,
+    WaitingForSandbox,
     Settled,
     Invalid,
 }
@@ -382,27 +388,63 @@ impl HistoryApproval {
         use HistoryApproval::*;
         use SessionEvent::*;
 
-        *self = match event {
-            ToolExecutionTracked { .. } if *self == Untracked => Ready,
-            ToolCallParked {
-                reason: ParkReason::Approval | ParkReason::PreHook,
-                ..
-            } if *self == Ready => Waiting,
-            ToolCallApproved {
-                by: ApprovalSource::User,
-                ..
-            } if *self == Waiting => Ready,
-            // A standing grant skips the prompt. A sandbox can prompt inside execute.
-            ToolCallApproved {
-                by: ApprovalSource::Trusted,
-                ..
-            } if *self == Ready => Ready,
-            ToolExecutionAdmitted { .. } | ToolExecutionSettled { .. } if *self == Waiting => {
-                Invalid
-            }
+        *self = match (*self, event) {
+            (Untracked, ToolExecutionTracked { .. }) => Dispatch { hook_seen: false },
+            // Dispatch can recheck gates after a rewrite, but runs BeforeToolCall once.
+            (
+                Dispatch { hook_seen: false },
+                ToolCallParked {
+                    reason: ParkReason::PreHook,
+                    ..
+                },
+            ) => WaitingForDispatch { hook_seen: true },
+            (
+                Dispatch { hook_seen },
+                ToolCallParked {
+                    reason: ParkReason::Approval,
+                    ..
+                },
+            ) => WaitingForDispatch { hook_seen },
+            (
+                WaitingForDispatch { hook_seen },
+                ToolCallApproved {
+                    by: ApprovalSource::User,
+                    ..
+                },
+            ) => Dispatch { hook_seen },
+            (
+                Dispatch { .. },
+                ToolCallApproved {
+                    by: ApprovalSource::Trusted,
+                    ..
+                },
+            ) => *self,
+            (Dispatch { .. }, ToolExecutionAdmitted { .. }) => Executing,
+            // Each sandbox elevation inside execute requires its own human answer.
+            (
+                Executing,
+                ToolCallParked {
+                    reason: ParkReason::Approval,
+                    ..
+                },
+            ) => WaitingForSandbox,
+            (
+                WaitingForSandbox,
+                ToolCallApproved {
+                    by: ApprovalSource::User,
+                    ..
+                },
+            ) => Executing,
             // Execution evidence checks whether repeated receipts agree.
-            ToolExecutionSettled { .. } if *self == Ready => Settled,
-            ToolCallParked { .. } | ToolCallApproved { .. } | ToolCallDenied { .. } => Invalid,
+            (Executing | Settled, ToolExecutionSettled { .. }) => Settled,
+            (
+                _,
+                ToolCallParked { .. }
+                | ToolCallApproved { .. }
+                | ToolCallDenied { .. }
+                | ToolExecutionAdmitted { .. }
+                | ToolExecutionSettled { .. },
+            ) => Invalid,
             _ => *self,
         };
     }
