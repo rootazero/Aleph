@@ -62,7 +62,15 @@ struct Chain {
 
 impl Chain {
     fn new(verdict: &str, delay_ms: u64, confirm: Confirm) -> (Self, Receiver<GatewayEventFrame>) {
-        let f = peer("ok");
+        Self::with_fixture(peer("ok"), verdict, delay_ms, confirm)
+    }
+
+    fn with_fixture(
+        f: Fixture,
+        verdict: &str,
+        delay_ms: u64,
+        confirm: Confirm,
+    ) -> (Self, Receiver<GatewayEventFrame>) {
         f.register();
         f.select();
         let manager = Arc::new(ExecApprovalManager::new());
@@ -216,7 +224,18 @@ async fn approval_budget_slow_auto_review_expires_before_dispatch() {
 
 #[tokio::test]
 async fn approval_budget_fast_auto_review_reduces_adapter_deadline() {
-    let (chain, mut events) = Chain::new(
+    fast_auto_review_reduces_adapter_deadline(peer("ok")).await;
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[tokio::test]
+async fn windows_approval_budget_fast_auto_review_reduces_adapter_deadline() {
+    fast_auto_review_reduces_adapter_deadline(windows_qa_peer()).await;
+}
+
+async fn fast_auto_review_reduces_adapter_deadline(f: Fixture) {
+    let (chain, mut events) = Chain::with_fixture(
+        f,
         AUTO,
         200,
         Confirm {
@@ -239,7 +258,18 @@ async fn approval_budget_fast_auto_review_reduces_adapter_deadline() {
 
 #[tokio::test]
 async fn approval_budget_human_confirmation_and_elevation_pause_only_the_execution_clock() {
-    let (chain, mut events) = Chain::new(
+    human_confirmation_and_elevation_pause_only_the_execution_clock(peer("ok")).await;
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[tokio::test]
+async fn windows_approval_budget_human_confirmation_and_elevation_pause_only_the_execution_clock() {
+    human_confirmation_and_elevation_pause_only_the_execution_clock(windows_qa_peer()).await;
+}
+
+async fn human_confirmation_and_elevation_pause_only_the_execution_clock(f: Fixture) {
+    let (chain, mut events) = Chain::with_fixture(
+        f,
         HUMAN,
         200,
         Confirm {

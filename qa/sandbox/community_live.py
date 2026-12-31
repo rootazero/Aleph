@@ -74,7 +74,24 @@ def rejection_reason(message):
 
 
 class PeerRejected(RuntimeError):
-    pass
+    stage = 'other'
+
+
+def import_refused(runs):
+    expected = {(desktop, plugin) for desktop in (False, True) for plugin in (False, True)}
+    return (len(runs) == 4 and {(run['desktop_ipc'], run['plugin']) for run in runs} == expected
+            and all(run.get('error') == 'PeerRejected' and run.get('stage') == 'install'
+                    and run.get('reason') == 'unverified_pe_import' for run in runs))
+
+
+def check_work_directory(directory, identity):
+    assert os.path.samestat(identity, directory.stat(follow_symlinks=False)), 'replacement identity changed'
+    assert not any(directory.iterdir()), 'replacement contents changed'
+
+
+def check_handshake_budget(remaining_ms, elapsed_ms):
+    assert elapsed_ms >= 500, 'handshake hold was too short'
+    assert 0 < remaining_ms <= 3000 - elapsed_ms, (remaining_ms, elapsed_ms)
 
 
 def console_worker(args):
@@ -303,10 +320,14 @@ async def exercise(server, root, peer, digest, desktop, plugin):
 
         def install(case):
             (package / 'control').write_text(f'{case}\n{output}', encoding='utf-8', newline='\n')
-            if plugin:
-                command(server, 'plugins', 'install', package)
-            else:
-                assert admin('register', descriptor)['id'] == 'demo'
+            try:
+                if plugin:
+                    command(server, 'plugins', 'install', package)
+                else:
+                    assert admin('register', descriptor)['id'] == 'demo'
+            except PeerRejected as error:
+                error.stage = 'install'
+                raise
 
         def authorize():
             review = admin('inspect', 'demo', *scope)
@@ -327,6 +348,26 @@ async def exercise(server, root, peer, digest, desktop, plugin):
             admin(*select, reject=True)
             assert not (output / 'pid').exists()
 
+        async def handshake_budget(call):
+            identity = output.stat(follow_symlinks=False)
+            async with asyncio.TaskGroup() as group:
+                args = {'cmd': 'echo sample', 'working_dir': 'sub', 'timeout': 3}
+                pending = group.create_task(turn(call, model, arguments=args))
+                await wait_for(lambda: (output / 'hello').exists() or pending.done())
+                assert not pending.done(), pending.result()
+                start = time.monotonic_ns()
+                await asyncio.sleep(.5)
+                elapsed = (time.monotonic_ns() - start) // 1_000_000
+                assert not (output / 'request').exists()
+                release_peer(output, identity, output / 'continue')
+            assert pending.result().get('success'), pending.result()
+            request = json.loads((output / 'request').read_text(encoding='utf-8'))
+            check_handshake_budget(request['remaining_ms'], elapsed)
+            assert_reaped(int((output / 'pid').read_text()))
+            for name in ('request', 'pid', 'hello', 'continue'):
+                (output / name).unlink()
+            return {'held_ms': elapsed, 'remaining_ms': request['remaining_ms']}
+
         async def before_write(call, *, revoke):
             identity = output.stat(follow_symlinks=False)
             async with asyncio.TaskGroup() as group:
@@ -338,8 +379,13 @@ async def exercise(server, root, peer, digest, desktop, plugin):
                 else:
                     # The foreground request uses sub as both cwd and policy root.
                     (workspace / 'sub').rename(workspace / 'original')
-                    (workspace / 'sub').mkdir()
+                    replacement = workspace / 'sub'
+                    replacement.mkdir()
+                    replaced = replacement.stat(follow_symlinks=False)
+                    check_work_directory(replacement, replaced)
                 release_peer(output, identity, output / 'continue')
+            if not revoke:
+                check_work_directory(replacement, replaced)
             refused = pending.result()
             assert refused.get('is_error') or refused.get('success') is False, refused
             assert 'selection unavailable or' in str(refused).lower(), refused
@@ -465,6 +511,7 @@ async def exercise(server, root, peer, digest, desktop, plugin):
             if windows:
                 install('before-send')
                 authorize()
+                checks['handshake_budget'] = await handshake_budget(call)
                 await before_write(call, revoke=False)
                 checks['directory_replacement_refused'] = True
                 await before_write(call, revoke=True)
@@ -540,6 +587,7 @@ def run_matrix(server, work, peer, evidence):
                 run = {'desktop_ipc': desktop, 'plugin': plugin, 'error': type(error).__name__}
                 if isinstance(error, PeerRejected):
                     run['reason'] = str(error)
+                    run['stage'] = error.stage
                 traceback.print_exc()
             print(json.dumps(run), flush=True)
             evidence['runs'].append(run)
@@ -568,6 +616,7 @@ def main():
     evidence['runs'] = []
     if sys.platform == 'win32':
         run_matrix(args.server.resolve(), work_root, args.peer.resolve(), evidence)
+        evidence['core_import_refused'] = import_refused(evidence['runs'])
         with args.receipt.open('x', encoding='utf-8') as file:
             json.dump(evidence, file, indent=2)
         if any('error' in run for run in evidence['runs']):

@@ -45,11 +45,12 @@ class CommunityModelTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(argv[argv.index('--desktop-ipc') + 1].startswith('\\\\.\\pipe\\aleph-shell-'))
 
     async def test_replaced_directory_before_write(self):
+        # This guards the observation directory, independently of Core rechecking the cwd.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             sub = root / 'sub'
             sub.mkdir()
-            marker = root / 'request'
+            marker = sub / 'continue'
             identity = sub.stat()
             sub.rename(root / 'old')
             sub.mkdir()
@@ -58,6 +59,36 @@ class CommunityModelTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(marker.exists())
             live.release_peer(sub, sub.stat(), marker)
             self.assertTrue(marker.exists())
+
+    def test_replacement_must_remain_empty_until_core_refuses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sub = root / 'sub'
+            sub.mkdir()
+            identity = sub.stat()
+            live.check_work_directory(sub, identity)
+            (sub / 'unexpected').touch()
+            with self.assertRaisesRegex(AssertionError, 'contents'):
+                live.check_work_directory(sub, identity)
+            sub.rename(root / 'moved')
+            sub.mkdir()
+            with self.assertRaisesRegex(AssertionError, 'identity'):
+                live.check_work_directory(sub, identity)
+
+    def test_handshake_delay_must_reduce_first_write_budget(self):
+        live.check_handshake_budget(2500, 500)
+        for remaining, elapsed in ((3000, 500), (2501, 500), (0, 500), (2500, 0)):
+            with self.subTest(remaining=remaining, elapsed=elapsed), self.assertRaises(AssertionError):
+                live.check_handshake_budget(remaining, elapsed)
+
+    def test_only_core_registration_rejections_count_as_negative_admission(self):
+        runs = [dict(desktop_ipc=d, plugin=p, error='PeerRejected', reason='unverified_pe_import',
+                     stage='install') for d in (False, True) for p in (False, True)]
+        self.assertTrue(live.import_refused(runs))
+        for mismatch in ({'stage': 'preflight'}, {'reason': 'untrusted_owner'}, {'error': 'TimeoutError'},
+                         {'error': None}, {'plugin': False}):
+            self.assertFalse(live.import_refused([*runs[:-1], runs[-1] | mismatch]))
+        self.assertFalse(live.import_refused(runs[1:]))
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows console')
     def test_private_console_verifies_consent_and_preserves_rejection(self):

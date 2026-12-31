@@ -250,6 +250,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn user_state_rejects_a_valid_untrusted_owner_sid() {
+        let trust = Trust::for_operator().unwrap();
+        // BUILTIN\Users is a valid SID but never an operator or a trusted installer.
+        let users: Vec<u16> = "S-1-5-32-545".encode_utf16().chain([0]).collect();
+        let mut sid = ptr::null_mut();
+        assert_ne!(
+            unsafe { ConvertStringSidToSidW(users.as_ptr(), &mut sid) },
+            0
+        );
+        let users = LocalAllocation(sid);
+        assert_ne!(unsafe { IsValidSid(users.0) }, 0);
+        assert!(trust.allows_owner(trust.operator_sid(), true));
+        assert!(!trust.allows_owner(users.0, true));
+        assert!(!trust.allows_owner(users.0, false));
+    }
+
+    #[test]
     fn user_state_requires_the_operator_even_for_an_installation_owner() {
         let trust = Trust::for_operator().unwrap();
         let installer = trust.installer.as_ptr().cast_mut().cast();

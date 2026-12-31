@@ -231,12 +231,16 @@ function Invoke-Community {
             $result.imports = @(foreach ($line in [IO.File]::ReadLines("$prefix.imports.log")) {
                 if ($line -match '^\s*([a-z0-9_.-]+\.dll)\s*$') { $Matches[1] }
             })
+            $result.admission = 'preflight_failed'
+            $expectRefusal = $kind -eq 'original' -and $result.imports -contains 'api-ms-win-core-synch-l1-2-0.dll'
+            if ($expectRefusal) { $result.negative_import_ok = $false }
             # Keep the original compatibility measurement even when imports differ.
             if (!$result.owner -or $result.dumpbin -or !$result.imports.Count -or
                 ($kind -eq 'compliant' -and ($result.imports -join ',') -ine 'kernel32.dll')) {
                 $receipt.ok = $false
                 continue
             }
+            $result.admission = 'no_receipt'
             $peerWork = Join-Path $work $kind
             $summary = Join-Path $peerWork 'receipt.json'
             python -B -X utf8 "$PSScriptRoot/community_live.py" --server $server --cli $cli --provider $provider `
@@ -247,7 +251,16 @@ function Invoke-Community {
                 Assert-PrivateEntry ([IO.FileInfo]::new($summary))
                 [IO.File]::Copy($summary, "$prefix.receipt.json")
                 $data = [IO.File]::ReadAllText($summary) | ConvertFrom-Json
-                $result.ok = !$result.live -and $data.peer -ceq $result.sha256 -and $data.runs.Count -eq 4
+                $valid = $data.peer -ceq $result.sha256 -and $data.runs.Count -eq 4
+                $result.admission = if (!$valid) { 'invalid_receipt' }
+                    elseif ($result.live -eq 1 -and $data.core_import_refused) { 'core_unverified_pe_import' }
+                    elseif ($result.live) { 'other_failure' }
+                    else { 'accepted' }
+                $result.ok = $result.admission -eq 'accepted'
+                if ($expectRefusal) {
+                    $result.negative_import_ok = $result.admission -eq 'core_unverified_pe_import'
+                    if (!$result.negative_import_ok) { $receipt.ok = $false }
+                }
             }
             if (!$result.ok) { $receipt.ok = $false }
         }
