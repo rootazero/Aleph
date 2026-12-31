@@ -51,7 +51,7 @@ async function survey(width = 1320, manualClock = false, trade = false, sheet = 
   const sheetView = { ...view, descriptor: { ...view.descriptor, key: { plugin_id: "aleph", tab_id: "sheet" }, icon: "sheet", label: "sheet",
     entry: "./workspace/sheet", permissions: ["workbench.create", "workbench.apply"], view_id: "sheet", document_kind: "sheet", accepts: ["sheet"], capability: "sheet", context: ["session", "project"] } };
   const documentView = JSON.parse(JSON.stringify(sheetView).replaceAll("sheet", "document"));
-  const report = { revision: "1", text: "文".repeat(128) + "原稿", writable: true, denied: false, reads: 0 };
+  const report = { revision: "1", text: "文".repeat(128) + "原稿", writable: true, denied: false, reads: 0, cell: "", afterSave: undefined as (() => void) | undefined };
   const tradeView = { ...view, descriptor: { ...view.descriptor, key: { plugin_id: "aleph", tab_id: "trade" }, icon: "trade", label: "trade",
     entry: "./workspace/trade", permissions: ["workbench.trade"], view_id: "trade", document_kind: "simulation", accepts: ["simulation"], capability: "trade", context: ["session", "project"] } };
   const key = { session: "s", kind: "surface", id: "survey" };
@@ -106,7 +106,7 @@ async function survey(width = 1320, manualClock = false, trade = false, sheet = 
               const axes = state.grouped ? { kind: "grouped_sheet", row_groups: [Array.from({ length: 4096 }, (_, i) => String(i)), ["last"]] }
                 : { kind: "sheet", rows: Array.from({ length: 51 }, (_, i) => "行-" + (51 - i)) };
               const response = ok({ session_instance: state.instance, can_edit: state.editable, document: { key: ref.key, revision: ref.revision,
-                body: { ...axes, columns: [..."abcdefghi"].map(c => " " + c), cells: { "行-1": { " i": "wrong" } } } } });
+                body: { ...axes, columns: [..."abcdefghi"].map(c => " " + c), cells: { "行-1": { " i": "wrong" }, "行-51": { " a": report.cell } } } } });
               if (gate && !queryOnly) await gate;
               return state.error ? { error: { code: state.error, message: "read failed" } } : response;
             }
@@ -133,7 +133,16 @@ async function survey(width = 1320, manualClock = false, trade = false, sheet = 
               report.text = params.edit.ops[0].block.text;
               report.revision = String(Number(report.revision) + 1);
               ref.available = false;
-              return ok({ key: params.edit.key, request_id: params.edit.request_id, revision: report.revision });
+              const revision = report.revision;
+              report.afterSave?.();
+              return ok({ key: params.edit.key, request_id: params.edit.request_id, revision });
+            }
+            if (params.edit.key.kind === "sheet") {
+              edits.push(params.edit.ops);
+              report.cell = params.edit.ops[0].text;
+              const revision = ref.revision = String(Number(ref.revision) + 1);
+              report.afterSave?.();
+              return ok({ key: params.edit.key, request_id: params.edit.request_id, revision });
             }
             state.revision = String(Number(state.revision) + 1);
             edits.push(params.edit.ops);
@@ -1538,8 +1547,8 @@ test("report source mounted conflict retains paragraph until explicit reapply", 
   expect(report.text).toBe(updated);
 });
 
-test("report source mounted new authorization ignores prior denial", async () => {
-  const { app, report, change, hold, allowNewReads, reads } = await reportSurvey(true);
+for (const run of [false, true]) test(`report source mounted new authorization ignores prior denial run=${run}`, async () => {
+  const { app, report, change, hold, allowNewReads, reads, sent } = await reportSurvey(true);
   const release = hold();
   try {
     await app.press("Open source");
@@ -1549,6 +1558,11 @@ test("report source mounted new authorization ignores prior denial", async () =>
     await change();
     await app.waitUntil(() => reads.length > count);
     await app.waitFor("Open source");
+    if (run) {
+      await app.press("label:Send");
+      await app.waitUntil(() => sent.length === 1);
+      await app.wait(150);
+    }
     report.denied = true;
   } finally { release(); }
   await app.wait(150);
@@ -1595,4 +1609,103 @@ test("report source mounted grid retains unsaved cell and requires version confi
   await app.waitFor("Conflict · remote version v2");
   await app.press("Use this version");
   await app.waitFor("Saved v2");
+});
+
+for (const grid of [false, true]) test(`report source overlap confirmed write before newer read grid=${grid}`, async () => {
+  const { app, report, ref, edits, change } = grid ? await reportGrid() : await reportSurvey();
+  const field = grid ? "label:A 1" : "label:Paragraph";
+  if (!grid) {
+    await app.press("Open source");
+    await app.waitFor(field);
+  }
+  report.afterSave = () => {
+    (grid ? ref : report).revision = "3";
+    if (grid) report.cell = "external";
+    else report.text = "external";
+  };
+  const expected = app.value(field) + "mine";
+  await app.type(field, "mine");
+  if (grid) await app.keyboard.press("Enter");
+  else await app.press("Save report");
+  await app.waitFor("Conflict · remote version v3");
+  expect(app.value(field)).toBe(expected);
+  (grid ? ref : report).revision = "4";
+  if (grid) report.cell = "latest";
+  else report.text = "latest";
+  await change(grid ? "sheet" : "document", grid ? "data" : "weekly", "4");
+  await app.waitFor("Conflict · remote version v4");
+  expect(app.value(field)).toBe(expected);
+  expect(app.shows("Reapply")).toBe(false);
+  await app.press("Use this version");
+  await app.waitFor("Saved v4");
+  expect(app.value(field)).toBe("latest");
+  expect(edits.length).toBe(1);
+});
+
+for (const complete of [false, true]) test(`report source overlap denial after run complete=${complete}`, async () => {
+  const { app, report, sent, hold } = await reportSurvey(true);
+  const release = hold();
+  try {
+    await app.press("Open source");
+    await app.waitUntil(() => report.reads === 1);
+    await app.type("label:Name", "draft");
+    await app.press("label:Send");
+    await app.waitUntil(() => sent.length === 1);
+    await app.wait(150);
+    if (complete) {
+      await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "run", session_key: "s", summary: { final_response: "Finished report" } } });
+      await app.waitFor("Unconfirmed turn");
+    }
+    report.denied = true;
+  } finally { release(); }
+  await app.waitUntil(() => !app.shows(report.text.slice(0, 128)));
+  expect(app.value("label:Name")).toBe("Adadraft");
+  expect(app.shows("Open source")).toBe(false);
+});
+
+test("report source overlap reapply sends only input typed during confirmation", async () => {
+  const { app, report, hold, edits } = await reportSurvey();
+  await app.press("Open source");
+  await app.waitFor("label:Paragraph");
+  const expected = report.text + "mine later";
+  await app.type("label:Paragraph", "mine");
+  const release = hold();
+  report.afterSave = () => {
+    report.revision = "3";
+    report.text = "external";
+    report.afterSave = undefined;
+  };
+  try {
+    await app.press("Save report");
+    await app.waitUntil(() => report.reads === 2);
+    await app.type("label:Paragraph", " later");
+  } finally { release(); }
+  await app.waitFor("Conflict · remote version v3");
+  expect(app.value("label:Paragraph")).toBe(expected);
+  await app.press("Reapply");
+  await app.waitFor("Saved v4");
+  expect(edits.length).toBe(2);
+  expect(edits[1].length).toBe(1);
+  expect(report.text).toBe(expected);
+});
+
+test("report source overlap revoking edit access clears the confirmed preview", async () => {
+  const { app, report, change, edits } = await reportSurvey();
+  await app.press("Open source");
+  await app.waitFor("label:Paragraph");
+  const initial = report.text;
+  await app.type("label:Paragraph", "mine");
+  report.afterSave = () => {
+    report.revision = "3";
+    report.text = "external";
+  };
+  await app.press("Save report");
+  await app.waitFor("Conflict · remote version v3");
+  expect(app.value("label:Paragraph")).toBe(initial + "mine");
+  report.writable = false;
+  report.revision = "4";
+  await change("document", "weekly", "4");
+  await app.waitFor("Conflict · remote version v4");
+  expect(app.value("label:Paragraph")).toBe(initial);
+  expect(edits.length).toBe(1);
 });

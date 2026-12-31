@@ -234,6 +234,8 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
   const composing = signal(false);
   let pinned: string | undefined;
   const remote = signal<Presentation | undefined>(undefined);
+  // A receipt confirms operations, not a full document. Never include them in reapply or retry.
+  const savedPreview = signal<Mutation[] | undefined>(undefined);
   let instance: string | undefined;
   let invalidated: (() => void) | undefined;
   const status = signal<"loading" | "saved" | "unsaved" | "saving" | "unknown" | "conflict" | "denied" | "rejected">("loading");
@@ -260,6 +262,10 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     changed(); status();
     if (!document() && !editable()) return [];
     return [...(memory.pending?.edit.ops ?? []), ...memory.staged, ...inputs().map(cell => cell.op)];
+  }
+  function visibleEdits() {
+    const saved = savedPreview();
+    return saved ? [...saved, ...local()] : local();
   }
   const canRemoveRejected = () => key.kind === "document" && status() === "rejected" && memory.rejected &&
     (!memory.pending || memory.pending.direction === "edit");
@@ -292,7 +298,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     return body.kind === "sheet" ? inverse(body, op) : [];
   }
   function latest(grid: Grid, row: string, column: string, block?: string) {
-    for (const op of local().reverse()) {
+    for (const op of visibleEdits().reverse()) {
       const edits = op.op === "edit_grid" && op.block_id === block ? op.edits : op.op === "paste" || op.op === "set_cell" ? [op] : [];
       for (let i = edits.length - 1; i >= 0; i--) {
         const value = inputAt(grid, edits[i], row, column);
@@ -380,6 +386,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
   }
   function forgetHistory() { undo.set([]); redo.set([]); }
   function clearLocal(keepSelection = false) {
+    savedPreview.set(undefined);
     blocked.set(undefined);
     memory.inputs = undefined; memory.pending = undefined; memory.staged = []; memory.base = undefined; memory.rejected = false;
     if (!keepSelection) clearSelection();
@@ -443,7 +450,8 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
       }
       if (!covers(revision, remote()?.document.revision ?? pinned)) return;
       if (revision !== pinned) {
-        if (receipt) {
+        if (receipt && memory.pending) {
+          savedPreview.set(memory.pending.edit.ops);
           memory.pending = undefined;
           memory.base = memory.staged.length ? receipt.revision : undefined;
         }
@@ -589,6 +597,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     if (!current() || !["conflict", "unknown", "rejected"].includes(status())) return;
     if (reapply && !canReapply()) return;
     const ops = local();
+    savedPreview.set(undefined);
     memory.inputs = undefined; memory.pending = undefined; memory.staged = []; memory.base = undefined; memory.rejected = false;
     if (status() === "unknown") {
       clearLocal(); status.set("loading"); void recover(false); return;
@@ -642,7 +651,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
       memory.selectionNote = selectionNote();
       memory.selected = [row, column]; memory.selectionRevision = document()?.revision; selected.set(memory.selected);
     },
-    local,
+    local, visibleEdits,
     input(row: string, column: string) {
       return writable() ? memory.inputs?.get(cellKey(row, column)) : undefined;
     },

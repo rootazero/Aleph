@@ -433,7 +433,12 @@ export function createWorkbench(ctx: Context) {
       status = cause instanceof RpcError && [-32008, -32009].includes(cause.code) ? "denied" : "failed";
     }
     if (opening.get(id) === slot) opening.delete(id);
-    if (!sdk.active() || scope !== origin || !available(view)) return;
+    if (!sdk.active() || !available(view)) return;
+    if (scope !== origin) {
+      // A run change cancels navigation, but the same source authorization can still be denied.
+      if (status === "denied" && scope && sameWorkspace(origin, scope)) link?.composition?.unavailable();
+      return;
+    }
     const identity = data?.catalog?.session_instance ?? data?.sheet?.instance() ?? data?.designInstance ?? data?.recordInstance;
     const settle = (result: { status: string; revision?: string | number }, saved: boolean) =>
       dispatch({ type: "resolve", scope: origin, key, request: begin.request, result,

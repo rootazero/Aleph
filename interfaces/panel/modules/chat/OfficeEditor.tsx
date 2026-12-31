@@ -12,7 +12,7 @@ function ProseInput(props: { interact?(): void; block: Prose; label: string; dra
   const { draft } = props;
   const value = () => {
     const block = props.block;
-    for (const op of draft.local().reverse()) {
+    for (const op of draft.visibleEdits().reverse()) {
       if (op.op === "put_block" && op.block.id === block.id && op.block.kind !== "grid")
         return op.block.kind === "list" ? op.block.items.join("\n") : op.block.text;
     }
