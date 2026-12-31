@@ -749,6 +749,8 @@ def main():
         mode.add_argument("--warmups", type=int, default=5, help="discarded warmup trials per workload")
         mode.add_argument("--streaming", action="store_true",
                          help="measure live output with PII filtering off only in this isolated synthetic fixture")
+    inspect = modes.add_parser("inspect-policy", help="check existing policy evidence without running a probe")
+    inspect.add_argument("--out", type=Path, required=True, help="existing policy evidence directory")
     policy_command = modes.add_parser("policy", help="run isolated Desktop IPC and paired Web Shell checks")
     policy_command.add_argument("--gateway-only", action="store_true",
                                 help="check paired Web only, without claiming Desktop IPC coverage")
@@ -761,6 +763,9 @@ def main():
                                  help="time 30 validated input round trips after the first five")
     gateway_command.add_argument("--out", type=Path, required=True, help="directory for gateway.json")
     args = parser.parse_args()
+    if args.mode == 'inspect-policy':
+        from policy_evidence import inspect_policy
+        return inspect_policy(args.out)
     for option in ('read_ms', 'candidate_read_ms'):
         window = getattr(args, option, None)
         if window is not None and (not args.streaming or not 1 <= window <= 10000):

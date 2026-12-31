@@ -1,0 +1,473 @@
+"""Single-owner, privacy-bounded Shell policy evidence and offline inspection."""
+
+import asyncio
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import time
+import uuid
+
+VERSION = 1
+LOG = 'policy.events.jsonl'
+RECEIPT = 'policy.json'
+MAX_LINE = 4096
+ORIGINS = ('desktop_ipc', 'gateway_panel')
+DIGESTS = ('server_sha256', 'provider_sha256', 'provider_manifest_sha256')
+REFUSALS = ('github_login', 'install', 'unlock', 'unpublished_terminal')
+TOOLS = ('missing_block', 'invalid_block', 'tool_error', 'missing_content', 'invalid_content',
+         'oversized_content', 'invalid_json', 'non_object', 'missing_success', 'invalid_success',
+         'failure', 'success')
+STAGES = ('run', 'prepare', 'group', 'fixture', 'host', 'pipe', 'listen', 'connect', 'handshake',
+          'pair', 'listeners', 'attempt', 'request', 'approval_query', 'approval_reply', 'tool',
+          'history', 'file_check', 'unbound', 'live_change', 'verify', 'cleanup')
+STATES = ('start', 'complete', 'failed', 'cancelled')
+CODES = set('''unknown timeout cancelled disconnected process_exit history_unsettled cleanup_failed
+recording_failed incomplete provider_mismatch desktop_not_isolated desktop_ipc_unavailable
+desktop_startup_failed desktop_shutdown_failed
+shell_policy_incomplete_or_listening shell_policy_unexpected_prompt_or_effect shell_policy_live_readback
+shell_policy_live_effect unexpected_approval_session shell_policy_unexpected_approval approval_resolution_failed
+shell_policy_missing_approval_receipt shell_policy_launch_failed shell_policy_stale_approval_reason
+shell_policy_missing_refusal shell_policy_approval_effect panel_pairing_rejected FileNotFoundError
+PermissionError TimeoutError OSError RuntimeError ValueError KeyError TypeError JSONDecodeError'''.split())
+CODES.update(f'{origin}_{code}' for origin in ORIGINS for code in (
+    'unbound_native_action_advertised', 'chat_send_receipt', 'chat_session_changed', 'git_canary_leaked',
+    'turn_send_timeout', 'turn_tool_result_timeout', 'turn_model_timeout', 'turn_history_timeout',
+    *(f'{name}_not_refused' for name in REFUSALS)))
+ENUMS = {'origin': ORIGINS, 'tier': ('plan', 'ask', 'auto', 'full'),
+         'denied_by': ('global', 'agent', 'ingress', 'live', 'restored'),
+         'scenario': ('policy', 'unbound', 'live', 'approval', 'restored')}
+IDS = ('group', 'instance', 'attempt', 'request')
+CONTEXT = (*IDS, *ENUMS)
+
+
+def _unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError('duplicate_field')
+    return obj
+
+
+def _decode(data):
+    return json.loads(data, object_pairs_hook=_unique_object)
+
+
+def classify_tool(block: object) -> str:
+    """Classify a diagnostic copy only. Never use it to authorize an action."""
+    if block is None:
+        return 'missing_block'
+    if type(block) is not dict or type(block.get('is_error', False)) is not bool:
+        return 'invalid_block'
+    if block.get('is_error'):
+        return 'tool_error'
+    content = block.get('content')
+    if content is None:
+        return 'missing_content'
+    if type(content) is not str:
+        return 'invalid_content'
+    if len(content) > 65536 or len(content.encode('utf-8', 'replace')) > 65536:
+        return 'oversized_content'
+    try:
+        value = _decode(content)
+    except (ValueError, RecursionError):
+        return 'invalid_json'
+    if type(value) is not dict:
+        return 'non_object'
+    if 'success' not in value:
+        return 'missing_success'
+    if type(value['success']) is not bool:
+        return 'invalid_success'
+    return 'success' if value['success'] else 'failure'
+
+
+def _enum(value, choices):
+    return value if type(value) is str and value in choices else None
+
+
+def _number(value):
+    return type(value) is int and 0 <= value < 2**63
+
+
+def _hex(value, size=64):
+    return type(value) is str and len(value) == size and re.fullmatch('[a-f0-9]+', value) is not None
+
+
+def _build(value):
+    if type(value) is dict and all(_hex(value.get(key)) for key in DIGESTS):
+        return {key: value[key] for key in DIGESTS}
+
+
+def _turns(rows):
+    result = []
+    for row in rows if type(rows) is list else []:
+        if type(row) is not dict:
+            continue
+        clean = {key: _enum(row.get(key), ENUMS[key]) for key in ('origin', 'tier', 'denied_by')}
+        for key in ('effects', 'prompts'):
+            if _number(row.get(key)):
+                clean[key] = row[key]
+        for key in ('tool_sent', 'slash_requested'):
+            if type(row.get(key)) is bool:
+                clean[key] = row[key]
+        run = row.get('run_id')
+        clean['run_id'] = run if type(run) is str and re.fullmatch(
+            r'(?:slash-)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', run) else None
+        result.append(clean)
+    return result
+
+
+def _legacy(data):
+    clean = {'turns': _turns(data.get('turns'))}
+    for key, choices in [('scope', ('gateway_only', 'dual_transport')), ('native_consent', ('not_measured',)),
+                         ('shortcut_dispatch', ('not_observed',))]:
+        if _enum(data.get(key), choices):
+            clean[key] = data[key]
+    for key in ('effects', 'prompts', 'denied_effects', 'desktop_network_listeners'):
+        if _number(data.get(key)):
+            clean[key] = data[key]
+    samples = data.get('desktop_tcp_samples')
+    if type(samples) is list:
+        clean['desktop_tcp_samples'] = [n for n in samples if _number(n)]
+    for key in ('unbound_refusals', 'live_changes', 'approval_checks'):
+        mapping = data.get(key)
+        if type(mapping) is dict:
+            clean[key] = {}
+            for origin in ORIGINS:
+                rows = mapping.get(origin)
+                if type(rows) is list:
+                    clean[key][origin] = ([_enum(name, REFUSALS) for name in rows]
+                                          if key == 'unbound_refusals' else _turns(rows))
+    return clean
+
+
+def _exception_code(error):
+    if isinstance(error, TimeoutError):
+        return 'timeout'
+    if isinstance(error, asyncio.CancelledError):
+        return 'cancelled'
+    if isinstance(error, (ConnectionError, EOFError)):
+        return 'disconnected'
+    if isinstance(error, RuntimeError) and len(error.args) == 1:
+        return _enum(error.args[0], CODES) or 'unknown'
+    return _enum(type(error).__name__, CODES) or 'unknown'
+
+
+def _errors(error, seen):
+    codes = []
+    truncated = False
+    # Also bound visits to repeated objects and deeply nested groups.
+    remaining = 64
+
+    def visit(item, depth):
+        nonlocal truncated, remaining
+        remaining -= 1
+        if not isinstance(item, BaseException) or id(item) in seen:
+            return
+        if depth > 4 or len(seen) >= 16 or remaining < 0:
+            truncated = True
+            return
+        if isinstance(item, BaseExceptionGroup):
+            for child in item.exceptions:
+                if len(seen) >= 16 or remaining <= 0:
+                    truncated = True
+                    break
+                visit(child, depth + 1)
+        else:
+            seen[id(item)] = item
+            codes.append(_exception_code(item))
+        visit(item.__cause__ or (None if item.__suppress_context__ else item.__context__), depth + 1)
+
+    visit(error, 1)
+    return codes, truncated
+
+
+def _encode(data):
+    return (json.dumps(data, sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode()
+
+
+def _require(ok):
+    if not ok:
+        raise ValueError('invalid_evidence')
+
+
+def _context(fields):
+    ctx = {key: fields.get(key) if _number(fields.get(key)) and fields[key] else None for key in IDS}
+    ctx.update({key: _enum(fields.get(key), choices) for key, choices in ENUMS.items()})
+    ctx['temperature'] = None if not ctx['request'] else ('cold' if ctx['request'] == 1 else 'warm')
+    return ctx
+
+
+def _key(row):
+    return row['group'], row['origin'], row['attempt']
+
+
+class _Trace:
+    """Apply identical correlation and lifecycle checks on write and replay."""
+
+    def __init__(self):
+        self.run = self.build = self.build_seq = self.terminal = self.first_install = None
+        self.seq = self.elapsed = 0
+        self.last = {}
+        self.attempts = {}
+        self.requests = {}
+        self.pending = set()
+        self.failures = []
+        self.cancellations = []
+        self.cleanup = []
+        self.digest = hashlib.sha256()
+
+    def _validate(self, row):
+        _require(type(row) is dict and self.terminal is None)
+        stage, state = row['stage'], row['state']
+        _require(stage in STAGES and state in STATES and _hex(row['run'], 32))
+        _require(_number(row['version']) and row['version'] == VERSION and _number(row['seq'])
+                 and row['seq'] == self.seq + 1 and _number(row['elapsed_ns']) and row['elapsed_ns'] >= self.elapsed)
+        if self.run is None:
+            _require((stage, state) == ('run', 'start'))
+        else:
+            _require(row['run'] == self.run and (stage, state) != ('run', 'start'))
+        ctx = _context(row)
+        _require(all(row[k] == v and type(row[k]) is type(v) for k, v in ctx.items()))
+        allowed = set(ctx) | {'version', 'run', 'seq', 'elapsed_ns', 'stage', 'state', 'build_ref'}
+        if stage == 'prepare' and state == 'complete':
+            _require(self.build is None and _build(row['build']) == row['build'] and row['build'] is not None)
+            allowed.add('build')
+        if stage == 'prepare' and state == 'start':
+            _require(type(row['first_install']) in (bool, type(None)))
+            allowed.add('first_install')
+        ref = row['seq'] if 'build' in allowed else self.build_seq
+        _require(row['build_ref'] == ref and type(row['build_ref']) is type(ref))
+        for key in ('count', 'prompts', 'effects'):
+            if key in row:
+                _require(_number(row[key]))
+                allowed.add(key)
+        if 'tool' in row:
+            _require(stage == 'tool' and row['tool'] in TOOLS)
+            allowed.add('tool')
+        if 'tool_sent' in row:
+            _require(type(row['tool_sent']) is bool)
+            allowed.add('tool_sent')
+        key = _key(row)
+        if stage in ('run', 'prepare'):
+            _require(not any(ctx.values()))
+            if stage == 'run' and state != 'start':
+                _require(state in ('failed', 'complete') and _hex(row['receipt_sha256']))
+                allowed.add('receipt_sha256')
+        elif stage == 'attempt' and state == 'start':
+            _require(self.build and all(ctx[k] for k in (*IDS, 'origin', 'scenario')) and key not in self.attempts)
+            instance = (ctx['group'], ctx['origin'], ctx['instance'])
+            _require(ctx['request'] == self.requests.get(instance, 0) + 1)
+        elif ctx['attempt'] or stage == 'attempt':
+            attempt = self.attempts[key]
+            _require(attempt['state'] == 'start' and all(attempt[k] == v for k, v in ctx.items()))
+        else:
+            _require(ctx['request'] is None and stage not in (
+                'request', 'approval_query', 'approval_reply', 'tool', 'history', 'file_check'))
+        action = (key, ctx['instance'], stage)
+        if stage != 'run':
+            if state == 'start':
+                _require(action not in self.pending)
+            elif state == 'complete' and stage != 'tool':
+                _require(action in self.pending)
+        if state in ('failed', 'cancelled') and stage != 'run':
+            allowed.update(('code', 'errors', 'truncated', 'error_count'))
+            _require(_number(row['error_count']))
+            _require(row['code'] in CODES and type(row['truncated']) is bool and type(row['errors']) is list
+                     and len(row['errors']) <= 16 and all(code in CODES for code in row['errors']))
+        _require(row.keys() == allowed)
+        return ctx, action
+
+    def accept(self, row):
+        # A corrupt line must not change the last valid observation, even partially.
+        ctx, action = self._validate(row)
+        key, _, stage = action
+        state = row['state']
+        if stage == 'run':
+            self.run = row['run']
+            if state != 'start':
+                self.terminal = row
+        elif state == 'start':
+            self.pending.add(action)
+        else:
+            self.pending.discard(action)
+        if 'build' in row:
+            self.build, self.build_seq = row['build'], row['seq']
+        if 'first_install' in row:
+            self.first_install = row['first_install']
+        if stage == 'attempt':
+            if state == 'start':
+                self.requests[ctx['group'], ctx['origin'], ctx['instance']] = ctx['request']
+                self.attempts[key] = dict(ctx, start_seq=row['seq'], state='start')
+            else:
+                self.attempts[key].update(state=state, end_seq=row['seq'])
+        summary = dict(seq=row['seq'], stage=stage, state=state, group=row['group'],
+                       origin=row['origin'], attempt=row['attempt'])
+        if 'code' in row:
+            summary.update(code=row['code'], errors=row['errors'], error_count=row['error_count'],
+                           truncated=row['truncated'])
+            if state == 'cancelled':
+                self.cancellations.append(summary)
+            elif stage != 'cleanup':
+                self.failures.append(summary)
+        if stage == 'cleanup' and state != 'start':
+            self.cleanup.append(summary)
+        if row['origin']:
+            self.last[row['origin']] = summary
+        self.seq, self.elapsed = row['seq'], row['elapsed_ns']
+        if self.terminal is None:
+            self.digest.update(_encode(row))
+
+    def successful(self, scope):
+        origins = {'gateway_panel'} if scope == 'gateway_only' else set(ORIGINS)
+        return bool(self.build and scope and {key[1] for key in self.attempts} == origins
+                    and not (self.pending or self.failures or self.cancellations)
+                    and all(item['state'] == 'complete' for item in self.cleanup))
+
+    def diagnostics(self):
+        return dict(diagnostic_version=VERSION, run=self.run, build=self.build, first_install=self.first_install,
+                    attempts=list(self.attempts.values()), first_failure=next(iter(self.failures), None),
+                    accompanying=self.failures[1:], cancellations=self.cancellations, cleanup=self.cleanup,
+                    events_sha256=self.digest.hexdigest())
+
+
+class PolicyJournal:
+    """Call synchronously on the owner event loop, including worker observations."""
+
+    def __init__(self, out: Path):
+        out.mkdir(parents=True, exist_ok=True)
+        if any(out.iterdir()):
+            raise FileExistsError('output_in_use')
+        self._out = out
+        self._trace = _Trace()
+        self._started = time.monotonic_ns()
+        self._seen = {}
+        self.recording_failed = False
+        self._file = (out / LOG).open('xb')
+        self.emit('run', 'start')
+
+    def emit(self, stage: str, state: str, **fields) -> int:
+        if self.recording_failed or self._file.closed:
+            raise OSError('recording_failed')
+        try:
+            trace = self._trace
+            seq = trace.seq + 1
+            row = dict(version=VERSION, run=trace.run or uuid.uuid4().hex, seq=seq,
+                       elapsed_ns=time.monotonic_ns() - self._started, stage=stage, state=state,
+                       build_ref=trace.build_seq, **_context(fields))
+            if stage == 'prepare' and state == 'start':
+                first = fields.get('first_install')
+                row['first_install'] = first if type(first) is bool else None
+            if stage == 'prepare' and state == 'complete':
+                row.update(build=_build(fields.get('build')), build_ref=seq)
+            if stage == 'run' and state != 'start':
+                row['receipt_sha256'] = fields['receipt_sha256']
+            for key in ('count', 'prompts', 'effects'):
+                if _number(fields.get(key)):
+                    row[key] = fields[key]
+            if type(fields.get('tool_sent')) is bool:
+                row['tool_sent'] = fields['tool_sent']
+            if stage == 'tool' and _enum(fields.get('tool'), TOOLS):
+                row['tool'] = fields['tool']
+            if state in ('failed', 'cancelled') and stage != 'run':
+                error = fields.get('error')
+                errors, truncated = _errors(error, self._seen.setdefault(_key(row), {}))
+                row['error_count'] = (len(error.exceptions) if isinstance(error, BaseExceptionGroup)
+                                      else int(isinstance(error, BaseException)))
+                fallback = 'cancelled' if state == 'cancelled' else 'unknown'
+                if stage == 'cleanup' and state == 'failed':
+                    fallback = 'cleanup_failed'
+                code = _enum(fields.get('code'), CODES) or (errors[0] if errors else fallback)
+                row.update(code=code, errors=errors, truncated=truncated)
+            trace.accept(row)
+            line = _encode(row)
+            _require(len(line) <= MAX_LINE)
+            if self._file.write(line) != len(line):
+                raise OSError('short_write')
+            self._file.flush()
+            return seq
+        except Exception:
+            self.recording_failed = True
+            try:
+                self._file.close()
+            except OSError:
+                pass
+            raise OSError('recording_failed') from None
+
+    def finish(self, evidence: dict) -> None:
+        trace = self._trace
+        receipt = dict(_legacy(evidence), **trace.diagnostics())
+        success = (evidence.get('status') == 'complete' and 'failure' not in evidence and trace.successful(receipt.get('scope'))
+                   and _build(evidence.get('build')) == trace.build)
+        receipt['status'] = 'complete' if success else 'failed'
+        if not success:
+            receipt['failure'] = _enum(evidence.get('failure'), CODES) or (
+                trace.failures[0]['code'] if trace.failures else 'incomplete')
+        if not self.recording_failed:
+            try:
+                self.emit('run', receipt['status'], receipt_sha256=hashlib.sha256(_encode(receipt)).hexdigest())
+                self._file.close()
+            except OSError:
+                self.recording_failed = True
+        if self.recording_failed:
+            receipt.update(status='failed', failure='recording_failed')
+        self._seen.clear()
+        evidence.clear()
+        evidence.update(receipt)
+        temp = self._out / (RECEIPT + '.tmp')
+        final = self._out / RECEIPT
+        with temp.open('xb') as stream:
+            stream.write(_encode(receipt))
+        # Windows rename refuses an existing destination. POSIX rename replaces it.
+        if os.name == 'nt':
+            temp.rename(final)
+        else:
+            os.link(temp, final)
+            temp.unlink()
+
+
+def _check_receipt(trace, path):
+    if not path.is_file():
+        return 'missing_receipt'
+    receipt = _decode(path.read_bytes())
+    _require(type(receipt) is dict and trace.terminal is not None)
+    expected = dict(_legacy(receipt), **trace.diagnostics(), status=trace.terminal['state'])
+    if expected['status'] == 'failed':
+        _require(_enum(receipt['failure'], CODES))
+        expected['failure'] = receipt['failure']
+    else:
+        _require(trace.successful(expected.get('scope')))
+    _require(_encode(receipt) == _encode(expected)
+             and trace.terminal['receipt_sha256'] == hashlib.sha256(_encode(receipt)).hexdigest())
+    return expected['status']
+
+
+def inspect_policy(out: Path) -> int:
+    trace = _Trace()
+    result = 'missing_events'
+    try:
+        if (out / LOG).is_file():
+            result = 'invalid_event'
+            with (out / LOG).open('rb') as stream:
+                while line := stream.readline(MAX_LINE + 1):
+                    _require(len(line) <= MAX_LINE)
+                    if not line.endswith(b'\n'):
+                        result = 'truncated'
+                        break
+                    row = _decode(line)
+                    _require(type(row) is dict)
+                    if row.get('version') != VERSION:
+                        result = 'unknown_version'
+                        break
+                    if row.get('seq') != trace.seq + 1:
+                        result = 'sequence_gap'
+                        break
+                    trace.accept(row)
+                else:
+                    result = 'invalid_receipt'
+                    result = _check_receipt(trace, out / RECEIPT)
+    except (OSError, KeyError, TypeError, ValueError, RecursionError, OverflowError):
+        pass
+    unfinished = [item for item in trace.attempts.values() if item['state'] == 'start']
+    print(json.dumps(dict(result=result, complete_lines=trace.seq, last=trace.last, unfinished=unfinished)))
+    return 0 if result == 'complete' else 1
