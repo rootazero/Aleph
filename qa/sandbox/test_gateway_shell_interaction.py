@@ -312,3 +312,16 @@ class GatewayGitBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 turn.return_value = "session", result(process_id=process_id, status=status)
                 with self.assertRaisesRegex(GatewayProbeError, error):
                     await probe.check_disconnected_job(object(), object(), "session", 17)
+
+
+class PolicyToolTests(unittest.TestCase):
+    def test_tool_result_classes(self):
+        from policy_evidence import classify_tool
+        reasons = [classify_tool(block) for block in (None, {'is_error': True}, {'content': '{}'},
+                   {'content': '{"success":false}'}, {'content': '{'})]
+        self.assertEqual(len(set(reasons)), 5)
+        for block, expected in (({'content': '[]'}, 'non_object'), ({}, 'missing_content'),
+                                ({'content': 'x' * 65537}, 'oversized_content'),
+                                ({'content': '{"success":1}'}, 'invalid_success'),
+                                ({'content': '{"success":true}'}, 'success')):
+            self.assertEqual(classify_tool(block), expected)

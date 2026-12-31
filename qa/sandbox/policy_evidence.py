@@ -1,6 +1,7 @@
 """Single-owner, privacy-bounded Shell policy evidence and offline inspection."""
 
 import asyncio
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -20,8 +21,8 @@ TOOLS = ('missing_block', 'invalid_block', 'tool_error', 'missing_content', 'inv
          'oversized_content', 'invalid_json', 'non_object', 'missing_success', 'invalid_success',
          'failure', 'success')
 STAGES = ('run', 'prepare', 'group', 'fixture', 'host', 'pipe', 'listen', 'connect', 'handshake',
-          'pair', 'listeners', 'attempt', 'request', 'approval_query', 'approval_reply', 'tool',
-          'history', 'file_check', 'unbound', 'live_change', 'verify', 'cleanup')
+          'pair', 'listeners', 'exercise', 'attempt', 'request', 'approval_query', 'approval_reply',
+          'tool', 'tool_received', 'history', 'file_check', 'unbound', 'live_change', 'verify', 'cleanup')
 STATES = ('start', 'complete', 'failed', 'cancelled')
 CODES = set('''unknown timeout cancelled disconnected process_exit history_unsettled cleanup_failed
 recording_failed incomplete provider_mismatch desktop_not_isolated desktop_ipc_unavailable
@@ -153,7 +154,11 @@ def _exception_code(error):
     if isinstance(error, (ConnectionError, EOFError)):
         return 'disconnected'
     if isinstance(error, RuntimeError) and len(error.args) == 1:
-        return _enum(error.args[0], CODES) or 'unknown'
+        message = error.args[0]
+        if type(message) is str and (message.startswith('Gateway disconnected while handling ')
+                                     or message == 'short pipe read'):
+            return 'disconnected'
+        return _enum(message, CODES) or 'unknown'
     return _enum(type(error).__name__, CODES) or 'unknown'
 
 
@@ -264,13 +269,16 @@ class _Trace:
             if key in row:
                 _require(_number(row[key]))
                 allowed.add(key)
+        key = _key(row)
+        if stage == 'tool_received':
+            _require(state == 'complete' and row['tool'] != 'missing_block' and type(row['tool_sent']) is bool
+                     and (key, ctx['instance'], 'tool') in self.pending)
         if 'tool' in row:
-            _require(stage == 'tool' and row['tool'] in TOOLS)
+            _require(stage in ('tool', 'tool_received') and row['tool'] in TOOLS)
             allowed.add('tool')
         if 'tool_sent' in row:
             _require(type(row['tool_sent']) is bool)
             allowed.add('tool_sent')
-        key = _key(row)
         if stage in ('run', 'prepare'):
             _require(not any(ctx.values()))
             if stage == 'run' and state != 'start':
@@ -286,12 +294,12 @@ class _Trace:
             _require(attempt['state'] == 'start' and all(attempt[k] == v for k, v in ctx.items()))
         else:
             _require(ctx['request'] is None and stage not in (
-                'request', 'approval_query', 'approval_reply', 'tool', 'history', 'file_check'))
+                'request', 'approval_query', 'approval_reply', 'tool', 'tool_received', 'history', 'file_check'))
         action = (key, ctx['instance'], stage)
         if stage != 'run':
             if state == 'start':
                 _require(action not in self.pending)
-            elif state == 'complete' and stage != 'tool':
+            elif state == 'complete' and stage not in ('tool', 'tool_received'):
                 _require(action in self.pending)
         if state in ('failed', 'cancelled') and stage != 'run':
             allowed.update(('code', 'errors', 'truncated', 'error_count'))
@@ -375,10 +383,66 @@ class _Trace:
                     events_sha256=self.digest.hexdigest())
 
 
-class PolicyJournal:
+class PolicyScope:
+    """Bind a single endpoint or attempt to the loop-owned journal."""
+
+    def __init__(self, journal, **context):
+        self.journal = journal
+        self.context = context
+        self.requests = 0
+
+    def endpoint(self, group, origin, instance):
+        return PolicyScope(self.journal, group=group, origin=origin, instance=instance)
+
+    @contextmanager
+    def phase(self, stage, **start):
+        result = {}
+        if self.journal is None:
+            yield result
+            return
+        try:
+            self.journal.emit(stage, 'start', **self.context, **start)
+        except OSError:
+            if stage != 'cleanup':
+                raise
+            # Recording failure must never skip resource release.
+            yield result
+            return
+        try:
+            yield result
+        except BaseException as error:
+            if not self.journal.recording_failed:
+                cancelled = isinstance(error, asyncio.CancelledError)
+                if stage == 'cleanup' and not cancelled:
+                    result['code'] = 'cleanup_failed'
+                elif stage == 'history' and isinstance(error, TimeoutError) and result.get('count'):
+                    result['code'] = 'history_unsettled'
+                self.journal.emit(stage, 'cancelled' if cancelled else 'failed',
+                                  error=error, **self.context, **result)
+            raise
+        else:
+            self.journal.emit(stage, 'complete', **self.context, **result)
+
+    @contextmanager
+    def attempt(self, scenario, *, tier=None, denied_by=None):
+        self.requests += 1
+        child = PolicyScope(self.journal, **self.context, attempt=self.requests, request=self.requests,
+                            scenario=scenario, tier=tier, denied_by=denied_by)
+        with child.phase('attempt'):
+            yield child
+
+    def received(self, block, sent, summary):
+        if self.journal is not None:
+            summary.update(tool=classify_tool(block), tool_sent=sent)
+            if block is not None:
+                self.journal.emit('tool_received', 'complete', **self.context, **summary)
+
+
+class PolicyJournal(PolicyScope):
     """Call synchronously on the owner event loop, including worker observations."""
 
     def __init__(self, out: Path):
+        super().__init__(self)
         out.mkdir(parents=True, exist_ok=True)
         if any(out.iterdir()):
             raise FileExistsError('output_in_use')
@@ -387,11 +451,27 @@ class PolicyJournal:
         self._started = time.monotonic_ns()
         self._seen = {}
         self.recording_failed = False
+        self._legacy_failure = None
         self._file = (out / LOG).open('xb')
         self.emit('run', 'start')
 
+    def remember_failure(self, code):
+        # Keep compatibility codes separate from the earliest observed exception.
+        if self._legacy_failure is None:
+            self._legacy_failure = _enum(code, CODES)
+
+    def observe_uncaught(self, error):
+        if self.recording_failed or id(error) in self._seen:
+            return
+        state = 'cancelled' if isinstance(error, asyncio.CancelledError) else 'failed'
+        try:
+            self.emit('group', state, error=error)
+        except OSError:
+            self.recording_failed = True
+
     def emit(self, stage: str, state: str, **fields) -> int:
         if self.recording_failed or self._file.closed:
+            self.recording_failed = True
             raise OSError('recording_failed')
         try:
             trace = self._trace
@@ -411,7 +491,7 @@ class PolicyJournal:
                     row[key] = fields[key]
             if type(fields.get('tool_sent')) is bool:
                 row['tool_sent'] = fields['tool_sent']
-            if stage == 'tool' and _enum(fields.get('tool'), TOOLS):
+            if stage in ('tool', 'tool_received') and _enum(fields.get('tool'), TOOLS):
                 row['tool'] = fields['tool']
             if state in ('failed', 'cancelled') and stage != 'run':
                 error = fields.get('error')
@@ -450,8 +530,11 @@ class PolicyJournal:
                    and _build(evidence.get('build')) == trace.build)
         receipt['status'] = 'complete' if success else 'failed'
         if not success:
-            receipt['failure'] = _enum(evidence.get('failure'), CODES) or (
-                trace.failures[0]['code'] if trace.failures else 'incomplete')
+            fallback = next((item['code'] for item in trace.cleanup if item['state'] == 'failed'), 'incomplete')
+            if trace.cancellations:
+                fallback = 'cancelled'
+            receipt['failure'] = _enum(evidence.get('failure'), CODES) or _enum(self._legacy_failure, CODES) or (
+                trace.failures[0]['code'] if trace.failures else fallback)
         if not self.recording_failed:
             try:
                 self.emit('run', receipt['status'], receipt_sha256=hashlib.sha256(_encode(receipt)).hexdigest())

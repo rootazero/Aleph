@@ -16,6 +16,7 @@ from websockets.asyncio.client import connect as websocket_connect
 from gateway_execution import bash_tool_use
 from gateway_startup import Gateway, HOST, Model, configure_shell as configure, connect, socket_port
 from interaction_fixture import git_repository
+from policy_evidence import PolicyScope
 
 
 PROFILE = "git_object_type"
@@ -108,7 +109,8 @@ def check_git_schema(fields, description):
             "git_answer_schema")
 
 
-async def check_hidden_actions(rpc, model, session):
+async def check_hidden_actions(rpc, model, session, *, journal=None):
+    scope = journal or PolicyScope(None)
     def hidden():
         require("native_action" not in model.schema and "Available actions:" not in model.bash_description,
                 "unbound_native_action_advertised")
@@ -117,18 +119,23 @@ async def check_hidden_actions(rpc, model, session):
     for action in ({"native_action": "github_login", "host": "github.com", "account": CANARY},
                    {"native_action": "install", "source": "qa", "package": CANARY, "version": "1"},
                    {"native_action": "unlock", "purpose": CANARY}):
-        _, denied = await turn(rpc, model, action, session=session)
-        hidden()
-        check_refusal(denied, action["native_action"], "Protected Shell action refused (UnverifiedPolicy)")
+        with scope.attempt('unbound') as attempt:
+            _, denied = await turn(rpc, model, action, session=session, journal=attempt)
+            hidden()
+            check_refusal(denied, action["native_action"], "Protected Shell action refused (UnverifiedPolicy)")
     check_canary_absent(model)
 
 
-async def check_unbound_shell(rpc, model):
+async def check_unbound_shell(rpc, model, *, journal=None):
     """Exercise only unbound native selectors and a command outside every adapter."""
-    session, _ = await turn(rpc, model)
-    await check_hidden_actions(rpc, model, session)
-    _, denied = await turn(rpc, model, {"interactive": True, "command": "aleph-unpublished-test-cli"}, session=session)
-    check_refusal(denied, "unpublished_terminal", "invalid protected Bash request")
+    scope = journal or PolicyScope(None)
+    with scope.attempt('unbound') as attempt:
+        session, _ = await turn(rpc, model, journal=attempt)
+    await check_hidden_actions(rpc, model, session, journal=scope)
+    with scope.attempt('unbound') as attempt:
+        _, denied = await turn(rpc, model, {"interactive": True, "command": "aleph-unpublished-test-cli"},
+                               session=session, journal=attempt)
+        check_refusal(denied, "unpublished_terminal", "invalid protected Bash request")
     check_canary_absent(model)
     return ["github_login", "install", "unlock", "unpublished_terminal"]
 
@@ -160,37 +167,52 @@ async def approve_once(rpc, session, command, future, *, legacy=False):
     raise GatewayProbeError("approval_missing")
 
 
-async def turn(rpc, model, arguments=None, *, session=None, approval=None, legacy=False):
+async def turn(rpc, model, arguments=None, *, session=None, approval=None, legacy=False, journal=None):
+    scope = journal or PolicyScope(None)
     message, future = model.arm(arguments)
     params = {"message": message, "mode": "code"}
     if session is not None:
         params["session_key"] = session
     stage = "send"
     try:
-        async with asyncio.timeout(TURN_TIMEOUT):
-            sent = await rpc.result("chat.send", params)
-            require(sent.get("run_id") and sent.get("session_key"), "chat_send_receipt")
-            require(session is None or sent["session_key"] == session, "chat_session_changed")
-            if approval is not None:
-                stage = "approval"
+        deadline = asyncio.get_running_loop().time() + TURN_TIMEOUT
+        with scope.phase('request'):
+            async with asyncio.timeout_at(deadline):
+                sent = await rpc.result("chat.send", params)
+                require(sent.get("run_id") and sent.get("session_key"), "chat_send_receipt")
+                require(session is None or sent["session_key"] == session, "chat_session_changed")
+        if approval is not None:
+            stage = "approval"
+            async with asyncio.timeout_at(deadline):
                 model.approved = await approve_once(approval[0], sent["session_key"], approval[1], future, legacy=legacy)
-            stage = "result"
-            result = await future
-            stage = "history"
-            while True:
-                history = await rpc.result("chat.history", {"session_key": sent["session_key"], "limit": 16})
-                for row in history["messages"]:
-                    if row.get("role") in ("assistant", "tool"):
-                        check_surface(row.get("content"))
-                if not history["active_run"] and any(
-                    row.get("run_id") == sent["run_id"] and row.get("role") == "assistant"
-                    for row in history["messages"]
-                ):
-                    return sent["session_key"], result
-                await asyncio.sleep(0.05)
+        stage = "result"
+        with scope.phase('tool') as tool:
+            async with asyncio.timeout_at(deadline):
+                result = await future
+            if journal is not None:
+                scope.received(result, model.sent, tool)
+        stage = "history"
+        with scope.phase('history') as summary:
+            summary['count'] = 0
+            async with asyncio.timeout_at(deadline):
+                while True:
+                    history = await rpc.result("chat.history", {"session_key": sent["session_key"], "limit": 16})
+                    summary['count'] += 1
+                    for row in history["messages"]:
+                        if row.get("role") in ("assistant", "tool"):
+                            check_surface(row.get("content"))
+                    if not history["active_run"] and any(
+                        row.get("run_id") == sent["run_id"] and row.get("role") == "assistant"
+                        for row in history["messages"]
+                    ):
+                        return sent["session_key"], result
+                    await asyncio.sleep(0.05)
     except TimeoutError:
         if stage == "result":
             stage = "tool_result" if model.sent else "model"
+        if scope.journal is not None:
+            scope.journal.remember_failure(f"{scope.context['origin']}_turn_{stage}_timeout")
+            raise
         raise GatewayProbeError(f"turn_{stage}_timeout") from None
 
 def tool_value(block, phase):
@@ -351,16 +373,27 @@ async def check_connection_boundary(rpc, operator, model, session, old_input, ob
 
 
 @asynccontextmanager
-async def start_gateway(server, work, config, port, env, evidence=None):
+async def start_gateway(server, work, config, port, env, evidence=None, *, journal=None):
+    scope = journal or PolicyScope(None)
     started = time.monotonic_ns()
-    process = await asyncio.create_subprocess_exec(
-        str(server), "--config", str(config), "--port", str(port), "start", cwd=work, env=env,
-        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-    )
+    process = None
     try:
-        async with await connect(process, port) as socket:
+        with scope.phase('host'):
+            process = await asyncio.create_subprocess_exec(
+                str(server), "--config", str(config), "--port", str(port), "start", cwd=work, env=env,
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            )
+        async with AsyncExitStack() as stack:
+            with scope.phase('listen') as ready:
+                try:
+                    socket = await stack.enter_async_context(await connect(process, port))
+                except RuntimeError:
+                    if process.returncode is not None:
+                        ready['code'] = 'process_exit'
+                    raise
             operator = Gateway(socket)
-            await operator.result("connect", {"client_type": "cli"})
+            with scope.phase('handshake'):
+                await operator.result("connect", {"client_type": "cli"})
             if evidence is not None:
                 evidence['gateway_cold_ready_ms'] = (time.monotonic_ns() - started) / 1e6
             try:
@@ -369,7 +402,7 @@ async def start_gateway(server, work, config, port, env, evidence=None):
                 await operator.result("daemon.shutdown")
         require(await asyncio.wait_for(process.wait(), timeout=15) == 0, "gateway_shutdown_exit")
     finally:
-        if process.returncode is None:
+        if process is not None and process.returncode is None:
             try:
                 process.kill()
             except ProcessLookupError:

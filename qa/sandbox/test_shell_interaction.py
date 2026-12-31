@@ -764,5 +764,364 @@ class ModelFixtureTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(done, 1)
 
 
-if __name__ == "__main__":
+class PolicyDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from policy_evidence import DIGESTS, PolicyJournal
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.build = dict.fromkeys(DIGESTS, 'a' * 64)
+        self.journal = PolicyJournal(self.root)
+        self.evidence = {'status': 'failed'}
+        self.addCleanup(lambda: self.journal.finish(self.evidence) if 'run' not in self.evidence else None)
+        self.journal.emit('prepare', 'start', first_install=None)
+        self.journal.emit('prepare', 'complete', build=self.build)
+
+    def events(self):
+        return [json.loads(line) for line in (self.root / 'policy.events.jsonl').read_bytes().splitlines()]
+
+    async def test_startup_failure_never_claims_readiness(self):
+        from types import SimpleNamespace
+        import gateway_shell_interaction as gateway
+        from nsh_desktop_ipc_smoke import shell_policy_desktop
+        with patch('nsh_desktop_ipc_smoke.subprocess.Popen') as launch:
+            launch.return_value.__enter__.return_value.poll.return_value = 2
+            with self.assertRaisesRegex(RuntimeError, 'desktop_startup_failed'):
+                with shell_policy_desktop(Path('server'), self.root, Path('config'), {}, expected='x',
+                                          journal=self.journal.endpoint(1, 'desktop_ipc', 1)):
+                    self.fail('an exited process has no connection')
+        with patch.object(asyncio, 'create_subprocess_exec', return_value=SimpleNamespace(returncode=2)), \
+                patch.object(gateway, 'connect', side_effect=RuntimeError('private')):
+            with self.assertRaises(RuntimeError):
+                async with gateway.start_gateway('server', self.root, 'config', 1, {},
+                                                 journal=self.journal.endpoint(1, 'gateway_panel', 2)):
+                    self.fail('an exited process has no listener')
+        events = self.events()
+        self.assertEqual({row['origin'] for row in events if row.get('code') == 'process_exit'},
+                         {'desktop_ipc', 'gateway_panel'})
+        self.assertFalse(any(row['state'] == 'complete' and row['stage'] in ('pipe', 'listen', 'handshake')
+                             for row in events))
+
+    async def test_history_timeout_after_tool(self):
+        from gateway_shell_interaction import GitDialogueModel
+        from nsh_panel_gateway import shell_policy_turn
+        model = GitDialogueModel()
+
+        async def call(method, params):
+            if method == 'chat.send':
+                model.sent = True
+                model.future.set_result({'content': '{"success":true}'})
+                return dict(session_key='private', run_id='private')
+            self.assertEqual(method, 'chat.history')
+            raise TimeoutError('private')
+
+        with self.assertRaises(TimeoutError):
+            await shell_policy_turn(call, model, self.root, 'desktop_ipc', 'auto', None,
+                                    journal=self.journal.endpoint(1, 'desktop_ipc', 1))
+        events = self.events()
+        stages = [event['stage'] for event in events]
+        self.assertIn('tool_received', stages)
+        primary = next(event for event in events if event['state'] == 'failed')
+        self.assertEqual(primary['stage'], 'history')
+        self.assertNotIn('private', str(events))
+
+    async def test_policy_tool_classes_are_persisted_before_validation(self):
+        from gateway_shell_interaction import GitDialogueModel
+        from nsh_panel_gateway import shell_policy_turn
+        endpoint = self.journal.endpoint(1, 'gateway_panel', 1)
+        model = GitDialogueModel()
+
+        async def call(method, params):
+            if method == 'chat.send':
+                model.sent = True
+                model.future.set_result(block)
+                return dict(session_key='private', run_id='private')
+            return dict(active_run=False, messages=[dict(role='assistant', run_id='private')])
+
+        reasons = []
+        for block in (None, {'is_error': True}, {'content': '{}'}, {'content': '{"success":false}'},
+                      {'content': 'private'}):
+            with self.assertRaises((RuntimeError, ValueError)):
+                await shell_policy_turn(call, model, self.root, 'gateway_panel', 'auto', None, journal=endpoint)
+            reasons.append([row['tool'] for row in self.events() if 'tool' in row][-1])
+        self.assertEqual(len(set(reasons)), 5)
+        self.assertNotIn('private', str(self.events()))
+
+    async def test_wrong_location_and_empty_denied_file(self):
+        from gateway_shell_interaction import GitDialogueModel
+        from nsh_panel_gateway import shell_policy_turn
+        endpoint = self.journal.endpoint(1, 'desktop_ipc', 1)
+        model = GitDialogueModel()
+
+        async def call(method, params):
+            if method == 'chat.send':
+                model.sent = True
+                command = model.arguments['cmd']
+                name = Path(command.split("'", 2)[1]).name if os.name == 'nt' else command.split()[-1]
+                wrong = self.root / 'wrong' / name
+                wrong.parent.mkdir(exist_ok=True)
+                wrong.write_text('' if denial else 'observed\n')
+                model.future.set_result(dict(is_error=True, content='denied') if denial else {'content': '{"success":true}'})
+                return dict(session_key='private', run_id='private')
+            return dict(active_run=False, messages=[dict(role='assistant', run_id='private')])
+
+        for denial in (None, 'agent'):
+            with self.assertRaisesRegex(RuntimeError, 'unexpected_prompt_or_effect'):
+                await shell_policy_turn(call, model, self.root, 'desktop_ipc', 'full', denial, journal=endpoint)
+        self.assertEqual(sum(r['stage'] == 'file_check' and r['state'] == 'failed' for r in self.events()), 2)
+
+    async def test_parallel_errors_and_cleanup(self):
+        async def worker(origin, error):
+            endpoint = self.journal.endpoint(1, origin, 1)
+            with endpoint.attempt('policy', tier='auto') as attempt:
+                with attempt.phase('request'):
+                    raise error
+
+        with self.assertRaises(ExceptionGroup):
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(worker('gateway_panel', ConnectionError('private')))
+                tasks.create_task(worker('desktop_ipc', TimeoutError('private')))
+        with self.assertRaises(asyncio.CancelledError):
+            with self.journal.phase('verify'):
+                raise asyncio.CancelledError('private')
+        with self.assertRaises(OSError):
+            with self.journal.phase('cleanup'):
+                raise OSError('private')
+        evidence = self.evidence
+        self.journal.finish(evidence)
+        secondary = evidence['accompanying']
+        self.assertEqual(len(secondary), 1)
+        self.assertEqual(evidence['first_failure']['code'], 'disconnected')
+        self.assertEqual(secondary[0]['code'], 'timeout')
+        self.assertTrue(evidence['cancellations'])
+        self.assertEqual(evidence['cleanup'][0]['state'], 'failed')
+        self.assertNotIn('private', str(evidence))
+
+
+class PolicyRunTests(unittest.TestCase):
+    def run_policy(self, capture, *, gateway_only=False):
+        from types import SimpleNamespace
+        from policy_evidence import DIGESTS
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        args = SimpleNamespace(out=root, binary=Path(__file__), gateway_only=gateway_only)
+        with patch.object(probe, 'build_evidence', return_value=dict.fromkeys(DIGESTS, 'b' * 64)), \
+                patch.object(probe, 'capture_policy', new=capture):
+            status = probe.policy(args)
+        self.assertNotIn(b'private', b''.join(file.read_bytes() for file in root.iterdir()))
+        return status, json.loads((root / 'policy.json').read_bytes()), root
+
+    def test_policy_group_failure_retains_second_cause(self):
+        async def capture(*args, **kwargs):
+            raise ExceptionGroup('private', [ConnectionError('private'), TimeoutError('private')])
+        status, receipt, _ = self.run_policy(capture)
+        self.assertEqual(status, 1)
+        self.assertEqual(receipt['first_failure']['errors'], ['disconnected', 'timeout'])
+
+    def test_no_fake_success(self):
+        async def capture(*args, **kwargs):
+            pass
+        status, receipt, _ = self.run_policy(capture)
+        self.assertEqual(status, 1)
+        self.assertEqual(receipt['status'], 'failed')
+
+    def test_recording_failure_stops_requests_and_releases_resources(self):
+        actions = []
+
+        async def capture(*args, journal, **kwargs):
+            journal._file.close()
+            try:
+                with journal.phase('fixture'):
+                    actions.append('fixture')
+            finally:
+                with journal.phase('cleanup'):
+                    actions.append('cleanup')
+
+        status, receipt, _ = self.run_policy(capture)
+        self.assertEqual((status, actions), (1, ['cleanup']))
+        self.assertEqual(receipt['failure'], 'recording_failed')
+
+    def test_single_peer_disconnect_cancels_sibling(self):
+        async def capture(*args, journal, **kwargs):
+            async def worker(origin):
+                with journal.endpoint(1, origin, 1).attempt('policy', tier='ask') as turn:
+                    with turn.phase('request'):
+                        if origin == 'gateway_panel':
+                            raise RuntimeError('Gateway disconnected while handling chat.send')
+                        await asyncio.sleep(10)
+            try:
+                async with asyncio.TaskGroup() as tasks:
+                    for origin in ('desktop_ipc', 'gateway_panel'):
+                        tasks.create_task(worker(origin))
+            finally:
+                with journal.phase('cleanup'):
+                    raise OSError('private')
+
+        status, receipt, root = self.run_policy(capture)
+        self.assertEqual(status, 1)
+        self.assertEqual(receipt['first_failure']['code'], 'disconnected')
+        self.assertEqual(receipt['first_failure']['origin'], 'gateway_panel')
+        self.assertEqual(receipt['accompanying'], [])
+        self.assertEqual(receipt['cancellations'][0]['origin'], 'desktop_ipc')
+        self.assertEqual(receipt['cleanup'][0]['state'], 'failed')
+        from policy_evidence import inspect_policy
+        self.assertNotEqual(inspect_policy(root), 0)
+
+    def test_cleanup_only_and_interruption(self):
+        for error in (OSError('private'), KeyboardInterrupt('private'), asyncio.CancelledError('private')):
+            async def capture(*args, journal, **kwargs):
+                with journal.phase('cleanup' if isinstance(error, OSError) else 'verify'):
+                    raise error
+            status, receipt, _ = self.run_policy(capture)
+            self.assertEqual(status, 1)
+            if isinstance(error, OSError):
+                self.assertIsNone(receipt['first_failure'])
+                self.assertEqual(receipt['cleanup'][0]['code'], 'cleanup_failed')
+            elif isinstance(error, asyncio.CancelledError):
+                self.assertTrue(receipt['cancellations'])
+            else:
+                self.assertEqual(receipt['first_failure']['stage'], 'verify')
+
+    def test_matrix_and_read_only_replay(self):
+        from contextlib import asynccontextmanager, contextmanager, nullcontext
+        from types import SimpleNamespace
+        import gateway_shell_interaction as gateway
+        from nsh_panel_gateway import SHELL_ORIGINS
+        from policy_evidence import inspect_policy
+        model_class = gateway.GitDialogueModel
+        models = []
+
+        def model():
+            models.append(model_class())
+            return models[-1]
+
+        class Peer:
+            def __init__(self, root, endpoint):
+                self.root = root
+                self.model = models[-1]
+                self.origin = endpoint.context['origin']
+                self.denied = (*SHELL_ORIGINS, 'global', 'agent')[endpoint.context['group'] - 1]
+                self.action = 'allow'
+                self.revoked = False
+
+            def resolve(self, value):
+                future = self.model.future
+                future.get_loop().call_soon_threadsafe(future.set_result, value)
+
+            def write(self):
+                command = self.model.arguments['cmd']
+                marker = Path(command.split("'", 2)[1]) if os.name == 'nt' else self.root / command.split()[-1]
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text('observed\n')
+                self.resolve({'content': '{"success":true}'})
+
+            def rpc(self, method, params):
+                model = self.model
+                if method == 'chat.send':
+                    self.pending = False
+                    model.schema, model.bash_description = {}, 'bash'
+                    if model.arguments is None:
+                        self.resolve(None)
+                    elif 'cmd' not in model.arguments:
+                        model.sent = True
+                        reason = ('Protected Shell action refused (UnverifiedPolicy)' if 'native_action' in model.arguments
+                                  else 'invalid protected Bash request')
+                        self.resolve(dict(is_error=True, content=reason))
+                    elif self.action == 'deny' or self.denied in (self.origin, 'global', 'agent'):
+                        self.resolve(None)
+                    else:
+                        model.sent = True
+                        self.revoked = False
+                        if params['exec_tier'] == 'plan':
+                            self.resolve(dict(is_error=True, content='planning'))
+                        elif params['exec_tier'] == 'ask':
+                            self.pending = True
+                        else:
+                            self.write()
+                    return dict(session_key='private', run_id='private')
+                if method == 'chat.history':
+                    if fault == 'timeout' and model.arguments is None:
+                        raise TimeoutError('private')
+                    return dict(active_run=False, messages=[dict(role='assistant', run_id='private')])
+                if method == 'exec.approvals.pending':
+                    if not self.pending:
+                        return dict(pending=[])
+                    return dict(pending=[dict(record=dict(session_key='private', id='private',
+                                command='bash: ' + model.arguments['cmd'], allowed_decisions=['allow-once', 'deny']))])
+                if method == 'exec.approval.resolve':
+                    self.pending = False
+                    if self.revoked and fault == 'stale':
+                        self.resolve(dict(is_error=True, content='private denied'))
+                    elif params['decision'] == 'deny' or self.revoked:
+                        self.resolve(dict(is_error=True, content='Shell authority is unavailable or changed (policy)'))
+                    else:
+                        self.write()
+                    return dict(ok=True)
+                if method == 'config.update_tool_permissions':
+                    self.action = params['panel_ingress'][self.origin]['overrides']['bash']
+                    self.revoked |= self.action == 'deny'
+                elif method != 'config.get_tool_permissions':
+                    raise AssertionError(method)
+                return {'panel_ingress': {name: {k: {'overrides': {'bash': self.action if name == self.origin else 'deny'}}
+                        for k in ('effective', 'configured')} for name in SHELL_ORIGINS}}
+
+            async def result(self, method, params=None):
+                if method == 'gateway.ticket.create':
+                    return {'ticket': 'private'}
+                value = self.rpc(method, params)
+                await asyncio.sleep(0)
+                return value
+
+            async def call(self, method, params):
+                return {'result': {'authorized': True}}
+
+        @contextmanager
+        def desktop(server, root, config, env, *, journal, **kwargs):
+            yield Peer(root, journal).rpc, SimpleNamespace(pid=123, poll=lambda: None)
+
+        @asynccontextmanager
+        async def start(server, root, config, port, env, *, journal):
+            peers[port] = Peer(root, journal)
+            yield peers[port], 123
+
+        async def connect(port):
+            return nullcontext(peers[port])
+
+        actual = probe.capture_policy
+        web = ('gateway_panel',)
+        for order, fault in ((None, None), (SHELL_ORIGINS[::-1], None), (web, None), (web, 'stale'), (web, 'timeout')):
+            peers = {}
+            single = order == ('gateway_panel',)
+
+            async def capture(*args, **kwargs):
+                kwargs['startup_order'] = order
+                await actual(*args, **kwargs)
+
+            with patch.object(gateway, 'GitDialogueModel', model), patch.object(gateway, 'start_gateway', start), \
+                    patch.object(gateway, 'connect_socket', connect), patch.object(probe, 'Gateway', lambda peer: peer), \
+                    patch('nsh_desktop_ipc_smoke.shell_policy_desktop', desktop), \
+                    patch('nsh_desktop_ipc_smoke.desktop_network_listeners', return_value=0):
+                status, receipt, root = self.run_policy(capture, gateway_only=single)
+            if fault:
+                self.assertEqual(status, 1)
+                expected = 'shell_policy_stale_approval_reason' if fault == 'stale' else 'gateway_panel_turn_history_timeout'
+                self.assertEqual(receipt['failure'], expected)
+                self.assertEqual(receipt['accompanying'], [])
+                self.assertNotEqual(inspect_policy(root), 0)
+                continue
+            self.assertEqual(status, 0, receipt['first_failure'])
+            self.assertEqual(len(receipt['turns']), 7 if single else 14)
+            self.assertEqual(receipt['desktop_tcp_samples'], [] if single else [0] * 8)
+            self.assertEqual(len(receipt['attempts']), 16 if single else 32)
+            self.assertEqual(receipt['denied_effects'], 0)
+            events = [json.loads(row) for row in (root / 'policy.events.jsonl').read_bytes().splitlines()]
+            starts = [r['origin'] for r in events if r['stage'] == 'fixture' and r['state'] == 'start']
+            self.assertEqual(starts, list(order or SHELL_ORIGINS) * 4)
+            before = {p: p.read_bytes() for p in root.iterdir()}
+            self.assertEqual(inspect_policy(root), 0)
+            self.assertEqual(before, {p: p.read_bytes() for p in root.iterdir()})
+
+
+if __name__ == '__main__':
     unittest.main()

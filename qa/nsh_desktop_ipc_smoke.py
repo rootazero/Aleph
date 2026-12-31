@@ -2,7 +2,7 @@
 """Exercise supplied Gateway/NSH builds without touching an installed service."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -27,26 +27,33 @@ def desktop_network_listeners(pid):
 
 
 @contextmanager
-def shell_policy_desktop(server, root, config, env, *, expected, errors_dir=None):
+def shell_policy_desktop(server, root, config, env, *, expected, errors_dir=None, journal=None):
     from nsh_s2_shell.desktop_ipc import desktop_rpc
     endpoint = rf'\\.\pipe\aleph-shell-{uuid.uuid4()}' if os.name == 'nt' else root / 'gw.sock'
     argv = [str(server), '--config', str(config), '--bundled-content-only', '--desktop-ipc',
             str(endpoint), '--desktop-ipc-only', '--desktop-shutdown-stdin', 'start']
-    with tempfile.TemporaryFile(dir=errors_dir) as errors, subprocess.Popen(
-            argv, cwd=root, env=env, stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL, stderr=errors) as child:
+    with tempfile.TemporaryFile(dir=errors_dir) as errors, ExitStack() as stack:
+        child = None
         try:
-            deadline = time.monotonic() + 75
-            while child.poll() is None and time.monotonic() < deadline:
-                if os.name == 'nt' or endpoint.exists():
-                    break
-                time.sleep(.05)
             try:
-                require(child.poll() is None, 'desktop_startup_failed')
-                with desktop_rpc(endpoint, name='shell-policy-qa', child=child, expected=expected) as call:
+                with journal.phase('host') if journal else nullcontext() as status:
+                    child = stack.enter_context(subprocess.Popen(
+                        argv, cwd=root, env=env, stdin=subprocess.PIPE,
+                        stdout=subprocess.DEVNULL, stderr=errors))
+                    deadline = time.monotonic() + 75
+                    while child.poll() is None and time.monotonic() < deadline:
+                        if os.name == 'nt' or endpoint.exists():
+                            break
+                        time.sleep(.05)
+                    if child.poll() is not None:
+                        if status is not None:
+                            status['code'] = 'process_exit'
+                        raise RuntimeError('desktop_startup_failed')
+                with desktop_rpc(endpoint, name='shell-policy-qa', child=child, expected=expected,
+                                 journal=journal) as call:
                     yield call, child
             except (OSError, RuntimeError) as error:
-                if child.poll() is not None:
+                if child is not None and child.poll() is not None:
                     errors.seek(0)
                     if b'Desktop IPC is unavailable on this platform' in errors.read(4096):
                         raise RuntimeError('desktop_ipc_unavailable') from error
@@ -55,7 +62,7 @@ def shell_policy_desktop(server, root, config, env, *, expected, errors_dir=None
             child.stdin.flush()
             require(child.wait(timeout=15) == 0, 'desktop_shutdown_failed')
         finally:
-            if child.poll() is None:
+            if child is not None and child.poll() is None:
                 child.kill()
                 child.wait(timeout=10)
 

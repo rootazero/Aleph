@@ -1,7 +1,7 @@
 """Direct client for native Gateway smoke tests."""
 
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 import json
 from pathlib import Path
 import select
@@ -50,9 +50,18 @@ def read_packet(read, method, limit=1_048_576):
 
 
 @contextmanager
-def desktop_rpc(endpoint, *, name='session-restart-qa', observe_event=None, child=None, expected=None, features=None):
+def desktop_rpc(endpoint, *, name='session-restart-qa', observe_event=None, child=None, expected=None,
+                features=None, journal=None):
     # Framed JSON-RPC, the same local transport as the Shell.
-    with desktop_stream(endpoint, child=child, expected=expected) as (stream, read):
+    with ExitStack() as stack:
+        stage = 'pipe' if sys.platform == 'win32' else 'connect'
+        with journal.phase(stage) if journal else nullcontext() as status:
+            try:
+                stream, read = stack.enter_context(desktop_stream(endpoint, child=child, expected=expected))
+            except (OSError, RuntimeError):
+                if status is not None and child is not None and child.poll() is not None:
+                    status['code'] = 'process_exit'
+                raise
         request_id = 0
 
         def read_frame(method):
@@ -83,11 +92,12 @@ def desktop_rpc(endpoint, *, name='session-restart-qa', observe_event=None, chil
             raise RuntimeError(f'no Desktop IPC response to {method}')
 
         platform = {'win32': 'windows', 'darwin': 'macos'}.get(sys.platform, 'linux')
-        hello = call('system.hello', {
-            'protocol': {'major': 1, 'minor': 1},
-            'client': {'name': name, 'version': '1', 'platform': platform, 'ui_runtime': 'test'},
-            'features': ['live_events', 'chat_transcript', 'desktop_long_history'] if features is None else features,
-        })
+        with journal.phase('handshake') if journal else nullcontext():
+            hello = call('system.hello', {
+                'protocol': {'major': 1, 'minor': 1},
+                'client': {'name': name, 'version': '1', 'platform': platform, 'ui_runtime': 'test'},
+                'features': ['live_events', 'chat_transcript', 'desktop_long_history'] if features is None else features,
+            })
         call.hello = hello
         call.read_frame = read_frame
         yield call

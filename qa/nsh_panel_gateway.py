@@ -69,25 +69,40 @@ async def set_live_ingress(call, origin, action):
                 raise RuntimeError('shell_policy_live_readback')
 
 
-async def check_live_ingress(call, model, root, origin):
+async def check_live_ingress(call, model, root, origin, *, journal=None):
     """Flip the initially allowed entry in an isolated fixture without restarting Core."""
+    from sandbox.policy_evidence import PolicyScope
+    scope = journal or PolicyScope(None)
     turns = []
     for action in ('deny', 'allow'):
-        await set_live_ingress(call, origin, action)
+        with scope.phase('live_change'):
+            await set_live_ingress(call, origin, action)
         allowed = action == 'allow'
-        row = await shell_policy_turn(call, model, root, origin, 'full', None if allowed else 'live')
+        options = {'journal': journal, 'scenario': 'live'} if journal else {}
+        row = await shell_policy_turn(call, model, root, origin, 'full', None if allowed else 'live', **options)
         if row['prompts'] or row['effects'] != int(allowed) or row['tool_sent'] != allowed:
             raise RuntimeError('shell_policy_live_effect')
         turns.append(row)
     return turns
 
 
-async def shell_policy_turn(call, model, root, origin, tier, denied_by, *, approve_fixture=False):
+async def shell_policy_turn(call, model, root, origin, tier, denied_by, *, approve_fixture=False,
+                            journal=None, scenario=None):
     """Count file effects independently. Only approve exact, single-use fixture commands."""
+    from sandbox.policy_evidence import PolicyScope
+    scope = journal or PolicyScope(None)
+    if scenario is None:
+        scenario = ('restored' if denied_by == 'restored' else 'approval') if approve_fixture else 'policy'
+    with scope.attempt(scenario, tier=tier, denied_by=denied_by) as attempt:
+        return await _policy_turn(call, model, root, origin, tier, denied_by, approve_fixture, attempt)
+
+
+async def _policy_turn(call, model, root, origin, tier, denied_by, approve_fixture, attempt):
     marker = f'shell-qa-{uuid.uuid4().hex}.txt'
+    expected = root / 'home/.aleph/workspaces/main' / marker if os.name == 'nt' else root / marker
     if os.name == 'nt':
         # AppContainer can expose a different PowerShell drive from the process cwd.
-        location = str(root / 'home/.aleph/workspaces/main' / marker).replace("'", "''")
+        location = str(expected).replace("'", "''")
         cmd = f"Add-Content -Value observed -LiteralPath '{location}'"
     else:
         cmd = f'echo observed >> {marker}'
@@ -97,17 +112,63 @@ async def shell_policy_turn(call, model, root, origin, tier, denied_by, *, appro
         import shlex
         model.message = message = f"/bash --cmd {shlex.quote(cmd)}"
     prompts = 0
-    async with asyncio.timeout(40):
-        sent = await call('chat.send', {'message': message, 'channel': 'gui:chat',
-                                        'mode': 'code', 'exec_tier': tier})
-        session, run = sent['session_key'], sent['run_id']
-        while True:
-            pending = [] if future.done() else (await call('exec.approvals.pending', {}))['pending']
+    deadline = asyncio.get_running_loop().time() + 40
+    with attempt.phase('request'):
+        async with asyncio.timeout_at(deadline):
+            sent = await call('chat.send', {'message': message, 'channel': 'gui:chat',
+                                            'mode': 'code', 'exec_tier': tier})
+            session, run = sent['session_key'], sent['run_id']
+            if not session or not run:
+                raise RuntimeError(f'{origin}_chat_send_receipt')
+    with attempt.phase('tool') as tool:
+        if not future.done():
+            prompts = await _policy_approvals(call, future, deadline, session, origin, tier, denied_by,
+                                              approve_fixture, cmd, attempt)
+        async with asyncio.timeout_at(deadline):
+            block = await future
+        attempt.received(block, model.sent, tool)
+    with attempt.phase('history') as summary:
+        summary['count'] = 0
+        async with asyncio.timeout_at(deadline):
+            while True:
+                history = await call('chat.history', {'session_key': session, 'limit': 16})
+                summary['count'] += 1
+                if not history['active_run'] and any(row.get('run_id') == run and row['role'] == 'assistant'
+                                                     for row in history['messages']):
+                    break
+                await asyncio.sleep(.25)
+    allowed = not denied_by and (approve_fixture or tier in ('auto', 'full'))
+    with attempt.phase('file_check') as checks:
+        paths = list(root.rglob(marker))
+        effect_error = 'shell_policy_approval_effect' if approve_fixture else 'shell_policy_unexpected_prompt_or_effect'
+        if paths and (not allowed or paths != [expected] or expected.resolve() != expected.absolute()):
+            raise RuntimeError(effect_error)
+        lines = expected.read_text(encoding='utf-8-sig').splitlines() if paths else []
+        effects = len(lines)
+        checks.update(effects=effects, prompts=prompts, tool_sent=model.sent)
+        if paths and lines != ['observed']:
+            raise RuntimeError(effect_error)
+    with attempt.phase('verify'):
+        _verify_policy_result(block, model.sent, allowed, approve_fixture, prompts, denied_by, tier, effects)
+    return {'origin': origin, 'tier': tier, 'denied_by': denied_by, 'prompts': prompts,
+            'effects': effects, 'tool_sent': model.sent, 'run_id': run,
+            'slash_requested': message.startswith('/bash ')}
+
+
+async def _policy_approvals(call, future, deadline, session, origin, tier, denied_by, approve_fixture, cmd, attempt):
+    prompts = 0
+    with attempt.phase('approval_query') as query:
+        query['count'] = 0
+        while not future.done() and asyncio.get_running_loop().time() < deadline:
+            async with asyncio.timeout_at(deadline):
+                pending = (await call('exec.approvals.pending', {}))['pending']
+            query['count'] += 1
             for item in pending:
                 record = item['record']
                 if record.get('session_key') != session:
                     raise RuntimeError('unexpected_approval_session')
                 prompts += 1
+                query['prompts'] = prompts
                 decision = 'deny'
                 if approve_fixture:
                     if (tier != 'ask' or prompts != 1 or record.get('command') != f'bash: {cmd}'
@@ -115,40 +176,49 @@ async def shell_policy_turn(call, model, root, origin, tier, denied_by, *, appro
                         raise RuntimeError('shell_policy_unexpected_approval')
                     if denied_by == 'restored':
                         for action in ('deny', 'allow'):
-                            await set_live_ingress(call, origin, action)
+                            with attempt.phase('live_change'):
+                                async with asyncio.timeout_at(deadline):
+                                    await set_live_ingress(call, origin, action)
                     decision = 'allow-once'
-                reply = await call('exec.approval.resolve', {'id': record['id'], 'decision': decision})
-                if reply.get('ok') is not True:
-                    raise RuntimeError('approval_resolution_failed')
-            if future.done():
-                history = await call('chat.history', {'session_key': session, 'limit': 16})
-                if not history['active_run'] and any(row.get('run_id') == run and row['role'] == 'assistant'
-                                                     for row in history['messages']):
+                with attempt.phase('approval_reply'):
+                    async with asyncio.timeout_at(deadline):
+                        reply = await call('exec.approval.resolve', {'id': record['id'], 'decision': decision})
+                        if reply.get('ok') is not True:
+                            raise RuntimeError('approval_resolution_failed')
+            if not future.done():
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
                     break
-            # Leave room in the per-client RPC budget for approval and history checks.
-            if future.done():
-                await asyncio.sleep(.25)
-            else:
-                await asyncio.wait({future}, timeout=.75)
-    block = future.result()
-    if approve_fixture and (prompts != 1 or not model.sent or block is None):
+                await asyncio.wait({future}, timeout=min(remaining, .75))
+    return prompts
+
+
+def _verify_policy_result(block, sent, allowed, approve_fixture, prompts, denied_by, tier, effects):
+    if denied_by == 'live' and sent:
+        raise RuntimeError('shell_policy_live_effect')
+    if approve_fixture and (prompts != 1 or not sent or block is None):
         raise RuntimeError('shell_policy_missing_approval_receipt')
-    if not denied_by and (approve_fixture or tier in ('auto', 'full')):
-        if not block or block.get('is_error') or json.loads(block['content']).get('success') is not True:
+    if allowed:
+        if not sent or not isinstance(block, dict) or block.get('is_error', False) is not False:
+            raise RuntimeError('shell_policy_launch_failed')
+        value = json.loads(block['content'])
+        if not isinstance(value, dict) or value.get('success') is not True:
             raise RuntimeError('shell_policy_launch_failed')
     elif block is not None:
-        reason = str(block.get('content', '')).lower()
+        if not isinstance(block, dict) or not isinstance(block.get('content'), str):
+            raise RuntimeError('shell_policy_missing_refusal')
+        reason = block['content'].lower()
         if denied_by == 'restored' and 'shell authority is unavailable or changed (policy)' not in reason:
             raise RuntimeError('shell_policy_stale_approval_reason')
-        if (not block.get('is_error') or not any(word in reason for word in
+        if (not sent or block.get('is_error') is not True or not any(word in reason for word in
                 ('denied', 'policy', 'plan mode', 'planning', 'rejected', 'not allowed', 'refused'))):
             raise RuntimeError('shell_policy_missing_refusal')
-    effects = sum(len(path.read_text(encoding='utf-8').splitlines()) for path in root.rglob(marker))
+    elif sent:
+        raise RuntimeError('shell_policy_missing_refusal')
     if approve_fixture and effects != int(denied_by is None):
         raise RuntimeError('shell_policy_approval_effect')
-    return {'origin': origin, 'tier': tier, 'denied_by': denied_by, 'prompts': prompts,
-            'effects': effects, 'tool_sent': model.sent, 'run_id': run,
-            'slash_requested': message.startswith('/bash ')}
+    if effects != int(allowed) or prompts != int(not denied_by and tier == 'ask' or approve_fixture):
+        raise RuntimeError('shell_policy_unexpected_prompt_or_effect')
 
 
 def free_port():
