@@ -400,6 +400,8 @@ struct ReviewRequest {
 mod answer_sheet;
 #[cfg(test)]
 mod answer_sheet_authority_tests;
+#[cfg(test)]
+mod design_review;
 mod evidence;
 mod query;
 pub(super) mod selection;
@@ -482,14 +484,26 @@ fn has_evidence(request: &JsonRpcRequest) -> bool {
         .is_some_and(|params| params.get("evidence").is_some())
 }
 
+fn is_design_review(request: &JsonRpcRequest) -> bool {
+    matches!(
+        request.method.as_str(),
+        "workbench.list" | "workbench.create" | "workbench.get" | "workbench.apply"
+    ) && request
+        .params
+        .as_ref()
+        .and_then(|params| params.get("presentation"))
+        .and_then(Value::as_str)
+        == Some("design_review")
+}
+
 pub(crate) fn check_desktop_request(request: &JsonRpcRequest, text: &str) -> Result<(), Error> {
     // Decoding loses whitespace, escape spelling and extra envelope fields.
     if text.len() > aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize
-        && matches!(
-            request.method.as_str(),
-            "workbench.create" | "workbench.get" | "workbench.apply"
-        )
-        && has_evidence(request)
+        && (is_design_review(request)
+            || (matches!(
+                request.method.as_str(),
+                "workbench.create" | "workbench.get" | "workbench.apply"
+            ) && has_evidence(request)))
     {
         return Err(Error::TooLarge);
     }
@@ -497,7 +511,7 @@ pub(crate) fn check_desktop_request(request: &JsonRpcRequest, text: &str) -> Res
 }
 
 fn check_panel_request(request: &JsonRpcRequest) -> Result<(), Error> {
-    if has_evidence(request) {
+    if has_evidence(request) || is_design_review(request) {
         crate::workbench::composition::check_wire_budget(request)?;
     }
     Ok(())

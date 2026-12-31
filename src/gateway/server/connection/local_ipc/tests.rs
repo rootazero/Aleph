@@ -225,14 +225,19 @@ async fn desktop_ipc_uses_gateway_and_releases_its_connection() {
         }
         assert_eq!(response["result"]["limits"]["max_inflight_requests"], 8);
         let limit = aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize;
-        for method in ["workbench.create", "workbench.get", "workbench.apply"] {
+        let evidence_requests = ["workbench.create", "workbench.get", "workbench.apply"].map(|method| {
             let evidence = if method == "workbench.create" {
                 json!([{"session":"session","run":"run","message":"request","call":"call"}])
             } else {
                 json!(true)
             };
+            (method, json!({"evidence": evidence}))
+        });
+        let review_requests = ["workbench.list", "workbench.create", "workbench.get", "workbench.apply"]
+            .map(|method| (method, json!({"presentation":"design_review","session":"s","session_instance":"i"})));
+        for (method, params) in evidence_requests.into_iter().chain(review_requests) {
             let mut text = json!({
-                "jsonrpc":"2.0", "method":method, "id":method, "params":{"evidence":evidence}
+                "jsonrpc":"2.0", "method":method, "id":method, "params":params
             }).to_string();
             text.push_str(&" ".repeat(limit + 1 - text.len()));
             write_frame(&mut stream, &text).await.unwrap();
