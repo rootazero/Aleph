@@ -16,6 +16,25 @@ fn storage_error(error: impl std::fmt::Display) -> CanvasError {
     CanvasError::Internal(format!("canvas revision: {error}"))
 }
 
+async fn ensure_revisions_dir(dir: &std::path::Path) -> Result<(), CanvasError> {
+    // A cancelled mkdir may finish after deletion. Never recreate its parent.
+    match fs::create_dir(dir).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if fs::symlink_metadata(dir)
+                .await
+                .map_err(storage_error)?
+                .is_dir()
+            {
+                Ok(())
+            } else {
+                Err(storage_error("invalid revisions directory"))
+            }
+        }
+        Err(e) => Err(storage_error(e)),
+    }
+}
+
 fn filename(revision: u64, bytes: &[u8]) -> String {
     format!("{revision}-{:x}.json", Sha256::digest(bytes))
 }
@@ -80,18 +99,24 @@ impl CanvasStore {
         let mut entries = fs::read_dir(dir).await.map_err(storage_error)?;
         while let Some(entry) = entries.next_entry().await.map_err(storage_error)? {
             let name = entry.file_name();
-            let revision = name
-                .to_str()
-                .and_then(|n| n.split_once('-'))
-                .and_then(|(r, _)| r.parse::<u64>().ok())
-                .ok_or_else(|| storage_error("invalid revision filename"))?;
             let meta = entry.metadata().await.map_err(storage_error)?;
             if !meta.is_file() {
                 return Err(storage_error("invalid revision file"));
             }
+            // A staged write may still be active. Only published files count.
+            let name = name
+                .to_str()
+                .ok_or_else(|| storage_error("invalid revision filename"))?;
+            if crate::utils::atomic_write::is_staging_name(name) {
+                continue;
+            }
+            let revision = name
+                .split_once('-')
+                .and_then(|(r, _)| r.parse::<u64>().ok())
+                .ok_or_else(|| storage_error("invalid revision filename"))?;
             history.reserve(revision, meta.len())?;
             let bytes = fs::read(entry.path()).await.map_err(storage_error)?;
-            if name.to_str() != Some(&filename(revision, &bytes)) {
+            if name != filename(revision, &bytes) {
                 return Err(storage_error("revision digest mismatch"));
             }
             let doc: CanvasDoc = serde_json::from_slice(&bytes).map_err(storage_error)?;
@@ -171,7 +196,7 @@ impl CanvasStore {
         self.verify_assets(id, &history.assets).await?;
         let doc = current.clone();
         let dir = self.revisions_dir(id);
-        fs::create_dir_all(&dir).await.map_err(storage_error)?;
+        ensure_revisions_dir(&dir).await?;
         let path = dir.join(filename(revision, contents.as_bytes()));
         crate::utils::atomic_write::atomic_write_bytes_with_rename_guard(
             &path,
@@ -228,6 +253,65 @@ mod tests {
             title: "Next".into(),
             timeline: None,
         }]
+    }
+
+    #[test]
+    fn cancelled_directory_creation_cannot_recreate_deleted_canvas() {
+        let root = tempfile::tempdir().unwrap();
+        let canvas = root.path().join("canvas");
+        fs::create_dir(&canvas).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // Queue the filesystem operation behind a barrier until after deletion.
+            let (release, wait) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || wait.recv().unwrap());
+            let dir = canvas.join("revisions");
+            let mut create = Box::pin(super::ensure_revisions_dir(&dir));
+            std::future::poll_fn(|cx| {
+                assert!(std::future::Future::poll(create.as_mut(), cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            drop(create);
+            fs::remove_dir_all(&canvas).unwrap();
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+        });
+        drop(runtime);
+        assert!(!canvas.exists());
+    }
+
+    #[tokio::test]
+    async fn staging_exemption_requires_exact_name_and_regular_file() {
+        let root = tempfile::tempdir().unwrap();
+        let store = CanvasStore::new(root.path().into());
+        let id = &store.create(None, None, None).await.unwrap().id;
+        store.retain_revision(id, 1).await.unwrap();
+        let dir = store.revisions_dir(id);
+        for name in [
+            ".aleph_atomic_12345.tmp",
+            ".aleph_atomic_1234567.tmp",
+            ".aleph_atomic_1234-6.tmp",
+            ".aleph_atomic_123456.tmp.json",
+            "aleph_atomic_123456.tmp",
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, b"{").unwrap();
+            assert!(store.retained_revision(id, 1).await.is_err(), "{name}");
+            fs::remove_file(path).unwrap();
+        }
+        let path = dir.join(".aleph_atomic_aB1234.tmp");
+        fs::create_dir(&path).unwrap();
+        assert!(store.retain_revision(id, 1).await.is_err());
+        #[cfg(unix)]
+        {
+            fs::remove_dir(&path).unwrap();
+            std::os::unix::fs::symlink(store.doc_path(id), &path).unwrap();
+            assert!(store.retained_revision(id, 1).await.is_err());
+        }
     }
 
     #[tokio::test]
@@ -315,7 +399,27 @@ mod tests {
             )
             .await
             .unwrap();
+        let partial = tempfile::Builder::new()
+            .prefix(".aleph_atomic_")
+            .suffix(".tmp")
+            .tempfile_in(store.revisions_dir(id))
+            .unwrap();
+        fs::write(partial.path(), b"{").unwrap();
+        drop(store);
+        let store = CanvasStore::new(root.path().into());
         assert_eq!(store.retained_revision(id, 2).await.unwrap(), selected);
+        let next = store.retain_revision(id, 3).await.unwrap();
+        let orphan = store.put_asset(id, "image/png", b"unused").await.unwrap();
+        let unused = path.with_file_name(orphan);
+        fs::File::open(&unused)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(7200))
+            .unwrap();
+        store.apply(id, 3, rename(), None).await.unwrap();
+        assert!(!unused.exists());
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(fs::read(partial.path()).unwrap(), b"{");
+        assert_eq!(store.retained_revision(id, 3).await.unwrap(), next);
         fs::write(&path, b"bad").unwrap();
         assert!(store.retained_revision(id, 2).await.is_err());
         fs::remove_file(&path).unwrap();

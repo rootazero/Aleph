@@ -20,6 +20,18 @@ use std::path::Path;
 use tokio::fs;
 use tracing::warn;
 
+const STAGING_PREFIX: &str = ".aleph_atomic_";
+const STAGING_SUFFIX: &str = ".tmp";
+const STAGING_RANDOM_LEN: usize = 6;
+
+pub(crate) fn is_staging_name(name: &str) -> bool {
+    name.strip_prefix(STAGING_PREFIX)
+        .and_then(|rest| rest.strip_suffix(STAGING_SUFFIX))
+        .is_some_and(|random| {
+            random.len() == STAGING_RANDOM_LEN && random.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+}
+
 #[cfg(test)]
 tokio::task_local! {
     pub(crate) static INTERRUPT_BEFORE_RENAME: std::path::PathBuf;
@@ -62,8 +74,9 @@ pub(crate) async fn atomic_write_bytes_with_rename_guard<G: Send + 'static>(
     })?;
 
     let tmp = tempfile::Builder::new()
-        .prefix(".aleph_atomic_")
-        .suffix(".tmp")
+        .prefix(STAGING_PREFIX)
+        .rand_bytes(STAGING_RANDOM_LEN)
+        .suffix(STAGING_SUFFIX)
         .tempfile_in(parent)
         .map_err(|e| AlephError::ConfigError {
             message: format!("Failed to create temp file: {e}"),
