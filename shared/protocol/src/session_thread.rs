@@ -75,6 +75,9 @@ pub struct HistoryWindow {
 /// A request and its delivery can repeat this snapshot on different pages.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryToolCall {
+    /// Canonical request row shared by both pages of a uniquely resolved execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_row_id: Option<String>,
     pub run_id: String,
     pub call_id: String,
     pub name: String,
@@ -867,6 +870,18 @@ mod last_run_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn legacy_history_tool_call_round_trips_without_a_request_row() {
+        let legacy = serde_json::json!({
+            "run_id": "original-run", "call_id": "call-1", "name": "file_edit",
+            "status": "unknown", "observed_through": 5, "duration_ms": 7,
+            "delivery_missing": false,
+        });
+        let call: super::HistoryToolCall = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(call.request_row_id, None);
+        assert_eq!(serde_json::to_value(call).unwrap(), legacy);
+    }
+
     #[test]
     fn directory_restricted_snapshot_has_no_path() {
         let snap: super::SessionSnapshot = serde_json::from_value(serde_json::json!({

@@ -354,6 +354,18 @@ impl<'a> ToolExecutionEvidence<'a> {
         })
     }
 
+    /// Bind the recorded request to the admitted root, independently of replay eligibility.
+    pub(crate) fn matches_root_target(&self, name: &str) -> bool {
+        self.tracked_root.is_some()
+            && !self.parked
+            && !self.denied
+            && self.attempt.is_some_and(|(attempt, _)| {
+                attempt.target.namespace == crate::capability::backend::TOOL_NAMESPACE
+                    && attempt.target.name == name
+                    && attempt.owner_generation.is_some()
+            })
+    }
+
     pub(crate) fn delivered(&self) -> bool {
         self.delivered
     }

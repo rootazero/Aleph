@@ -15,6 +15,8 @@
 mod answers;
 pub mod feedback;
 mod history_feedback;
+#[cfg(test)]
+mod tool_history_tests;
 pub(super) use answers::stamped_answer;
 
 use std::collections::{HashMap, HashSet};
@@ -363,110 +365,161 @@ fn history_outcome_without_reply(
 
 type HistoryCallKey<'a> = (TurnId, &'a str);
 
+#[derive(Default)]
 struct HistoryCall<'a> {
-    run_id: &'a str,
-    name: &'a str,
+    request: Option<(&'a str, &'a str)>,
     result: Option<&'a ToolOutput>,
+    evidence: crate::session::tool_execution::ToolExecutionEvidence<'a>,
+    child: bool,
+    unique_delivery: bool,
 }
 
-/// Index the active log once. A delivery can appear in a different run from
-/// its request after repair, so only the request establishes the display run.
-fn history_tool_calls(
-    snapshot: &crate::session::store::RecoveryEvents,
-    page_rows: &HashSet<EventSeq>,
-) -> HashMap<EventSeq, HistoryToolCall> {
-    use super::chat_presentation::{safe_tool_address, MAX_PRESENTATION_BYTES};
-    use crate::exec::masker::{mask_presentation, SecretMasker};
-    use crate::session::tool_execution::{
-        self, ToolExecutionEvidence, ToolExecutionSettlement, ToolExecutionState,
-    };
+pub(super) struct HistoryToolSource<'a> {
+    pub(super) request_row_id: Option<String>,
+    pub(super) run_id: &'a str,
+    pub(super) call_id: &'a str,
+    pub(super) name: &'a str,
+    pub(super) result: Option<&'a ToolOutput>,
+    pub(super) state: crate::session::tool_execution::ToolExecutionState,
+    delivery_missing: bool,
+}
 
-    let events = &snapshot.events;
-    let observed_through = events.last().map_or(0, |record| record.seq);
-    let masker = SecretMasker::new();
+/// Resolve both rows against the entire active log, even for a one-row page.
+/// Only the request establishes the run, since repair can deliver in another run.
+pub(super) fn history_tool_sources<'a>(
+    canonical: &'a str,
+    snapshot: &'a crate::session::store::RecoveryEvents,
+    page_rows: &HashSet<EventSeq>,
+) -> impl Iterator<Item = (EventSeq, HistoryToolSource<'a>)> + 'a {
+    use super::chat_presentation::safe_tool_address;
+    use crate::session::tool_execution::{self, ToolExecutionSettlement, ToolExecutionState};
 
     let mut run = None;
     let mut calls = HashMap::<HistoryCallKey<'_>, HistoryCall<'_>>::new();
-    let mut evidence = HashMap::<HistoryCallKey<'_>, ToolExecutionEvidence<'_>>::new();
-    let mut children = HashSet::new();
+    let mut addresses = HashMap::new();
     let mut sources = HashMap::new();
-    for record in events {
-        if let Some(key) = tool_execution::call_key(&record.event) {
-            evidence
-                .entry(key)
-                .or_default()
-                .observe(record.seq, &record.event);
+    let mut previous = 0;
+    let mut ordered = true;
+    for record in &snapshot.events {
+        ordered &= record.seq > previous;
+        previous = record.seq;
+        match &record.event {
+            SessionEvent::RunStarted { run_id, .. } => run = Some(run_id.as_str()),
+            SessionEvent::RunFinished { run_id, .. } if run == Some(run_id.as_str()) => run = None,
+            _ => {}
         }
-        if let SessionEvent::ToolExecutionTracked {
-            key,
-            parent: Some(_),
-            ..
-        } = &record.event
-        {
-            children.insert((key.turn_id, key.call_id.as_str()));
-        }
-        let key = match &record.event {
-            SessionEvent::RunStarted { run_id, .. } => {
-                run = Some(run_id.as_str());
-                continue;
-            }
-            SessionEvent::RunFinished { run_id, .. } => {
-                if run == Some(run_id.as_str()) {
-                    run = None;
-                }
-                continue;
-            }
-            SessionEvent::ToolCallRequested {
-                turn_id,
-                call_id,
-                name,
-                ..
-            } => {
-                let Some(run_id) = run else { continue };
-                let key = (*turn_id, call_id.as_str());
-                calls.entry(key).or_insert(HistoryCall {
-                    run_id,
-                    name,
-                    result: None,
-                });
-                key
-            }
-            SessionEvent::ToolResult {
-                turn_id,
-                call_id,
-                output,
-                ..
-            } => {
-                let key = (*turn_id, call_id.as_str());
-                if let Some(call) = calls.get_mut(&key) {
+        let Some(key) = tool_execution::call_key(&record.event) else {
+            continue;
+        };
+        let call = calls.entry(key).or_default();
+        let evidence = &mut call.evidence;
+        // Check the settlement before observing delivery. A later settlement cannot
+        // repair the ordering, and a second delivery invalidates both candidates.
+        match &record.event {
+            SessionEvent::ToolResult { output, .. } => {
+                call.unique_delivery = !evidence.delivered()
+                    && matches!(
+                        evidence.recovery_state(false),
+                        ToolExecutionState::Settled(ToolExecutionSettlement::Succeeded)
+                    );
+                if call.request.is_some() {
                     call.result = Some(output);
                 }
-                key
             }
             SessionEvent::ToolError {
-                turn_id, call_id, ..
-            } => (*turn_id, call_id.as_str()),
+                delivery_unavailable,
+                ..
+            } => {
+                call.unique_delivery = !delivery_unavailable
+                    && !evidence.delivered()
+                    && matches!(
+                        evidence.recovery_state(false),
+                        ToolExecutionState::Settled(
+                            ToolExecutionSettlement::Failed
+                                | ToolExecutionSettlement::ReadOnlyFailed
+                        )
+                    );
+            }
+            _ => {}
+        }
+        evidence.observe(record.seq, &record.event);
+        match &record.event {
+            SessionEvent::ToolExecutionTracked {
+                parent: Some(_), ..
+            } => {
+                call.child = true;
+                continue;
+            }
+            SessionEvent::ToolCallRequested { name, .. } => {
+                let Some(run_id) = run else { continue };
+                // Preserve the first display snapshot, but never use it as proof of uniqueness.
+                call.request.get_or_insert((run_id, name));
+                addresses
+                    .entry((run_id, key.1))
+                    .and_modify(|unique| *unique = false)
+                    .or_insert(true);
+            }
+            SessionEvent::ToolResult { .. } | SessionEvent::ToolError { .. } => {}
             _ => continue,
-        };
+        }
         if page_rows.contains(&record.seq) {
             sources.insert(record.seq, key);
         }
     }
 
-    sources
-        .into_iter()
-        .filter_map(|(seq, key)| {
-            let call = calls.get(&key)?;
-            let call_id = key.1;
-            if children.contains(&key)
-                || !safe_tool_address(call.run_id)
-                || !safe_tool_address(call_id)
-            {
-                return None;
-            }
-            let evidence = evidence.get(&key)?;
-            let state =
-                evidence.recovery_state(snapshot.retired_tool_executions.contains(key.0, key.1));
+    sources.into_iter().filter_map(move |(seq, key)| {
+        let call = calls.get(&key)?;
+        let (run_id, name) = call.request?;
+        let call_id = key.1;
+        if call.child || !safe_tool_address(run_id) || !safe_tool_address(call_id) {
+            return None;
+        }
+        let evidence = &call.evidence;
+        let state =
+            evidence.recovery_state(snapshot.retired_tool_executions.contains(key.0, key.1));
+        let request_row_id = evidence
+            .request()
+            .filter(|_| {
+                ordered
+                    && !canonical.is_empty()
+                    && addresses.get(&(run_id, call_id)) == Some(&true)
+                    && call.unique_delivery
+                    && matches!(state, ToolExecutionState::Settled(_))
+                    && safe_tool_address(name)
+                    && evidence.matches_root_target(name)
+            })
+            .map(|request| crate::session::projection::row_id(canonical, request));
+        Some((
+            seq,
+            HistoryToolSource {
+                request_row_id,
+                run_id,
+                call_id,
+                name,
+                result: call.result,
+                state,
+                delivery_missing: (evidence.delivered()
+                    || matches!(state, ToolExecutionState::Settled(_)))
+                    && !evidence.delivery_available(),
+            },
+        ))
+    })
+}
+
+fn history_tool_calls(
+    canonical: &str,
+    snapshot: &crate::session::store::RecoveryEvents,
+    page_rows: &HashSet<EventSeq>,
+) -> HashMap<EventSeq, HistoryToolCall> {
+    use super::chat_presentation::{safe_tool_address, MAX_PRESENTATION_BYTES};
+    use crate::exec::masker::{mask_presentation, SecretMasker};
+    use crate::session::tool_execution::{ToolExecutionSettlement, ToolExecutionState};
+
+    let observed_through = snapshot.events.last().map_or(0, |record| record.seq);
+    let masker = SecretMasker::new();
+    history_tool_sources(canonical, snapshot, page_rows)
+        .map(|(seq, call)| {
+            let state = call.state;
             let status = match state {
                 ToolExecutionState::Legacy
                 | ToolExecutionState::Unknown
@@ -496,11 +549,12 @@ fn history_tool_calls(
                 serde_json::to_vec(body)
                     .map_or(true, |encoded| encoded.len() > MAX_PRESENTATION_BYTES)
             });
-            Some((
+            (
                 seq,
                 HistoryToolCall {
+                    request_row_id: call.request_row_id.filter(|_| !presentation_omitted),
                     run_id: call.run_id.into(),
-                    call_id: call_id.into(),
+                    call_id: call.call_id.into(),
                     name: if safe_tool_address(call.name) {
                         call.name
                     } else {
@@ -509,10 +563,7 @@ fn history_tool_calls(
                     .into(),
                     status,
                     observed_through,
-                    delivery_missing: presentation_omitted
-                        || ((evidence.delivered()
-                            || matches!(state, ToolExecutionState::Settled(_)))
-                            && !evidence.delivery_available()),
+                    delivery_missing: presentation_omitted || call.delivery_missing,
                     duration_ms,
                     presentation: if presentation_omitted {
                         None
@@ -520,7 +571,7 @@ fn history_tool_calls(
                         presentation
                     },
                 },
-            ))
+            )
         })
         .collect()
 }
@@ -1514,7 +1565,7 @@ pub async fn handle_history(
                             )
                         });
                         if !page_tool_rows.is_empty() {
-                            tool_calls = history_tool_calls(&snapshot, &page_tool_rows);
+                            tool_calls = history_tool_calls(&canonical, &snapshot, &page_tool_rows);
                         }
                         let last = crate::gateway::session_snapshot::last_run_from_recovery_events(
                             &snapshot,
