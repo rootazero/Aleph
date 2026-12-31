@@ -158,7 +158,7 @@ python3 -B qa/sandbox/community_live.py --server "$SERVER" --cli "$CLI" --provid
 
 ### 首次采集与只读复查
 
-在任务树根用 Windows 原生 PowerShell 7、普通交互账户和仓库支持的 Python。先核实同版安装和摘要，`$server` 指向安装中的 `bin\aleph-server.exe`，`$qa` 是任务树 `target\qa` 下本轮私有证据目录。将本次进程的 `TEMP`、`TMP`、`TMPDIR` 指向另一个已授权的私有临时工作区。以下直接采集和下一节的 `Policy` 二选一，首次运行前不预热。
+在任务树根用 Windows 原生 PowerShell 7、普通交互账户和仓库支持的 Python。先核实同版安装和摘要，`$server` 指向安装中的 `bin\aleph-server.exe`，`$qa` 是任务树 `target\qa` 下本轮私有证据目录。将本次进程的 `TEMP`、`TMP`、`TMPDIR` 指向另一个已授权的私有临时工作区。优先使用短路径，证据目录可另放。以下直接采集和下一节的 `Policy` 二选一，首次运行前不预热。
 
 ```powershell
 $out = Join-Path $qa ('policy-' + [guid]::NewGuid().ToString('N'))
@@ -170,9 +170,11 @@ $inspectExit = $LASTEXITCODE
 
 [policy](../../qa/sandbox/shell_interaction.py) 默认并行运行本机 Desktop IPC 命名管道和独立的配对 Web Gateway，标准构建即可。`--gateway-only` 仅辅助定位。先核对 `scope=dual_transport`，再按组和入口核对 `turns`，每端 plan、ask、auto、full 及 global、agent、ingress 三种受限 full，共 14 回合。逐次核对 `desktop_tcp_samples` 的 8 次采样均为零，另查未绑定拒绝、`live_changes`、`approval_checks`、审批次数、真实落点和拒绝零写入。采样耗时与命令耗时分开。旧 macOS 首轮的 `shell_policy_launch_failed` 和已完成列表顺序无法确定失败端，受控故障只验证分类。
 
+Windows [审批夹具](../../qa/nsh_panel_gateway.py) 把转义后的绝对落点写进 `Add-Content`。`ask` 的完整命令超过 [200 字符](../../src/sandbox/exec_approval/action.rs)时，夹具在安排模型响应前报 `shell_policy_command_too_long`，不能据此认定产品拒绝审批。缩短私有临时根后换新输出目录。矩阵为两版 QA 在短 `-WorkRoot` 下逐样本创建临时目录并设置上述三个变量。
+
 按以下顺序读[证据](../../qa/sandbox/policy_evidence.py)。
 
-1. `inspect-policy` 只读，不重放。`result=complete` 且退出 0 表示成功终态、回执与事件一致，仍要核对入口范围。其余非零，保留采集退出码。看 `complete_lines`、各端 `last`、`unfinished`。`missing_events` 包括只有历史 `policy.json` 的情况，仍可直接读旧字段。`truncated` 表示末行未写完，`invalid_event`、`sequence_gap`、`unknown_version` 或 `invalid_receipt` 要保留原件查证。强杀可能仅留下日志，最后开始的动作不能直接判作根因。
+1. `inspect-policy` 只读，不重放。`result=complete` 且退出 0 表示成功终态、回执与事件一致，仍要核对入口范围。其余非零，保留采集退出码。摘要仅列 `result`、`complete_lines`、各端 `last`、`unfinished`。定位失败仍须直接读取 `policy.json` 的 `first_failure`（若有回执）。`missing_events` 包括只有历史 `policy.json` 的情况，仍可直接读旧字段。`truncated` 表示末行未写完，`invalid_event`、`sequence_gap`、`unknown_version` 或 `invalid_receipt` 要保留原件查证。强杀可能仅留下日志，最后开始的动作不能直接判作根因。
 2. `policy.events.jsonl` 每行最多 4096 字节。按 `version=1`、`run`、全局 `seq` 和单调 `elapsed_ns` 排序，在 `group` 内用 `origin`（`desktop_ipc`、`gateway_panel`）、`instance`、`attempt`、`request` 关联 `scenario`、`tier`、`denied_by`。未确定项可为空。`temperature` 按同实例请求首个 cold、后续 warm 区分。`first_install` 直接命令未指定时为空，矩阵首轮为真，不代表系统缓存已清空。`build_ref` 关联构建，准备早期可能没有摘要。
 3. `policy.json` 保留 `scope`、`status`、失败时的 `failure` 等兼容字段。`diagnostic_version=1` 新增 `build`、`attempts`、`events_sha256` 等。按 `first_failure` 找最早观察到的非清理失败，分读 `accompanying`、`cancellations`、`cleanup`，检查 `errors`、`error_count` 和 `truncated`。沿 `stage`、`state` 查准备、宿主、管道或监听、连接握手和配对、请求、审批、工具、历史、文件核验与清理。工具缺块 `missing_block`、`tool_error`、`invalid_json`、`missing_success`、`invalid_success` 和显式 `failure` 分开，只有布尔真表示工具成功。预期拒绝须结合场景判断。
 
@@ -208,10 +210,40 @@ python -B qa/sandbox/shell_interaction.py inspect-policy --out $out
 | `-Phase Verify -VerifyGroup Input` | [分组](../../qa/sandbox/windows_verify.py) 默认 `All`，可选 `Input`、`Metadata`、`Audit`、`Providers`、`Core`、`Projection`、`Server`、`Cli`、`Reference`、`Python`、`Full`。单跑 `Audit` 用 `-MetadataPath` 指定本根内 Metadata 产物，`Full` 自行生成。先审查工作树夹具，相关临时目录在任务树 `.worktrees/`。 |
 | `-Phase Cleanup` | 先保存脱敏证据和 SHA-256 清单到任务树 `.superpowers/verification/`。此阶段删除经过标记与权限检查的整个 `-Root`，不清理外部工作根。前后核对进程树、包目录、映射、临时配置、缓存和文件。另行只回收能证明属于本轮的新增项，新进程复查，遇联接或归属不明停止。 |
 
+### 生命周期与进程采样
+
+Windows [生命周期测试](../../qa/sandbox/release_lifecycle.py) 的原生、禁用及崩溃用例指定 `C:\Program Files\PowerShell\7\pwsh.exe`，用 `Start-Sleep` 本地等待后输出标记。参数仍为 `--network all`，无需访问外网，也不能证明断网策略。进程采样另从 `PATH` 调用 `pwsh`，超时 8 秒。
+
+[Gateway 冷启动](../../qa/sandbox/gateway_startup.py) 在连接成功时记 `ready_ms`，随后采样。Windows 候选每次发现后另取[进程快照](../../qa/channels/webhook_provider_lifecycle.py)（`powershell.exe` 调用 `Get-CimInstance Win32_Process`，超时 15 秒），检查 Core 在表中且没有直接子进程 `aleph-sandbox-provider.exe`。CIM 超时应记为采样失败，不能推断 Gateway 启动超时或 Provider 已启动。快照不覆盖两次采样之间的短命进程。
+
 ### 原生回收与社区准入
 
 - 旧虚拟机 PowerShell 空输出、`0xC0000142` 仍未确诊，不能据此指定 DLL。已定位的独立问题是强制退出可能跳过 init 的 AppContainer 配置回收。[Windows 驱动](../../crates/aleph-sandbox-provider/src/sandbox/platforms/windows/driver.rs) 保留 init 进程句柄，[InitProfileGuard](../../crates/aleph-sandbox-provider/src/sandbox/windows_init/imp/app_container.rs) 先确认进程退出，再按 PID、创建时间和本次 nonce 绑定身份，核对映射 `DisplayName` 后才删除。映射已消失可收束，仍存在但缺少标记或不匹配时记录警告 `unverified init profile ownership`，保留现场，不按名称批量删除。Job Object 归零、管道 EOF 和配置回收分别核验。
-- 社区 `entry has an untrusted owner` 与 `unverified PE import` 分别检查[文件归属](../../src/security/windows_trust.rs)和[导入限制](../../src/sandbox/community/executable.rs)。原始 Rust 对端若引入 `api-ms-win-core-synch-l1-2-0.dll`，核对 Core 的实际拒绝回执。`negative_import_ok` 只证明负例，不能抵销原始兼容失败。仅导入 `KERNEL32.dll` 的 QA 对端不能证明已部署容器或虚拟机。换用可信合规构建后按[本机管理](#社区沙箱管理)重新验证授权。默认原生，仅确认无绑定才走原生，失效绑定拒绝。遵循[社区命令计时](#社区命令计时)，只有真实人工等待可暂停，首写前复核授权、工作目录和策略根。
+- 主动终止 Provider 本身可能跳过守卫并遗留映射。即使已核对崩溃用例非零退出、无成功标记、连接关闭或 Windows 指定的退出码 15 错误，以及 Provider 进程消失，也须另查映射。故障测试前后只读比对当前账户的 AppContainer `Mappings`、包目录与进程树。按本轮 init 的 PID、创建时间和 nonce 核对名称、SID 与 `DisplayName`，确认进程已退出。发现残留先保留脱敏证据，身份不明时停止清理，不能仅凭 `aleph-sandbox-` 前缀或 PID 删除。
+- 社区 `entry has an untrusted owner` 与 `unverified PE import` 分别检查[文件归属](../../src/security/windows_trust.rs)和[导入限制](../../src/sandbox/community/executable.rs)。逐个核对 `dumpbin` 实际导入、对端摘要和四组回执（直登、插件各走两端）。原始 Rust 对端若导入 `api-ms-win-core-synch-l1-2-0.dll`，须见四组均在 `install` 返回 `PeerRejected`、`unverified_pe_import`，且 `live=1`、`admission=core_unverified_pe_import`。`negative_import_ok=true` 只证明负例，原始兼容及阶段总结果仍失败。若实际导入不同，按真实准入结果记录。仅导入 `KERNEL32.dll` 的合规 C 对端独立检查 `admission=accepted`，通过也不能证明已部署容器或虚拟机。换用可信合规构建后按[本机管理](#社区沙箱管理)重新验证授权。默认原生，仅确认无绑定才走原生，失效绑定拒绝。遵循[社区命令计时](#社区命令计时)，只有真实人工等待可暂停，首写前复核授权、工作目录和策略根。
+
+#### 复查 C 对端观测文件
+
+每个对端独占新目录。[C 夹具](../../qa/sandbox/community_process_windows.c) 先独占新建 `observation.tmp`，写完并关闭句柄后才用 `MoveFileW` 发布 `pid`、`hello`、`request` 或 `cancelled`，不覆盖同名文件。读者只打开最终名称，空 `hello` 合法。
+
+在已配置 x64 MSVC 的 Git Bash 中，从任务树根用私有 `target/qa` 下的新目录运行[时序探针](../../qa/sandbox/test_community_process_windows.c)。首次应退出 0，重复发布应退出 2、保留原 `pid` 和未发布的暂存内容。探针使用 CRT，PE 导入仍检查 Community 阶段的实际对端。
+
+```bash
+(
+  set -e
+  d=$(mktemp -d target/qa/observe-XXXXXXXX)
+  cd "$d"
+  export TMP=$(pwd -W) TEMP=$(pwd -W) MSYS2_ARG_CONV_EXCL='*'
+  cl.exe /nologo /W4 /WX /O2 /Feprobe.exe ../../../qa/sandbox/test_community_process_windows.c
+  ./probe.exe
+  test ! -e observation.tmp
+  rc=0
+  ./probe.exe duplicate || rc=$?
+  test "$rc" = 2
+  printf 123 | cmp - pid
+  printf replacement | cmp - observation.tmp
+)
+```
 
 ## Shell safety / Shell 安全
 
@@ -276,9 +308,9 @@ The [terminal driver](../../crates/aleph-sandbox-provider/src/session/terminal.r
 
 The default [Shell resolver](../../src/utils/shell.rs) checks PATH and standard install locations for PowerShell 7, Windows PowerShell and then `cmd.exe`, skipping WindowsApps aliases. For a wrapped PowerShell script over 8 KiB, the reader consumes an exact UTF-8 byte count and rejects a short read. This script transport provides no interactive terminal.
 
-Windows 令牌沙箱中的 PowerShell 若未定位到进程的工作目录，启动脚本会把该目录映射到进程内的 `Aleph:` 驱动器，再执行相对路径命令。若 `pwsh.exe` 在 AppContainer 中使用的包临时目录缺失，启动器会为本次执行提供只读的临时盘根目录。父进程持有外层临时目录，以便强制取消后清理。其他驱动器初始化错误仍会返回。[Windows 管道测试](../../crates/aleph-sandbox-provider/tests/windows_input.rs)在强制启用 AppContainer 的条件下验证多行输入和 EOF。该测试只覆盖进程管道，Windows 仍不发布可写 PTY。
+Windows 令牌沙箱中的 PowerShell 若未定位到进程的工作目录，启动脚本会把该目录映射到进程内的 `Aleph:` 驱动器，再执行相对路径命令。AppContainer 启动时，[驱动](../../crates/aleph-sandbox-provider/src/sandbox/platforms/windows/driver.rs)用本次私有目录补齐缺失或空的 `LOCALAPPDATA`。对 `pwsh.exe` 还补齐 `USERPROFILE`，并将 `TEMP`、`TMP` 设为本次私有目录。两个配置键各自忽略大小写匹配，优先取键名字典序最前的非空值。若 `pwsh.exe` 的包临时目录缺失，init 另建嵌套根，改写目标的 `LOCALAPPDATA`，仅为枚举向包 SID 授予该 `AC\Temp` 目录的读权限。Provider 持有外层目录以便取消后清理。其他驱动器初始化错误仍会返回。[Windows 管道测试](../../crates/aleph-sandbox-provider/tests/windows_input.rs)在强制启用 AppContainer 的条件下验证多行输入和 EOF。该测试只覆盖进程管道，Windows 仍不发布可写 PTY。
 
-When PowerShell starts outside the process working directory in the Windows token sandbox, the prologue mounts the working directory on the process-local Aleph drive. If the AppContainer package temp directory is missing for `pwsh.exe`, the launcher gives the package read access to a per-run temp drive root. The parent owns the enclosing directory for cleanup after forced cancellation. Other drive initialization errors remain visible. The Windows test covers multiline input and EOF through process pipes under mandatory AppContainer isolation. Windows offers no writable PTY.
+When PowerShell starts outside the process working directory in the Windows token sandbox, the prologue mounts the working directory on the process-local Aleph drive. For AppContainer launches the driver fills a missing or empty `LOCALAPPDATA` with a private per-run directory. For `pwsh.exe` it also fills `USERPROFILE` if needed and sets `TEMP` and `TMP` to the private directory. For each profile key, the lexicographically first case-insensitive match with a nonempty value wins. For `pwsh.exe` with a missing package temp directory, init redirects the target’s `LOCALAPPDATA` to a nested root and grants the package SID read access to `AC\Temp` for drive enumeration. The Provider holds the outer directory for cleanup after cancellation. Other drive initialization errors remain visible. The Windows test covers multiline input and EOF through process pipes under mandatory AppContainer isolation. Windows offers no writable PTY.
 
 Windows 配置启用作业对象时，取消或超时会先请求终止整棵进程树。Provider 等待包装进程退出并核对作业中的活动进程数归零，然后完成管道排空。核验失败时不确认回收。
 
@@ -623,15 +655,19 @@ capability SIDs. / `sandbox-init-windows` 按下列顺序尝试已配置的档�
 
 1. **AppContainer** (SP-6, shipped 2026-05-20): per-execution unique
    profile via `CreateAppContainerProfile`; capability SIDs derived
-   from `SandboxCapabilities.network` (`internetClient`/
-   `privateNetworkClientServer` for `AllowAll`; nothing for `None`);
+   from `SandboxCapabilities.network`. `AllowAll` uses the individual capability
+   SIDs `internetClient` (`S-1-15-3-1`) and `privateNetworkClientServer`
+   (`S-1-15-3-3`). Group SIDs are excluded. `None` passes an empty list. The profile
+   retains the SIDs through process creation and releases them on drop.
+   Launch uses
    `CreateProcessW` with `EXTENDED_STARTUPINFO_PRESENT` +
    `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`. The target runs in
    an AppContainer with capability-gated resource access. The Windows
    native control observed `TokenIsAppContainer=1` with Low IL (`4096`).
    The launcher deletes the profile after `wait`. An AppContainer setup
    failure falls through to tier 2 unless `require_app_container=true`.
-   / 目标在 AppContainer 内按能力访问资源。Windows 原生对照实测
+   / 目标在 AppContainer 内按能力访问资源。`AllowAll` 使用上述两个独立能力 SID，
+   不使用组 SID。配置持有它们直至创建进程完成，销毁时释放。`None` 传空列表。Windows 原生对照实测
    `TokenIsAppContainer=1`，完整性级别为 Low（`4096`）。启动器在回收后删除
    配置。建立失败时回退到第二档，`require_app_container=true` 则拒绝执行。
 2. **Restricted token + Low IL** (SP-3a, shipped 2026-05-20):
