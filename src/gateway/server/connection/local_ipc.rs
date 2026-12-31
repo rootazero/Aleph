@@ -172,7 +172,7 @@ async fn serve_peer(
                 max_inflight_requests: MAX_INFLIGHT,
             },
             system_hello::subject_for(&store, OWNER_USER_ID),
-            &[super::V1_FEATURES, &[Feature::DesktopLongHistory]].concat(),
+            &super::v1_features(state.middleware_chain.selection_methods_mounted(), true),
             crate::Config::first_ai_required(),
         )
     } else {

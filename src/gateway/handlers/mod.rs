@@ -375,6 +375,7 @@ type VoiceHandlerFn = Arc<
 
 enum RegisteredHandler {
     Plain(HandlerFn),
+    ChatSendWithEngine(HandlerFn),
     Placeholder(HandlerFn),
     Voice(VoiceHandlerFn),
     Fallback(i32, &'static str),
@@ -1440,6 +1441,18 @@ impl HandlerRegistry {
         );
     }
 
+    /// Mount the execution engine's `chat.send`, which accepts structured workspace feedback.
+    pub fn register_engine_chat_send<F, Fut>(&mut self, handler: F)
+    where
+        F: Fn(JsonRpcRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = JsonRpcResponse> + Send + 'static,
+    {
+        self.handlers.insert(
+            "chat.send".to_string(),
+            RegisteredHandler::ChatSendWithEngine(Arc::new(move |req| Box::pin(handler(req)))),
+        );
+    }
+
     pub(crate) fn register_with_voice_context<F, Fut>(&mut self, method: &str, handler: F)
     where
         F: Fn(JsonRpcRequest, voice_turn::VoiceRequestContext) -> Fut + Send + Sync + 'static,
@@ -1548,6 +1561,9 @@ impl HandlerRegistry {
                             .await
                             .unwrap_or_else(unavailable),
                     }
+                }
+                Some(RegisteredHandler::ChatSendWithEngine(handler)) => {
+                    handler(request.clone()).await
                 }
                 Some(RegisteredHandler::Plain(handler)) => match panel_context {
                     Some(context) if panel_capabilities::is_context_method(&request.method) => {
@@ -1706,19 +1722,17 @@ impl HandlerRegistry {
     }
 
     pub(crate) fn selection_methods_mounted(&self) -> bool {
-        [
-            "chat.send",
-            "chat.history",
-            "workbench.list",
-            "workbench.get",
-        ]
-        .iter()
-        .all(|method| {
-            matches!(
-                self.handlers.get(*method),
-                Some(RegisteredHandler::Plain(_))
-            )
-        })
+        matches!(
+            self.handlers.get("chat.send"),
+            Some(RegisteredHandler::ChatSendWithEngine(_))
+        ) && ["chat.history", "workbench.list", "workbench.get"]
+            .iter()
+            .all(|method| {
+                matches!(
+                    self.handlers.get(*method),
+                    Some(RegisteredHandler::Plain(_))
+                )
+            })
     }
 
     /// Check if a method is registered
@@ -2059,21 +2073,51 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn chat_send_dispatch_uses_the_current_registration() {
+        let mut registry = HandlerRegistry::empty();
+        let request =
+            JsonRpcRequest::with_id("chat.send", Some(json!({"message": "hello"})), json!(1));
+        registry.register_engine_chat_send(|req| async move {
+            JsonRpcResponse::success(req.id, json!("engine"))
+        });
+        assert_eq!(
+            registry.handle(&request).await.result,
+            Some(json!("engine"))
+        );
+        registry.register("chat.send", |req| async move {
+            JsonRpcResponse::success(req.id, req.params.unwrap()["message"].clone())
+        });
+        assert_eq!(registry.handle(&request).await.result, Some(json!("hello")));
+    }
+
     #[test]
     fn selection_methods_require_real_chat_and_catalog_handlers() {
+        let handler = |req: JsonRpcRequest| async move {
+            JsonRpcResponse::success(req.id, serde_json::Value::Null)
+        };
         let mut registry = HandlerRegistry::new();
-        for method in [
-            "workbench.list",
-            "workbench.get",
-            "chat.send",
-            "chat.history",
-        ] {
-            assert!(!registry.selection_methods_mounted());
-            registry.register(method, |req| async move {
-                JsonRpcResponse::success(req.id, serde_json::Value::Null)
-            });
+        for method in ["workbench.list", "workbench.get", "chat.history"] {
+            registry.register(method, handler);
         }
+        assert!(!registry.selection_methods_mounted());
+        registry.register("chat.send", handler);
+        assert!(!registry.selection_methods_mounted());
+        registry.register_engine_chat_send(handler);
         assert!(registry.selection_methods_mounted());
+        for method in ["workbench.list", "workbench.get", "chat.history"] {
+            assert!(registry.unregister(method));
+            assert!(!registry.selection_methods_mounted());
+            registry.register(method, handler);
+            assert!(registry.selection_methods_mounted());
+        }
+        registry.register("chat.send", handler);
+        assert!(!registry.selection_methods_mounted());
+        registry.register_engine_chat_send(handler);
+        assert!(registry.unregister("chat.send"));
+        assert!(!registry.selection_methods_mounted());
+        registry.register("chat.send", handler);
+        assert!(!registry.selection_methods_mounted());
     }
 
     #[test]

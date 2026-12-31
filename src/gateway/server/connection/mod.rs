@@ -950,6 +950,54 @@ fn v1_trace_reads_are_limited_to_one_settled_thought_run() {
 }
 
 #[test]
+fn selection_hello_requires_live_methods_on_both_transports() {
+    use aleph_protocol::system_hello::{Feature::*, HelloLimits};
+    for mounted in [false, true] {
+        for desktop in [false, true] {
+            for requested in [false, true] {
+                let mut features = vec![
+                    WorkspaceV1,
+                    WorkspaceCatalogV1,
+                    WorkspaceCatalogV2,
+                    LiveEvents,
+                    ChatTranscript,
+                    DesktopLongHistory,
+                ];
+                if requested {
+                    features.push(WorkspaceSelectionV2);
+                }
+                let params = serde_json::json!({
+                    "protocol":{"major":1,"minor":0},
+                    "client":{"name":"test","version":"1","platform":"macos","ui_runtime":"nsh"},
+                    "features":features,
+                });
+                let (reply, granted) = crate::gateway::handlers::system_hello::negotiate(
+                    JsonRpcRequest::with_id("system.hello", Some(params), serde_json::json!(1)),
+                    "test".into(),
+                    HelloLimits {
+                        max_message_bytes: 1024,
+                        max_inflight_requests: 1,
+                    },
+                    None,
+                    &v1_features(mounted, desktop),
+                    false,
+                );
+                assert_eq!(
+                    reply.result.unwrap()["features"],
+                    serde_json::json!(granted)
+                );
+                assert_eq!(
+                    granted.contains(&WorkspaceSelectionV2),
+                    mounted && requested
+                );
+                assert_eq!(granted.contains(&DesktopLongHistory), desktop);
+                assert!(granted.contains(&WorkspaceCatalogV2));
+            }
+        }
+    }
+}
+
+#[test]
 fn workbench_catalog_v2_requires_both_base_features_on_each_transport() {
     use aleph_protocol::system_hello::{Feature::*, HelloLimits};
     for workspace in [false, true] {
@@ -1048,10 +1096,24 @@ pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
     aleph_protocol::system_hello::Feature::WorkspaceDocumentV1,
     aleph_protocol::system_hello::Feature::WorkspaceCatalogV1,
     aleph_protocol::system_hello::Feature::WorkspaceCatalogV2,
-    aleph_protocol::system_hello::Feature::WorkspaceSelectionV2,
     aleph_protocol::system_hello::Feature::WorkspaceTradeV1,
     aleph_protocol::system_hello::Feature::WorkspaceTradeTimeV1,
 ];
+
+fn v1_features(
+    selection_methods_mounted: bool,
+    desktop: bool,
+) -> Vec<aleph_protocol::system_hello::Feature> {
+    use aleph_protocol::system_hello::Feature;
+    let mut features = V1_FEATURES.to_vec();
+    if selection_methods_mounted {
+        features.push(Feature::WorkspaceSelectionV2);
+    }
+    if desktop {
+        features.push(Feature::DesktopLongHistory);
+    }
+    features
+}
 
 /// The event topics a v1 connection may receive once it negotiated
 /// `live_events`. This list only NARROWS: a frame must first pass the shared
