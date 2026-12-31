@@ -11,6 +11,7 @@
 
 mod assets;
 mod doc_io;
+mod revisions;
 pub mod selection;
 mod store;
 mod validate;

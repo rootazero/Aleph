@@ -306,19 +306,10 @@ impl CanvasStore {
         // racing applies could publish in reverse revision order.
         let committed = guard.commit().await?;
         let new_revision = committed.revision;
-        // The committed batch is what defines "referenced" from here on —
-        // snapshot it while still inside the critical section, so the sweep
-        // below can never race a later apply's references.
-        let referenced: std::collections::HashSet<String> = committed
-            .shapes
-            .iter()
-            .flat_map(|s| s.asset_ids())
-            .map(str::to_string)
-            .collect();
         self.emit_updated(committed, &ops, actor.as_deref());
         // Orphan sweep in passing (assets.rs): best-effort — a failed sweep
         // must never fail the apply that already committed and announced.
-        if let Err(e) = self.sweep_assets_with(id, &referenced).await {
+        if let Err(e) = self.sweep_unreferenced_assets(id, committed).await {
             warn!(canvas = %id, error = %e,
                 "canvas: orphan asset sweep after apply failed");
         }

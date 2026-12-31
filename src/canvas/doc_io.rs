@@ -216,7 +216,7 @@ pub(super) async fn read(path: &Path) -> Result<Option<CanvasDoc>, CanvasError> 
 /// larger than the compact encoding — a gate that sized the compact form
 /// would let a document through that the read path then refuses, leaving a
 /// canvas file that cannot be loaded at all.
-fn serialize(doc: &CanvasDoc) -> Result<String, CanvasError> {
+pub(super) fn serialize(doc: &CanvasDoc) -> Result<String, CanvasError> {
     serde_json::to_string_pretty(doc)
         .map_err(|e| CanvasError::Internal(format!("failed to serialize canvas doc: {e}")))
 }
