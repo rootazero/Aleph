@@ -927,8 +927,12 @@ async function reviewFixture(width: number, fault?: "compose" | "configure" | "p
   const reviews = new Map<unknown, Option[][]>();
   const receipts = new Map<unknown, Params>();
   const compositions = new Map<string, Params>();
-  function collaborate() {
-    const versions = [...reviews.values()][0];
+  function collaborate(recompose = false) {
+    const [id, versions] = [...reviews.entries()][0];
+    if (recompose) {
+      const previous = compositions.get(`${id}:${versions.length}`)!;
+      compositions.set(`${id}:${versions.length + 1}`, { ...previous, appearance: previous.layout, layout: previous.appearance });
+    }
     versions.push(versions[versions.length - 1].map((option, i) => ({ ...option, decision: "keep",
       annotations: [...option.annotations, { id: `note${versions.length}-${i}`, anchor: { kind: "element", element_id: fault === "large" ? "box0" : "box" }, text: `Check spacing ${i}` }] })));
   }
@@ -974,8 +978,9 @@ async function reviewFixture(width: number, fault?: "compose" | "configure" | "p
         const selected = change.source as Params;
         if (change.op === "compose") {
           const { appearance, layout, behavior } = change;
-          const interaction = versions[versions.length - 1].find(option => option.source.canvas_id === (behavior as Params).canvas_id)?.interaction;
-          compositions.set(String(versions.length + 1), { appearance, layout, behavior, interaction });
+          const interaction = versions[versions.length - 1].find(option => option.source.canvas_id === (behavior as Params).canvas_id &&
+            option.source.revision === (behavior as Params).revision)?.interaction;
+          compositions.set(`${review_id}:${versions.length + 1}`, { appearance, layout, behavior, interaction });
         }
         versions.push(versions[versions.length - 1].map(option => {
           if (change.op === "compose") return option;
@@ -1006,7 +1011,7 @@ async function reviewFixture(width: number, fault?: "compose" | "configure" | "p
             sources: sources.map((option, i) => i === 1 ? { ...option, interaction } : option) } } };
           return state.delayPrototype ? waiting.then(() => reply) : reply;
         }
-        let derived = compositions.get(String(revision)) ?? null;
+        let derived = compositions.get(`${review_id}:${revision}`) ?? null;
         if (derived && state.wrongComposition === "appearance") derived = { ...derived, appearance: derived.layout };
         if (derived && state.wrongComposition === "layout") derived = { ...derived, layout: derived.appearance };
         if (derived && state.wrongComposition === "behavior") derived = { ...derived, behavior: sources[1].source };
@@ -2146,6 +2151,132 @@ for (const width of [390, 1320]) test(`design review compose three sources ${wid
   expect(sends.length).toBe(0);
 });
 
+for (const width of [390, 1320]) for (const recompose of [false, true]) {
+  test(`design review compose receipt stays visible ${width} recompose=${recompose}`, async () => {
+    const { app, state, collaborate, release, applies, reads, notify, writes } = await composeFixture(width);
+    const before = reads.length;
+    state.fault = "saving";
+    await app.press("Save combined design");
+    await app.waitUntil(() => applies.length === 2);
+    collaborate(recompose);
+    await notify("one");
+    state.fault = undefined;
+    release();
+    await app.waitUntil(() => app.shows("Review version · v3") || app.shows("Review version · v4"));
+    expect(reads.slice(before).map(read => read.revision)).toEqual(["3", "3", "3", "3"]);
+    await app.waitFor("Appearance · Option 1 · v1 · box");
+    await app.waitFor("Interaction · Option 3 · v2 · box");
+    await app.waitFor("Latest version");
+    await app.press("Latest version");
+    await app.waitFor("Review version · v4");
+    await app.waitFor(recompose ? "Appearance · Option 2 · v1 · box" : "Check spacing 0");
+    expect(reads.slice(before + 4).map(read => read.revision)).toEqual(["4", "4", "4", "4"]);
+    expect([applies.length, writes.length]).toEqual([2, 1]);
+  });
+}
+
+test("design review compose receipt survives late and overlapping notifications until explicit navigation", async () => {
+  const { app, state, collaborate, release, applies, reads, notify } = await composeFixture(390);
+  await app.press("Save combined design");
+  await app.waitFor("Combined design · Read only");
+  const before = reads.length;
+  state.fault = "reading";
+  await notify("one");
+  await app.waitUntil(() => reads.length === before + 1);
+  collaborate(true);
+  await notify("one");
+  state.fault = undefined;
+  release();
+  await app.waitFor("Latest version");
+  await app.waitFor("Appearance · Option 1 · v1 · box");
+  expect(reads.slice(before).map(read => read.revision)).toEqual(Array(8).fill("3"));
+  state.wrongComposition = "both";
+  await notify("one");
+  await app.waitFor("Could not verify this review. Refresh to try again.");
+  expect(app.shows("Combined design")).toBe(false);
+  state.wrongComposition = "";
+  await app.press("Refresh");
+  await app.waitFor("Appearance · Option 1 · v1 · box");
+  await app.type("label:Review version", "4");
+  await app.press("View version");
+  await app.waitFor("Appearance · Option 2 · v1 · box");
+  collaborate();
+  await notify("one");
+  await app.waitFor("Review version · v5");
+  expect(applies.length).toBe(2);
+});
+
+test("design review compose receipt retains option selection and hides revoked content", async () => {
+  const { app, state, collaborate, notify, applies, reads } = await composeFixture(390);
+  await app.press("Save combined design");
+  await app.waitFor("Combined design · Read only");
+  await app.press("Option 1");
+  await app.waitFor("Compose design");
+  const before = reads.length;
+  collaborate(true);
+  await notify("one");
+  await app.waitFor("Latest version");
+  expect(app.shows("Review version · v3")).toBe(true);
+  expect(app.shows("Combined design · Read only")).toBe(false);
+  expect(app.shows("Compose design")).toBe(false);
+  expect(reads.length).toBe(before + 4);
+  await app.press("Combined design");
+  await app.waitFor("Appearance · Option 1 · v1 · box");
+  state.fault = "denied";
+  await notify("one");
+  await app.waitFor("Refresh");
+  expect(app.shows("Combined design")).toBe(false);
+  expect(app.shows("Find offers")).toBe(false);
+  expect(app.shows("Latest version")).toBe(false);
+  state.fault = undefined;
+  await app.press("Refresh");
+  await app.waitFor("Review 1 · v4");
+  expect(applies.length).toBe(2);
+});
+
+test("design review compose receipt isolates review IDs and behavior revisions", async () => {
+  const { app, reviews, applies, notify, state, collaborate, reads } = await composeFixture(1320);
+  await app.press("Cancel composition");
+  const versions = [...reviews.values()][0];
+  const options = versions[1];
+  options[1] = { ...options[1], source: { ...options[2].source, revision: "1" },
+    interaction: { input: "box", action: "toggle", targets: ["match"] } };
+  await notify("one");
+  await app.waitFor("Compose design");
+  await app.press("Compose design");
+  await app.press("Use interaction");
+  await app.press("Option 1");
+  await app.press("Use appearance box");
+  await app.press("Option 2");
+  await app.press("Use layout box");
+  state.fault = "lost";
+  const before = reads.length;
+  await app.press("Save combined design");
+  await app.waitFor("Retry same request");
+  expect(reads.length).toBe(before);
+  reviews.set("other", versions.slice());
+  collaborate(true);
+  state.fault = undefined;
+  state.wrongComposition = "both";
+  await app.press("Retry same request");
+  await app.waitFor("Could not verify this review. Refresh to try again.");
+  expect(app.shows("Combined design")).toBe(false);
+  expect(reads.length).toBe(before + 4);
+  state.wrongComposition = "";
+  await app.press("Refresh");
+  await app.waitFor("Interaction · Option 3 · v2 · box");
+  await app.waitFor("label:Filter results");
+  await app.waitFor("Latest version");
+  expect(applies[2]).toEqual(applies[1]);
+  expect(reads.slice(before).map(read => read.revision)).toEqual(Array(8).fill("3"));
+  await app.press("Review list");
+  await app.waitFor("Review 2 · v3");
+  await app.press("Review 2 · v3");
+  await app.waitFor("Review version · v3");
+  expect(app.shows("Combined design")).toBe(false);
+  expect(applies.length).toBe(3);
+});
+
 test("design review compose handles cancellation, discarded sources and unconfigured behavior", async () => {
   const { app, applies } = await composeFixture(390);
   await app.press("Cancel composition");
@@ -2208,8 +2339,10 @@ test("design review compose lost receipt retries identical request and preserves
 });
 
 test("design review compose verifies every origin and interaction on readback without resubmitting", async () => {
-  const { app, state, applies } = await composeFixture(390);
+  const { app, state, applies, collaborate, reads } = await composeFixture(390);
+  const before = reads.length;
   for (const part of ["appearance", "layout", "behavior", "interaction", "both"]) {
+    if (part === "layout") collaborate(true);
     state.wrongComposition = part;
     await app.press(part === "appearance" ? "Save combined design" : "Refresh");
     await app.waitFor("Could not verify this review. Refresh to try again.");
@@ -2218,6 +2351,8 @@ test("design review compose verifies every origin and interaction on readback wi
   state.wrongComposition = "";
   await app.press("Refresh");
   await app.waitFor("Combined design · Read only");
+  await app.waitFor("Latest version");
+  expect(reads.slice(before).every(read => read.revision === "3")).toBe(true);
   expect(applies.length).toBe(2);
 });
 

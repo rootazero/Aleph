@@ -274,7 +274,6 @@ export function DesignReview(props: {
         sameInteraction(derived.interaction, change.interaction) && sameInteraction(behavior.interaction, change.interaction) &&
         sameSource(derived.appearance.source, change.appearance.source) && derived.appearance.element_id === change.appearance.element_id &&
         sameSource(derived.layout.source, change.layout.source) && derived.layout.element_id === change.layout.element_id);
-      index.set(-1);
       return;
     }
     const position = result.options.findIndex(option => sameSource(option.source, change.source));
@@ -297,8 +296,12 @@ export function DesignReview(props: {
     const retry = !!pending();
     busy.set(true);
     failed.set(false);
+    // Keep a composition receipt for revalidation until navigation or a new write.
+    if (!entry || request || follow || entry.review_id !== target?.review_id || entry.revision !== target.revision) {
+      confirmed = undefined;
+    }
     target = entry;
-    if (!entry) { confirmed = undefined; restore = undefined; expected = undefined; }
+    if (!entry) { restore = undefined; expected = undefined; }
     rejected.set(null);
     const picks = background ? selected() : [];
     // Keep explicit history pinned. A live page follows revisions observed during a refresh.
@@ -361,13 +364,17 @@ export function DesignReview(props: {
           expected = undefined;
           if (confirmed) {
             verifyChange(result, confirmed);
-            combined = confirmed.change.op === "compose";
-            confirmed = undefined;
-            if (target.revision !== latest()) {
-              restore = result.options[index()]?.source;
-              target = { ...target, revision: latest() };
-              dirty = true;
-              continue;
+            if (confirmed.change.op === "compose") {
+              if (!background) combined = true;
+            } else {
+              combined = false;
+              confirmed = undefined;
+              if (target.revision !== latest()) {
+                restore = result.options[index()]?.source;
+                target = { ...target, revision: latest() };
+                dirty = true;
+                continue;
+              }
             }
           }
           if (restore) {
