@@ -90,7 +90,10 @@ export function EvidenceView(props: { t: Translator; role: "diff" | "diagnostic"
         });
         const summary = () => {
           const r = current()?.range;
-          if (r) return `${r.path} · ${props.t(r.side === "before" ? "transcript.panel.before" : "transcript.panel.after")} ${r.start}–${r.end}`;
+          if (!r) return;
+          const message = /:(\d{1,12})$/.exec(owner.message)?.[1] ?? owner.message.slice(-8);
+          const side = props.t(r.side === "before" ? "transcript.panel.before" : "transcript.panel.after");
+          return `${r.path} · ${side} ${r.start}–${r.end} · #${message} · ${r.version.slice(0, 8)}`;
         };
         change.picker = {
           selected(side, line) {

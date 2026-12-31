@@ -948,6 +948,7 @@ export function Chat(props: {
   };
 
   // A child read starts while the workbench still belongs to its parent.
+  const chatInstance = signal<{ key: string; instance?: string } | null>(null);
   const reviewHistory = signal<{ grant: string; instance: string } | null>(null);
   function reviewGrant(key: string) {
     const { endpoint, subject } = sdk.connection();
@@ -1077,6 +1078,7 @@ export function Chat(props: {
         terminal_run: terminalRun ?? null,
       }, null) as Snapshot | null;
       if (!snapshot) throw new MessageError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
+      chatInstance.set({ key, instance: read.history.session_instance });
       reviewHistory.set(read.reviewGrant && read.history.session_instance && read.reviewGrant === reviewGrant(key)
         ? { grant: read.reviewGrant, instance: read.history.session_instance } : null);
       latestHistoryRead = optionRequest;
@@ -2086,7 +2088,13 @@ export function Chat(props: {
     const request = sdk.feedbackRequest(sessionKey());
     return request && feedbackMatches(request) ? request : undefined;
   };
-  const failedFeedback = () => sdk.chatComposer(sessionKey())?.failedFeedback?.find(feedbackMatches);
+  function feedbackTextOwner() {
+    const chat = chatInstance(), owner = resultOwner(), agent = binding();
+    return owner && chat?.instance && chat.key === sessionKey() && historyReady() && !historyFailed() && !recovering()
+      ? JSON.stringify([owner, chat.instance, agent?.agent_id, agent?.revision]) : null;
+  }
+  const failedFeedback = () => sdk.chatComposer(sessionKey())?.failedFeedback?.find(request =>
+    "files" in request ? feedbackMatches(request) : request.textOwner === feedbackTextOwner());
   const canRestoreFeedback = () => canRecoverDraft() && !targetBlocked() && !sdk.chatSendUnknown(sessionKey());
   function restoreFeedback() {
     const key = sessionKey(), request = failedFeedback();
@@ -2158,12 +2166,14 @@ export function Chat(props: {
     if (room && !retry?.catalogRequest) params.project_id = room;
     if (taskId) params.worktree_id = taskId;
     if (feedback) params.message = feedback;
-    const request = feedback && owner ? { params, owner, binding: submittedBinding, text: submittedText, files: submittedFiles } : undefined;
+    const request = feedback && owner ? { params, owner, binding: submittedBinding, text: submittedText, files: submittedFiles,
+      textOwner: feedback.selection.items[0].session_instance === chatInstance()?.instance ? feedbackTextOwner() : null } : undefined;
     const lease = sdk.acquireChatSend(key, {
       attempt: feedback ? String(params.idempotency_key) : retry?.catalogRequest?.idempotency_key,
       feedback: request,
-      canRestoreFeedback: request && (() => sdk.active() && submittedEpoch === conversationEpoch && key === sessionKey() &&
-        feedbackMatches(request) && !composing() && !attachments.picking()),
+      canRestoreFeedback: request && ((textOnly) => sdk.active() && submittedEpoch === conversationEpoch && key === sessionKey() &&
+        (textOnly ? request.textOwner === feedbackTextOwner() && !targetBlocked() : feedbackMatches(request)) &&
+        !composing() && !attachments.picking()),
       text: canvasAttachments ? "" : preserveDraft ? text : submittedText,
       files: canvasAttachments ? [] : submittedFiles,
       binding: desktopHost && key && !projectConversation() ? submittedBinding : null,

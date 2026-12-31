@@ -1030,7 +1030,7 @@ test("sheet feedback interrupted before dispatch has no unknown receipt", () => 
   let generation = 1;
   const sends = createChatSends(() => generation, () => true, () => {});
   const id = sends.composerId("s");
-  const request = { params: { idempotency_key: "first" }, owner: "same", binding: null, text: "note", files: [] };
+  const request = { params: { idempotency_key: "first" }, owner: "same", textOwner: "chat", binding: null, text: "note", files: [] };
   const finish = sends.beginChatSend(id, "first", request)!;
   expect(sends.chatSendPending(id)).toBe(true);
   generation++;
@@ -1050,7 +1050,7 @@ test("sheet feedback lookup follows one attempt and never crosses a connection g
   let generation = 1;
   const sends = createChatSends(() => generation, () => true, () => {});
   const id = sends.composerId("s");
-  const request = { params: { idempotency_key: "first" }, owner: "same", binding: null, text: "review", files: [] };
+  const request = { params: { idempotency_key: "first" }, owner: "same", textOwner: "chat", binding: null, text: "review", files: [] };
   const finish = sends.beginChatSend(id, "first", request)!;
   expect(sends.beginChatSend(id, "first")).toBe(null);
   finish(true);

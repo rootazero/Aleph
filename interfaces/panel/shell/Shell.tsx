@@ -412,7 +412,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   function invalidateFeedbackGrant(view: "sheet" | "catalog") {
     for (const [key, state] of chatComposers) {
       if (!state.failedFeedback?.length) continue;
-      const failedFeedback = state.failedFeedback.filter(request => request.files.some(isLineSelection) !== (view === "catalog"));
+      const failedFeedback = state.failedFeedback.filter(request => !("files" in request) || request.files.some(isLineSelection) !== (view === "catalog"));
       if (failedFeedback.length === state.failedFeedback.length) continue;
       chatComposers.set(key, { ...state, failedFeedback });
       composerSettlements.get(key)?.update(value => value + 1);
@@ -809,7 +809,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       if (connection().state !== "connected" || sends.chatSendPending(id) || sends.chatSendUnknown(id) ||
           !current?.failedFeedback?.includes(request) || current.text || current.files.length) return;
       chatComposers.set(key, {
-        ...current, text: request.text, files: request.files, revision: (current.revision ?? 0) + 1,
+        ...current, text: request.text, files: "files" in request ? request.files : [], revision: (current.revision ?? 0) + 1,
         failedFeedback: current.failedFeedback.filter(item => item !== request),
       });
       composerSettlements.get(key)?.update(value => value + 1);
@@ -896,13 +896,16 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           // A missing receipt is inconclusive. Only a replayed selection denial settles the original send.
           const denied = lookup && selectionDenied(refusal) ? lookup : undefined;
           const failed = denied ?? (clearRevision !== null && outcome === "refused" ? submitted.feedback : undefined);
-          if (current && failed && grant === untracked(grantGeneration)) {
-            if (current.revision === clearRevision && current.attachmentRevision === clearedAttachmentRevision &&
-                !current.text && !current.files.length && submitted.canRestoreFeedback?.()) {
-              chatComposers.set(key, { ...current, text: failed.text, files: failed.files,
+          if (current && failed) {
+            const revoked = grant !== untracked(grantGeneration);
+            // A revoked selection must never enter the recovery queue, even after a regrant.
+            const draft = !revoked ? failed : failed.textOwner ? { text: failed.text, textOwner: failed.textOwner } : null;
+            if (draft && current.revision === clearRevision && current.attachmentRevision === clearedAttachmentRevision &&
+                !current.text && !current.files.length && submitted.canRestoreFeedback?.(revoked)) {
+              chatComposers.set(key, { ...current, text: draft.text, files: "files" in draft ? draft.files : [],
                 binding: submitted.binding, revision: current.revision + 1 });
-            } else {
-              chatComposers.set(key, { ...current, failedFeedback: [failed, ...(current.failedFeedback ?? [])] });
+            } else if (draft) {
+              chatComposers.set(key, { ...current, failedFeedback: [draft, ...(current.failedFeedback ?? [])] });
             }
           } else if (!failed && !submitted.feedback && current && (outcome === "refused" || (sessionKey === null && outcome === "unknown"))) {
             const files = [...current.files, ...submitted.files.filter((file) => !current.files.some((item) => (item as { id: number }).id === file.id))];

@@ -152,15 +152,17 @@ export type ChatComposerState = {
   firstTurn?: { agent: string | null; mode: string | null; tier: string | null; directory?: string | null };
   revision?: number;
   attachmentRevision?: number;
-  failedFeedback?: FeedbackRequest[];
+  failedFeedback?: FailedFeedback[];
   transferred?: boolean;
   transferFiles?: (files: unknown[]) => void;
 };
+export type FailedFeedback = FeedbackRequest | { text: string; textOwner: string };
 export type FeedbackRequest = {
+  textOwner: string | null;
   params: Record<string, unknown>; owner: string; binding: AgentBinding | null;
   text: string; files: DraftFile[];
 };
-type ChatSubmission = { text: string; files: DraftFile[]; binding: AgentBinding | null; attempt?: string; feedback?: FeedbackRequest; canRestoreFeedback?: () => boolean };
+type ChatSubmission = { text: string; files: DraftFile[]; binding: AgentBinding | null; attempt?: string; feedback?: FeedbackRequest; canRestoreFeedback?: (textOnly: boolean) => boolean };
 export type ChatSendLease = {
   clearSubmittedText(): void;
   finish(outcome: "accepted" | "refused" | "unknown", sessionKey?: string, failure?: RpcError): void;
@@ -283,7 +285,7 @@ export type ShellAccess = {
   sheetMemory?(sessionKey: string, id: string): SheetMemory | null;
   researchDrafts(sessionKey: string): ResearchDrafts | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
-  restoreFeedbackDraft(sessionKey: string, request: FeedbackRequest): void;
+  restoreFeedbackDraft(sessionKey: string, request: FailedFeedback): void;
   chatAttachmentReservations?(sessionKey: string | null): DraftFile[];
   observationPosition(module: string): ObservationPosition | null;
   rememberObservation(module: string, position: ObservationPosition | null): void;
@@ -423,7 +425,7 @@ export type PanelSdk = {
   sheetMemory?(sessionKey: string, id: string): SheetMemory | null;
   researchDrafts(sessionKey: string): ResearchDrafts | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
-  restoreFeedbackDraft(sessionKey: string, request: FeedbackRequest): void;
+  restoreFeedbackDraft(sessionKey: string, request: FailedFeedback): void;
   chatAttachmentReservations?(sessionKey: string | null): DraftFile[];
   acquireChatSend(sessionKey: string | null, submitted: ChatSubmission): ChatSendLease | null;
   observationPosition(): ObservationPosition | null;

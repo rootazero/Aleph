@@ -29712,7 +29712,7 @@ test("workspace recent limits old sheets while keeping distinguishable suffixes 
 });
 
 for (const [scenario, order, grant] of [
-  ["draft"], ["remounted"], ["receipt"], ["changed", "last", "same"], ["unrelated", "last", "same"],
+  ["draft"], ["remounted"], ["receipt"], ["denied"], ["edited"], ["changed", "last", "same"], ["unrelated", "last", "same"],
   ["draft", "first"], ["draft", "last"], ["receipt", "first"], ["receipt", "last"],
   ["draft", "last", "same"], ["remounted", "last", "same"],
 ] as const) test(`sheet selection lifetime · ${scenario} ${order ?? "sequential"} ${grant ?? "revoked"}`, async () => {
@@ -29721,6 +29721,8 @@ for (const [scenario, order, grant] of [
   const pending = deferredReply<void>();
   let delay = false, revision = "1";
   const handlers = projectedChat(paths, {
+    ...((scenario === "denied" || scenario === "edited") && { "chat.history": () => ({ session_key: "s-1", session_instance: "one",
+      messages: [{ role: "assistant", content: "Earlier answer", message_id: "s-1:1" }], total: 1 }) }),
     "workbench.list": () => ({ session_instance: "one", keys }),
     "workbench.get": async params => {
       const { key } = params as { key: typeof keys[number] };
@@ -29732,6 +29734,10 @@ for (const [scenario, order, grant] of [
   let sends = 0;
   const { app, refreshGrants } = await openSheetGrantChat({ ...handlers, "aleph.rpc": async (call: { method: string; params: unknown }) => {
     if (call.method === "chat.send" && ++sends === 1 && scenario === "receipt") return { error: { code: -32090, message: "disconnected" } };
+    if (call.method === "chat.send" && (scenario === "denied" || scenario === "edited")) {
+      await pending.wait();
+      return { error: { code: -32602, message: "Workspace selection unavailable or expired" } };
+    }
     return handlers["aleph.rpc"](call);
   } });
   await app.type("label:Message", "Keep me");
@@ -29744,6 +29750,16 @@ for (const [scenario, order, grant] of [
     await app.type("label:Selection note", id);
     await app.press("Return selection to chat");
     await app.waitFor(`Sheet · ${id} · A 1 · v1`);
+  }
+  if (scenario === "denied" || scenario === "edited") {
+    await app.press("Send");
+    try {
+      await app.waitUntil(() => pending.hasStarted());
+      await refreshGrants(paths);
+      if (scenario === "edited") await app.type("label:Message", "New draft");
+    } finally { pending.resolve(); }
+    await verifyDeniedSelection(app, scenario === "edited", "Keep me\nweekly");
+    return;
   }
   if (batch) {
     await refreshGrants(paths, order, grant);
@@ -30443,9 +30459,31 @@ for (const mode of ["same", "other turn", "changed again"] as const) test(`works
   expect(next.document.body.references[0]).toMatchObject({ revision: String(revision) });
 });
 
+async function verifyDeniedSelection(app: Awaited<ReturnType<typeof openChat>>, edited: boolean, text: string) {
+  const restore = "label:Restore failed draft";
+  if (edited) {
+    await app.waitFor(restore);
+    expect(app.value("label:Message")).toBe("New draft");
+    expect(app.enabled(restore)).toBe(false);
+    await app.clear("label:Message");
+    await app.press(restore);
+    await app.waitFor(restore, { state: "gone" });
+  }
+  await app.waitUntil(() => app.value("label:Message") === text);
+  expect(rpcCalls(app, "chat.send")).toBe(1);
+  await app.press("Send");
+  await app.waitUntil(() => rpcCalls(app, "chat.send") === 2);
+  const [failed, retried] = rpcParams(app, "chat.send");
+  expect(retried.message).toBe(text);
+  expect(retried.attachments).toBe(undefined);
+  expect(retried.idempotency_key === failed.idempotency_key).toBe(false);
+}
+
 async function openLineReview(width: number, scenario: string) {
   const turn = reviewTurn(), permissions = reviewPermissions.slice(), pending = deferredReply<void>();
   const { change, owner } = turn;
+  const second = reviewTurn("two", 12);
+  const messages = scenario === "two turns" ? [...turn.messages, ...second.messages] : turn.messages;
   if (scenario === "missing") Reflect.deleteProperty(change, "versions");
   if (scenario === "partial") change.added++;
   if (scenario === "range" || scenario === "gap") {
@@ -30453,9 +30491,9 @@ async function openLineReview(width: number, scenario: string) {
     change.hunks.push({ old_start: start, new_start: start, lines: [{ tag: "ctx", text: "unchanged" }] });
   }
   let create!: ReviewCreate, reads = 0, sends = 0;
-  const paths = workspacePaths.slice();
+  const paths = workspacePaths.slice(), history = { session_instance: "one" };
   const handlers = projectedChat(paths, {
-    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: turn.messages, total: turn.messages.length }),
+    "chat.history": () => ({ session_key: "s-1", ...history, messages, total: messages.length }),
     "workbench.list": () => ({ session_instance: "one", keys: [] }),
     "workbench.create": p => {
       create = p as ReviewCreate;
@@ -30466,8 +30504,10 @@ async function openLineReview(width: number, scenario: string) {
       if (checking && ["late", "switch", "changed"].includes(scenario)) await pending.wait();
       const { key, body } = create.document;
       const references = body.references.map(ref => ({ ...ref, available: true }));
-      const source = { ...references[0], owner: checking && scenario === "other turn" ? { ...owner, run: "two" } : owner,
-        changes: [checking && scenario === "version" ? { ...change, versions: { ...change.versions, after: "c".repeat(64) } } : change] };
+      const other = scenario === "two turns" && (create.evidence[0] as typeof owner).run === "two";
+      const origin = other ? second : turn;
+      const source = { ...references[0], owner: checking && scenario === "other turn" ? { ...owner, run: "two" } : origin.owner,
+        changes: [checking && scenario === "version" ? { ...change, versions: { ...change.versions, after: "c".repeat(64) } } : origin.change] };
       return { session_instance: checking && scenario === "instance" ? "two" : "one", can_edit: true,
         document: { key, revision: checking && scenario === "revision" ? "2" : "1", body: { ...body, references } },
         sources: scenario === "duplicate" ? [source, source] : [source] };
@@ -30478,7 +30518,7 @@ async function openLineReview(width: number, scenario: string) {
     "aleph.connection": () => ({ ...connection(), live_events: true, workspace_selection_v2: scenario !== "legacy" }),
     "aleph.rpc": async (call: { method: string; params: unknown }) => {
       if (call.method === "chat.send" && scenario === "unknown" && ++sends === 1) return { error: { code: -32090, message: "disconnected" } };
-      if (call.method === "chat.send" && scenario === "unrelated revoke") {
+      if (call.method === "chat.send" && (scenario === "unrelated revoke" || scenario === "denial")) {
         await pending.wait();
         return { error: { code: -32602, message: "Workspace selection unavailable or expired" } };
       }
@@ -30487,11 +30527,62 @@ async function openLineReview(width: number, scenario: string) {
   }, { platform: width === 390 ? "web" : "macos", width, reducedMotion: true });
   if (scenario === "missing") await app.waitFor("Earlier answer");
   else {
-    await app.press(reviewLabel);
+    await app.press(scenario === "two turns" ? reviewLabel + " >> nth=0" : reviewLabel);
     await app.waitFor(scenario === "duplicate" ? "Evidence unavailable. Check the original conversation." : "let new = 42;");
   }
-  return { app, turn, create, permissions, paths, pending };
+  return { app, turn, create, permissions, paths, pending, history };
 }
+
+for (const width of [390, 1320]) for (const scenario of ["denied", "edited", "switch", "replacement"]) {
+  test(`workspace evidence revoked during send ${scenario} ${width}`, async () => {
+    const { app, permissions, pending, history } = await openLineReview(width, "denial");
+    const switched = scenario === "switch" || scenario === "replacement";
+    await app.press("label:Select after line 42");
+    await app.press("Return selection to chat");
+    await app.waitFor("label:Message");
+    await app.type("label:Message", "Review this");
+    await app.press("Send");
+    try {
+      await app.waitUntil(() => pending.hasStarted());
+      permissions.splice(permissions.indexOf("workbench.create"), 1);
+      await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+      await app.wait(180);
+      if (switched) await app.press("label:Start new conversation");
+      if (scenario !== "denied") await app.type("label:Message", "New draft");
+    } finally { pending.resolve(); }
+    if (switched) {
+      await app.wait(350);
+      expect(app.value("label:Message")).toBe("New draft");
+      expect(app.shows("label:Restore failed draft")).toBe(false);
+      if (scenario === "replacement") history.session_instance = "two";
+      if (width === 390) await app.press("label:Back to sessions");
+      await app.press("label:Open chat Release notes");
+      await app.waitFor("Earlier answer");
+      expect(app.value("label:Message")).toBe("");
+      expect(app.shows("label:Restore failed draft")).toBe(scenario === "switch");
+      return;
+    }
+    await verifyDeniedSelection(app, scenario === "edited", "Review this");
+  });
+}
+
+test("workspace evidence distinguishes two turns in the composer", async () => {
+  const { app } = await openLineReview(1320, "two turns");
+  for (const index of [0, 1]) {
+    if (index) {
+      await app.press(reviewLabel + " >> nth=1");
+      await app.waitFor("let new = 52;");
+    }
+    await app.press("label:Select after line 42");
+    await app.press("Return selection to chat");
+    await app.waitFor("label:Message");
+  }
+  const remove = (seq: number) => `label:Remove src/login.rs · After 42–42 · #${seq} · bbbbbbbb`;
+  expect(app.shows(remove(2))).toBe(true);
+  await app.press(remove(12));
+  expect(app.shows(remove(12))).toBe(false);
+  expect(app.shows(remove(2))).toBe(true);
+});
 
 for (const width of [390, 1320]) for (const side of ["before", "after", "missing"] as const) {
   test(`workspace evidence line ${side} ${width}`, async () => {
@@ -30505,7 +30596,7 @@ for (const width of [390, 1320]) for (const side of ["before", "after", "missing
     }
     await app.press(`label:Select ${side} line 42`);
     await app.press("Return selection to chat");
-    await app.waitFor(`label:Remove src/login.rs · ${side === "before" ? "Before" : "After"} 42–42`);
+    await app.waitFor(`label:Remove src/login.rs · ${side === "before" ? "Before" : "After"} 42–42 · #2 · ${turn.change.versions[side].slice(0, 8)}`);
     expect(rpcCalls(app, "chat.send")).toBe(0);
     await app.type("label:Message", "Why this change?");
     await app.press("Send");
@@ -30538,7 +30629,7 @@ for (const scenario of ["range", "gap", "partial", "legacy", "duplicate", "other
     }
     if (scenario === "range") await app.press("label:Select after line 43");
     await app.press("Return selection to chat");
-    const remove = `label:Remove src/login.rs · After 42–${scenario === "range" ? 43 : 42}`;
+    const remove = `label:Remove src/login.rs · After 42–${scenario === "range" ? 43 : 42} · #2 · bbbbbbbb`;
     await app.waitFor(remove);
     await app.type("label:Message", "Review this");
     if (scenario === "offline") {
