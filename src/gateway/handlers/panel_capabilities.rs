@@ -189,6 +189,9 @@ pub(crate) fn project_workspace(
                 {
                     descriptor.permissions.push("workbench.apply".into());
                     descriptor.permissions.push("workbench.review".into());
+                    if caller.admits_chat_answer && mounted("workbench.create") {
+                        descriptor.permissions.push("workbench.create".into());
+                    }
                 }
                 ("workbench.list", mounted("workbench.get"))
             }
@@ -680,6 +683,82 @@ mod tests {
 
         assert!(response.result.is_some());
         assert!(response.error.is_none());
+    }
+}
+
+#[test]
+fn workbench_catalog_create_requires_chat_answer_and_mounted_methods() {
+    use crate::gateway::panel_project_context::PanelCallerContext;
+    use aleph_protocol::system_hello::Feature::*;
+    use serde_json::json;
+
+    let required = [
+        WorkspaceV1,
+        WorkspaceCatalogV1,
+        WorkspaceCatalogV2,
+        LiveEvents,
+        ChatTranscript,
+    ];
+    let methods = [
+        "workbench.list",
+        "workbench.get",
+        "workbench.apply",
+        "workbench.review",
+        "workbench.receipt",
+        "workbench.create",
+    ];
+    let project = |caller: &PanelCallerContext, missing: &str| {
+        let mut snapshot = json!({"revision": 1, "declarations": []});
+        project_workspace(&mut snapshot, caller, |method| {
+            methods.contains(&method) && method != missing
+        });
+        snapshot["declarations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| &row["descriptor"])
+            .find(|view| view["view_id"] == "catalog")
+            .cloned()
+    };
+    assert!(project(&PanelCallerContext::default().with_features(&required), "").is_none());
+    let mut desktop = PanelCallerContext::local_owner();
+    desktop.desktop_ipc = true;
+    for caller in [
+        desktop,
+        PanelCallerContext::authenticated(Some("member".into()), Some("device".into())),
+    ] {
+        let full = caller.clone().with_features(&required);
+        let view = project(&full, "").unwrap();
+        assert_eq!(view["status"], "enabled");
+        assert_eq!(
+            view["permissions"],
+            json!(["workbench.apply", "workbench.review", "workbench.create"])
+        );
+        let legacy = json!(["workbench.apply", "workbench.review"]);
+        for missing in &required {
+            let mut features = required.to_vec();
+            features.retain(|feature| feature != missing);
+            features.push(WorkspaceSheetV1);
+            let view = project(&full.clone().with_features(&features), "");
+            if matches!(missing, WorkspaceV1 | WorkspaceCatalogV1) {
+                assert!(view.is_none());
+            } else {
+                assert_eq!(view.unwrap()["permissions"], legacy, "{missing:?}");
+            }
+        }
+        for missing in methods {
+            let view = project(&full, missing).unwrap();
+            let expected = if missing == "workbench.create" {
+                legacy.clone()
+            } else {
+                json!([])
+            };
+            assert_eq!(view["permissions"], expected, "{missing}");
+            assert_eq!(
+                view["status"] == "disabled",
+                matches!(missing, "workbench.list" | "workbench.get")
+            );
+        }
     }
 }
 

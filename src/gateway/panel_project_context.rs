@@ -20,6 +20,7 @@ pub(crate) struct PanelCallerContext {
     pub(crate) workspace_sheet_v1: bool,
     pub(crate) workspace_design_v1: bool,
     pub(crate) catalog: crate::workbench::CatalogAccess,
+    pub(crate) admits_chat_answer: bool,
     pub(crate) workspace_trade_v1: bool,
     pub(crate) workspace_document_v1: bool,
     pub(crate) workspace_tray: bool,
@@ -38,6 +39,13 @@ pub(crate) fn catalog_access(
     }
 }
 
+pub(super) fn admits_chat_answer(features: &[aleph_protocol::system_hello::Feature]) -> bool {
+    use aleph_protocol::system_hello::Feature;
+    catalog_access(features).v2
+        && features.contains(&Feature::LiveEvents)
+        && features.contains(&Feature::ChatTranscript)
+}
+
 impl PanelCallerContext {
     pub(crate) fn with_features(
         mut self,
@@ -48,6 +56,7 @@ impl PanelCallerContext {
         self.workspace_sheet_v1 = granted.contains(&Feature::WorkspaceSheetV1);
         self.workspace_design_v1 = granted.contains(&Feature::WorkspaceDesignV1);
         self.catalog = catalog_access(granted);
+        self.admits_chat_answer = admits_chat_answer(granted);
         self.workspace_trade_v1 = granted.contains(&Feature::WorkspaceTradeV1);
         self.workspace_document_v1 = granted.contains(&Feature::WorkspaceDocumentV1);
         self.workspace_tray = granted.contains(&Feature::WorkspaceTray);

@@ -234,10 +234,7 @@ impl PanelShellOrigin {
     }
 
     pub(in crate::gateway) fn admits_chat_answer(&self) -> bool {
-        use aleph_protocol::system_hello::Feature;
-        self.catalog_access().v2
-            && self.workspace.features.contains(&Feature::LiveEvents)
-            && self.workspace.features.contains(&Feature::ChatTranscript)
+        crate::gateway::panel_project_context::admits_chat_answer(&self.workspace.features)
     }
 
     pub(crate) fn source_access(&self) -> crate::workbench::SourceAccess {
