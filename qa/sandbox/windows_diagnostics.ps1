@@ -3,7 +3,9 @@
 param(
     [Parameter(Mandatory)][ValidateSet('Prepare','Native','Policy','Community','Compare','Verify','Cleanup')][string]$Phase,
     [Parameter(Mandatory)][string]$Root,
-    [string]$BinaryDir
+    [string]$BinaryDir,
+    [string]$WorkRoot,
+    [string]$OriginalPeer
 )
 
 Set-StrictMode -Version Latest
@@ -159,6 +161,102 @@ function Install-Binaries {
     $hashes
 }
 
+function Invoke-Community {
+    $base = $Root
+    if ($WorkRoot) {
+        $base = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($WorkRoot))
+        if ($base -notmatch '^[A-Za-z]:\\' -or $base.Substring(3) -match '[:]|[. ](\\|$)') { throw 'work path' }
+        Protect-Ancestors ([IO.Directory]::GetParent($base))
+        Protect-Directory ([IO.DirectoryInfo]::new($base))
+        Assert-PrivateEntry ([IO.DirectoryInfo]::new($base))
+    }
+    $bin = Join-Path $base 'bin'
+    $sandbox = Join-Path $bin 'aleph-providers\sandbox'
+    foreach ($path in $bin, (Join-Path $bin 'aleph-providers'), $sandbox) {
+        Protect-Directory ([IO.DirectoryInfo]::new($path))
+        Assert-PrivateEntry ([IO.DirectoryInfo]::new($path))
+    }
+    $revisionPath = Join-Path $sandbox 'default-revision'
+    Assert-PrivateEntry ([IO.FileInfo]::new($revisionPath))
+    $revision = [IO.File]::ReadAllText($revisionPath).Trim()
+    if ($revision -cnotmatch '^dev-[0-9a-f]{64}$') { throw 'revision' }
+    $folder = Join-Path $sandbox $revision
+    Protect-Directory ([IO.DirectoryInfo]::new($folder))
+    Assert-PrivateEntry ([IO.DirectoryInfo]::new($folder))
+    $server = Join-Path $bin 'aleph-server.exe'
+    $cli = Join-Path $bin 'aleph.exe'
+    $provider = Join-Path $folder 'aleph-sandbox-provider.exe'
+    foreach ($path in $server, $cli, $provider, (Join-Path $folder 'manifest.json')) {
+        Assert-PrivateEntry ([IO.FileInfo]::new($path))
+    }
+    $receipt.run = "community-$([guid]::NewGuid().ToString('N'))"
+    $receipt.peers = @()
+    $run = Join-Path $Root $receipt.run
+    $work = Join-Path $base $receipt.run
+    foreach ($path in @($run, $work) | Select-Object -Unique) {
+        $dir = New-Item -ItemType Directory -Path $path
+        Protect-Directory $dir
+        Assert-PrivateEntry $dir
+    }
+    $oldTemp, $oldTmp = $env:TEMP, $env:TMP
+    Push-Location $repo
+    try {
+        $env:TEMP = $env:TMP = $run
+        $PSNativeCommandUseErrorActionPreference = $false
+        foreach ($kind in 'original', 'compliant') {
+            $prefix = Join-Path $run $kind
+            $peer = "$prefix.exe"
+            $result = [ordered]@{peer=$kind; ok=$false}
+            $receipt.peers += $result
+            if ($kind -eq 'original' -and $OriginalPeer) {
+                $peer = [IO.Path]::GetFullPath($OriginalPeer)
+                Assert-PlainPath $peer
+            } else {
+                if ($kind -eq 'original') {
+                    rustc -C target-feature=+crt-static "$PSScriptRoot/community_process.rs" -o $peer *> "$prefix.build.log"
+                } else {
+                    cl.exe /nologo /W4 /WX /O2 "/Fo$prefix.obj" "/Fe$peer" "$PSScriptRoot/community_process_windows.c" `
+                        /link /nodefaultlib /entry:mainCRTStartup /subsystem:console kernel32.lib libcmt.lib *> "$prefix.build.log"
+                }
+                $result.build = $LASTEXITCODE
+                Write-NewFile "$prefix.build.exit" ($utf8.GetBytes("$LASTEXITCODE"))
+                if ($result.build) { $receipt.ok = $false; continue }
+            }
+            $result.owner = ([IO.FileSystemAclExtensions]::GetAccessControl([IO.FileInfo]::new($peer)).GetOwner(
+                [Security.Principal.SecurityIdentifier]) -eq $owner)
+            $result.sha256 = (Get-FileHash -LiteralPath $peer -Algorithm SHA256).Hash.ToLowerInvariant()
+            dumpbin.exe /dependents $peer *> "$prefix.imports.log"
+            $result.dumpbin = $LASTEXITCODE
+            Write-NewFile "$prefix.imports.exit" ($utf8.GetBytes("$LASTEXITCODE"))
+            $result.imports = @(foreach ($line in [IO.File]::ReadLines("$prefix.imports.log")) {
+                if ($line -match '^\s*([a-z0-9_.-]+\.dll)\s*$') { $Matches[1] }
+            })
+            # Keep the original compatibility measurement even when imports differ.
+            if (!$result.owner -or $result.dumpbin -or !$result.imports.Count -or
+                ($kind -eq 'compliant' -and ($result.imports -join ',') -ine 'kernel32.dll')) {
+                $receipt.ok = $false
+                continue
+            }
+            $peerWork = Join-Path $work $kind
+            $summary = Join-Path $peerWork 'receipt.json'
+            python -B -X utf8 "$PSScriptRoot/community_live.py" --server $server --cli $cli --provider $provider `
+                --peer $peer --receipt $summary --work-root $peerWork *> "$prefix.live.log"
+            $result.live = $LASTEXITCODE
+            Write-NewFile "$prefix.live.exit" ($utf8.GetBytes("$LASTEXITCODE"))
+            if ([IO.File]::Exists($summary)) {
+                Assert-PrivateEntry ([IO.FileInfo]::new($summary))
+                [IO.File]::Copy($summary, "$prefix.receipt.json")
+                $data = [IO.File]::ReadAllText($summary) | ConvertFrom-Json
+                $result.ok = !$result.live -and $data.peer -ceq $result.sha256 -and $data.runs.Count -eq 4
+            }
+            if (!$result.ok) { $receipt.ok = $false }
+        }
+    } finally {
+        $env:TEMP, $env:TMP = $oldTemp, $oldTmp
+        Pop-Location
+    }
+}
+
 function Invoke-Native {
     $run = [IO.Directory]::CreateDirectory((Join-Path $Root "native-$([guid]::NewGuid().ToString('N'))"))
     Protect-Directory $run
@@ -235,8 +333,8 @@ public static class QaDirectory {
         Protect-Directory ([IO.DirectoryInfo]::new($Root))
         Assert-PrivateRoot
         $entries = @(Get-PrivateEntries ([IO.DirectoryInfo]::new($Root)))
-        if ($Phase -eq 'Native') {
-            Invoke-Native
+        if ($Phase -in 'Native', 'Community') {
+            if ($Phase -eq 'Community') { Invoke-Community } else { Invoke-Native }
             $receipt | ConvertTo-Json -Depth 5 -Compress
             if (!$receipt.ok) { exit 1 }
             return
