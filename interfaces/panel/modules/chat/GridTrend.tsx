@@ -22,9 +22,10 @@ function issueText(t: Translator, issue: Issue | "trend_pending") {
 }
 
 export function trendRange(input: string): Range | Issue {
-  const text = input.trim().toUpperCase();
+  const text = input.trim();
   if (!text) return "trend_empty";
-  const match = /^([A-Z]{1,6})([1-9]\d{0,8})(?::\1([1-9]\d{0,8}))?$/.exec(text);
+  if (/[^A-Za-z0-9:]/.test(text)) return "trend_invalid";
+  const match = /^([A-Z]{1,6})([1-9]\d{0,8})(?::\1([1-9]\d{0,8}))?$/.exec(text.toUpperCase());
   if (!match) return "trend_invalid";
   const [, label, start, end = start] = match;
   const column = [...label].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
@@ -33,15 +34,29 @@ export function trendRange(input: string): Range | Issue {
   return last - first >= 4096 ? "trend_limit" : { label, column, first, last };
 }
 
+function plottable(text: string) {
+  const limit = String(Number.MAX_SAFE_INTEGER);
+  if (/^[+-]?\d+$/.test(text)) {
+    const digits = text.replace(/^[+-]?0*/, "");
+    return digits.length < limit.length || (digits.length === limit.length && digits <= limit);
+  }
+  const match = /^[+-]?(\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.exec(text);
+  if (!match) return false;
+  const magnitude = Math.abs(Number(text));
+  if (!Number.isFinite(magnitude) || magnitude > Number.MAX_SAFE_INTEGER) return false;
+  if (magnitude === 0) return !/[1-9]/.test(match[1]);
+  if (magnitude < Number.MAX_SAFE_INTEGER) return true;
+  // A fractional excess can round down to the limit, even in exponent notation.
+  const digits = match[1].replace(".", "").replace(/^0+/, "");
+  return !digits.startsWith(limit) || !/[1-9]/.test(digits.slice(limit.length));
+}
+
 export function trendValues(range: Range, values: string[]): Trend {
   const bars: Close[] = [];
   for (const value of values) {
     const text = value.trim();
     if (!text) return { issue: "trend_blank" };
-    if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text) ||
-        /^[+-]?\d{16,}$/.test(text) || !Number.isFinite(Number(text)) || Math.abs(Number(text)) > Number.MAX_SAFE_INTEGER) {
-      return { issue: "trend_number" };
-    }
+    if (!plottable(text)) return { issue: "trend_number" };
     bars.push({ symbol: range.label, timestamp: `${range.label}${range.first + bars.length}`, close: value });
   }
   return { bars };

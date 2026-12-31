@@ -108,7 +108,7 @@ async function survey(width = 1320, manualClock = false, trade = false, sheet = 
               const response = ok({ session_instance: state.instance, document: { key: ref.key, revision: ref.revision,
                 body: { ...axes, columns: [..."abcdefghi"].map(c => " " + c), cells: { "行-1": { " i": "wrong" } } } } });
               if (gate && !queryOnly) await gate;
-              return response;
+              return state.error ? { error: { code: state.error, message: "read failed" } } : response;
             }
             if (params.query?.kind === "cells" && state.cellsError) return { error: { code: state.cellsError, message: "workbench size limit exceeded" } };
             const cells = params.query?.kind === "cells" && { ...params.query, column: state.wrongColumn ? " i!" : params.query.column, reference: ref.id, source_key: ref.key, values: state.values };
@@ -187,6 +187,7 @@ async function survey(width = 1320, manualClock = false, trade = false, sheet = 
   await directory();
   return { app, state, report, reads, queries, change, connection, enterChat, ref, other, sent, attempts, requests, receipts, edits,
     get body() { return body; }, set body(value: Surface) { body = value; }, set rows(value: string[][]) { rows = value; },
+    allowNewReads() { gate = undefined; },
     hold(onlyQueries = false) { queryOnly = onlyQueries; let release!: () => void; gate = new Promise<void>(resolve => { release = resolve; }); return release; } };
 }
 
@@ -1176,6 +1177,81 @@ test("controller grid invalid ranges, limits and denied queries recover separate
   expect(app.shows("更新趋势")).toBe(false);
   expect(queries.length).toBe(5);
 });
+test("controller grid replaces successful selections and resets history", async () => {
+  const { app, queries, state, reads } = await gridSurvey("trend", 390);
+  await app.waitFor("Update trend");
+  await app.type("label:Trend range", "I50:I51");
+  await app.press("Update trend");
+  await app.waitFor("I51 · 999");
+  await app.press("History");
+  await app.waitFor("I50 · 11");
+  for (const [range, value] of [["H50", "73"], ["I51", "42"]]) {
+    await app.type("label:Trend range", " ");
+    await app.keyboard.press("mod+a");
+    await app.type("label:Trend range", range);
+    expect(app.value("label:Trend range")).toBe(range);
+    state.values = [value];
+    await app.press("Update trend");
+    await app.waitFor(`${range} · ${value}`);
+    expect(app.shows("I50 · 11") || app.shows("I51 · 999")).toBe(false);
+    if (range === "I51") expect(app.shows("H50 · 73")).toBe(false);
+  }
+  expect(queries.map(q => [q.rows, q.column])).toEqual([[["行-2", "行-1"], " i"], [["行-2"], " h"], [["行-1"], " i"]]);
+  expect(reads.length).toBe(7);
+});
+for (const stage of ["axes", "cells"]) test(`controller grid late denial after editing ${stage}`, async () => {
+  const { app, state, reads, queries, hold } = await gridSurvey("trend", 390);
+  await app.waitFor("Update trend");
+  await app.type("label:Trend range", "I51");
+  const release = hold(stage === "cells");
+  await app.press("Update trend");
+  await app.waitUntil(() => reads.length === (stage === "cells" ? 3 : 2));
+  await app.type("label:Trend range", "0");
+  state.error = -32009;
+  release();
+  await app.wait(150);
+  expect(app.shows("Update trend")).toBe(false);
+  expect(queries.length).toBe(stage === "cells" ? 1 : 0);
+});
+for (const mode of ["success", "temporary", "denied", "reauthorized"]) test(`controller grid late cells after replacement ${mode}`, async () => {
+  const { app, state, queries, hold, change, allowNewReads } = await gridSurvey("trend", 390);
+  await app.waitFor("Update trend");
+  await app.type("label:Trend range", "I51");
+  state.values = ["999"];
+  const release = hold(true);
+  await app.press("Update trend");
+  await app.waitUntil(() => queries.length === 1);
+  allowNewReads();
+  if (mode === "reauthorized") {
+    const refresh = hold();
+    await change();
+    await app.waitUntil(() => !app.shows("Update trend"));
+    refresh();
+    await app.waitFor("Update trend");
+  } else {
+    await app.type("label:Trend range", " ");
+    await app.keyboard.press("mod+a");
+  }
+  await app.type("label:Trend range", "H50");
+  state.values = ["73"];
+  await app.press("Update trend");
+  await app.waitFor("H50 · 73");
+  state.error = mode === "success" ? 0 : mode === "temporary" ? -32090 : -32009;
+  release();
+  await app.wait(150);
+  expect(app.shows("I51 · 999")).toBe(false);
+  expect(app.shows("H50 · 73")).toBe(mode !== "denied");
+  expect(app.shows("Update trend")).toBe(mode !== "denied");
+  expect(queries.length).toBe(2);
+});
+test("controller grid numeric precision and underflow", () => {
+  const range = trendRange("I51");
+  if (typeof range === "string") throw Error(range);
+  for (const v of ["9007199254740991", "-09007199254740991", "+000000000000000001", "0e-400", "1e-20", "5e-324", "9007199254740991.0", "9.007199254740991e15"])
+    expect(trendValues(range, [v])).toEqual({ bars: [{ symbol: "I", timestamp: "I51", close: v }] });
+  for (const v of ["9007199254740992", "-09007199254740992", "1e-400", "-.001e-400", "1e400", "NaN", "Infinity", "9007199254740991.1", "-9.0071992547409911e15"])
+    expect(trendValues(range, [v])).toEqual({ issue: "trend_number" });
+});
 test("controller grid invalidation drops late results and requires a new selection", async () => {
   const { app, state, queries, hold, change } = await gridSurvey("trend");
   await app.waitFor("更新趋势");
@@ -1195,7 +1271,7 @@ test("controller grid invalidation drops late results and requires a new selecti
   expect(queries.length).toBe(1);
 });
 test("controller grid rejects invalid ranges before querying and preserves coordinates", () => {
-  for (const text of ["A0", "I51:H51", "B12:B3", "rows", "A1:B2", "A1:A9007199254740993"]) expect(trendRange(text)).toBe("trend_invalid");
+  for (const text of ["ß1", "ſ1", "A0", "I51:H51", "B12:B3", "rows", "A1:B2", "A1:A9007199254740993"]) expect(trendRange(text)).toBe("trend_invalid");
   expect(trendRange("A1:A4097")).toBe("trend_limit");
   const range = trendRange(" aa4:aa6 ");
   expect(range).toEqual({ label: "AA", column: 26, first: 4, last: 6 });

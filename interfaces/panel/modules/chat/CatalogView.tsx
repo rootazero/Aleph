@@ -299,7 +299,8 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
         surface.references.some(r => r.id === ref.id && r.available && currentSource(ref, r)) &&
         !!currentSource(ref, sources.find(source => source.id === ref.id));
     }
-    const valid = () => active() && queryAccess() === access && sheetsAvailable() && authorized(state());
+    const sameAccess = () => queryAccess() === access && sheetsAvailable() && authorized(state());
+    const valid = () => active() && sameAccess();
     if (!valid()) return "catalog_access";
     let querying = false;
     try {
@@ -330,9 +331,10 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
       }
       return results;
     } catch (error) {
-      if (!valid()) return "catalog_access";
+      const denied = error instanceof RpcError && [-32008, -32009, -32601].includes(error.code);
+      if (!sameAccess() || (!denied && !active())) return "catalog_access";
       if (querying && error instanceof RpcError && error.code === -32602 && error.message === "workbench size limit exceeded") return "trend_limit";
-      if (error instanceof InvalidProjection || (error instanceof RpcError && [-32008, -32009, -32601].includes(error.code))) {
+      if (error instanceof InvalidProjection || denied) {
         if (memory?.owner === owner) memory.catalog = undefined;
         queue.dispose(); queue = createReadQueue(refresh);
         clear(); message.set({ key: "chat.panel.catalog_access", args: undefined });
