@@ -36,7 +36,10 @@ use requests::RequestState;
 mod local_ipc_tests;
 
 fn valid_feature_grant(requested: &[Feature], granted: &[Feature]) -> bool {
-    granted.iter().all(|feature| requested.contains(feature))
+    granted
+        .iter()
+        .enumerate()
+        .all(|(index, feature)| requested.contains(feature) && !granted[..index].contains(feature))
         && (!granted.contains(&Feature::WorkspaceSelectionV2)
             || [
                 Feature::WorkspaceV1,
@@ -1667,14 +1670,14 @@ mod tests {
         });
         let request = serde_json::from_value(hello.clone()).unwrap();
         let server = tokio::spawn(async move {
-            for attempt in 0..5 {
+            for attempt in 0..7 {
                 let (stream, _) = listener.accept().await.unwrap();
                 let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
                 let frame = ws.next().await.unwrap().unwrap();
                 let req: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
                 assert_eq!(req["params"]["workspace_hello"], hello);
                 let mut result = json!({"role":"member", "authorized":true, "device_id":"device", "user_id":"alice"});
-                if attempt != 1 {
+                if attempt != 3 {
                     result["workspace_hello"] = json!({
                         "protocol": hello["protocol"], "features": hello["features"], "connection_id":"conn",
                         "server":{"name":"test", "version":"1"},
@@ -1682,12 +1685,23 @@ mod tests {
                     });
                 }
                 match attempt {
-                    2 => result["user_id"] = Value::Null,
-                    3 => {
+                    1 | 2 => {
+                        let duplicate = if attempt == 1 {
+                            "workspace_selection_v2"
+                        } else {
+                            "live_events"
+                        };
+                        result["workspace_hello"]["features"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(duplicate));
+                    }
+                    4 => result["user_id"] = Value::Null,
+                    5 => {
                         result["workspace_hello"]["features"] =
                             json!(["workspace_v1", "workspace_trade_v1"])
                     }
-                    4 => result["workspace_hello"] = json!({}),
+                    6 => result["workspace_hello"] = json!({}),
                     _ => {}
                 }
                 let reply = json!({"jsonrpc":"2.0", "id":req["id"], "result":result});
@@ -1708,7 +1722,7 @@ mod tests {
         .unwrap();
         assert_eq!(client.hello_workspace_v1(), Some(true));
         assert!(client.hello_workspace_selection_v2());
-        for _ in 1..5 {
+        for _ in 1..7 {
             client.close().await.unwrap();
             client.reconnect(&config).await.unwrap();
             assert_eq!(client.hello_workspace_v1(), Some(false));

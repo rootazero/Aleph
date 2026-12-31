@@ -269,20 +269,32 @@ async fn local_client_delivers_live_events_only_when_requested() {
         }))
         .unwrap()
     };
+    let full = [
+        "live_events",
+        "chat_transcript",
+        "workspace_v1",
+        "workspace_catalog_v1",
+        "workspace_catalog_v2",
+        "workspace_selection_v2",
+    ];
+    let duplicate = |feature| {
+        let mut features = full.to_vec();
+        features.push(feature);
+        features
+    };
+    let invalid = [
+        (&full[..0], vec!["live_events"]),
+        (&full[..5], full.to_vec()),
+        (&full[..], duplicate("workspace_selection_v2")),
+        (&full[..], duplicate("live_events")),
+    ];
     let peer = async {
-        for features in [
-            json!(["live_events"]),
+        let valid = [
             json!(["live_events"]),
             json!(["live_events", "chat_transcript"]),
-            json!([
-                "live_events",
-                "chat_transcript",
-                "workspace_v1",
-                "workspace_catalog_v1",
-                "workspace_catalog_v2",
-                "workspace_selection_v2"
-            ]),
-        ] {
+            json!(full),
+        ];
+        for features in invalid.iter().map(|(_, grant)| json!(grant)).chain(valid) {
             let (mut stream, _) = listener.accept().await.unwrap();
             let hello: JsonRpcRequest =
                 serde_json::from_str(&read_frame(&mut stream).await.unwrap().unwrap()).unwrap();
@@ -326,22 +338,20 @@ async fn local_client_delivers_live_events_only_when_requested() {
         }
     };
     let caller = async {
-        let refused = AlephClient::connect_local(&endpoint, &hello_params(json!([]))).await;
-        assert!(refused.is_err(), "unrequested feature granted");
+        for (requested, grant) in &invalid {
+            let refused =
+                AlephClient::connect_local(&endpoint, &hello_params(json!(requested))).await;
+            assert!(
+                matches!(refused, Err(crate::CliError::Connection(message))
+                if message == "Invalid Desktop IPC hello result"),
+                "requested {requested:?}, granted {grant:?}"
+            );
+        }
         for (granted, answer) in [(false, false), (true, false), (true, true)] {
-            let (client, mut events) = AlephClient::connect_local(
-                &endpoint,
-                &hello_params(json!([
-                    "live_events",
-                    "chat_transcript",
-                    "workspace_v1",
-                    "workspace_catalog_v1",
-                    "workspace_catalog_v2",
-                    "workspace_selection_v2"
-                ])),
-            )
-            .await
-            .unwrap();
+            let (client, mut events) =
+                AlephClient::connect_local(&endpoint, &hello_params(json!(full)))
+                    .await
+                    .unwrap();
             assert!(client.hello_live_events());
             assert_eq!(client.hello_workspace_selection_v2(), answer);
             let mut topics = client.take_topic_events().unwrap();
