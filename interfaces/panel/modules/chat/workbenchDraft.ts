@@ -1,3 +1,4 @@
+import { covers } from "./workspaceReads";
 import { signal } from "nsh";
 import type { AgentBinding, PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
@@ -230,6 +231,9 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     sdk.workspaceGeneration() === generation && sheetAvailable(sdk, key.session, key.kind);
   const document = signal<Document | null>(null);
   const editable = signal(false);
+  const composing = signal(false);
+  let pinned: string | undefined;
+  const remote = signal<Presentation | undefined>(undefined);
   let instance: string | undefined;
   let invalidated: (() => void) | undefined;
   const status = signal<"loading" | "saved" | "unsaved" | "saving" | "unknown" | "conflict" | "denied" | "rejected">("loading");
@@ -384,6 +388,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
   }
   function failure(error: unknown) {
     if (!current()) return;
+    remote.set(undefined);
     if ([-32008, -32009, -32601].includes((error as {code?: number})?.code ?? 0)) {
       clearLocal(); document.set(null); editable.set(false); status.set("denied");
     } else {
@@ -412,6 +417,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     const previous = instance;
     instance = typeof next.session_instance === "string" && next.session_instance.trim() ? next.session_instance : undefined;
     if (previous && previous !== instance) {
+      remote.set(undefined);
       // A mounted input may still have a local value. Retire its owner before blur can submit it.
       memory.owner = undefined;
       clearLocal(); editable.set(false); document.set(null); status.set("denied");
@@ -429,6 +435,24 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     else if (key.kind === "sheet" && !sameAccess) clearSelection();
     memory.selectionAccess = access;
     memory.instance = instance;
+    // A matching receipt advances the editor pin. Other revisions require an explicit conflict decision.
+    if (pinned) {
+      if (receipt && memory.pending) {
+        if (!covers(revision, receipt.revision)) throw new Error("Save revision not confirmed");
+        pinned = receipt.revision;
+      }
+      if (!covers(revision, remote()?.document.revision ?? pinned)) return;
+      if (revision !== pinned) {
+        if (receipt) {
+          memory.pending = undefined;
+          memory.base = memory.staged.length ? receipt.revision : undefined;
+        }
+        editable.set(allowed);
+        remote.set(next);
+        status.set("conflict");
+        return;
+      }
+    }
     const selectionGrid = findGrid(next.document.body, memory.selectedBlock);
     const validCell = ([row, column]: [string, string]) => selectionGrid?.rows.includes(row) && selectionGrid.columns.includes(column);
     const confirmed = receipt && revision === receipt.revision && memory.pending;
@@ -556,7 +580,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     return readRevision;
   }
   function inputTargetsExist() {
-    const body = document()?.body;
+    const body = (remote()?.document ?? document())?.body;
     return inputs().every(cell => body?.kind === "sheet" && body.rows.includes(cell.row) && body.columns.includes(cell.column));
   }
   const canReapply = () => inputTargetsExist() && status() === "conflict" && editable() && instance === memory.instance &&
@@ -572,6 +596,12 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
     if (!reapply && key.kind === "sheet") clearSelection();
     if (status() !== "rejected") forgetHistory();
     blocked.set(undefined); status.set("saved");
+    const next = remote();
+    if (next) {
+      remote.set(undefined);
+      pinned = next.document.revision;
+      accept(next);
+    }
     if (reapply) { stage(ops); void flush(); } else document.set({ ...document()! });
   }
   // A speculative reopen must neither block flush nor replace input typed during the read.
@@ -588,6 +618,9 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
   }
   const ownsMemory = (scope: string) => scope === project && current() && sdk.sheetMemory?.(key.session, memoryId) === memory;
   return { key, document, selected, anchor, blocked, reopen, ownsMemory, discardOnly, canRemoveRejected, removeRejected, canReapply, current, editable, writable, status, stage, flush, recover, resolve, text,
+    pinRevision() { pinned = document()?.revision; },
+    remote, composing,
+    canReturn: () => !composing() && (status() === "saved" || (status() === "conflict" && !local().length)),
     onInvalidated(fn: () => void) { invalidated = fn; },
     instance: () => instance, selectionRevision: () => memory.selectionRevision,
     selectionNote, checkSelectionAccess,
@@ -625,7 +658,7 @@ export function createDraft(sdk: PanelSdk, key: ResourceKey, project = "") {
       changed.set(changed() + 1);
     },
     grid(block_id: string) {
-      return { document, status, blocked,
+      return { document, status, blocked, composing,
         writable: () => writable() && !gridBusy(block_id, false),
         canChangeAxes: () => writable() && !memory.rejected && !gridBusy(block_id, true),
         selected: () => selectedBlock() === block_id ? selected() : undefined,

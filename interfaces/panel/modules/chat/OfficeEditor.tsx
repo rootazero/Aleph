@@ -22,7 +22,7 @@ function ProseInput(props: { interact?(): void; block: Prose; label: string; dra
   const input = cellInput(value(), text => {
     const block = props.block;
     draft.stage([{ op: "put_block", block: block.kind === "list" ? { ...block, items: text.split("\n") } : { ...block, text } }], base);
-  });
+  }, draft.composing.set);
   cleanup(input.blur);
   return <PanelInput class={`${panelInputClass()} ${props.block.kind === "title" ? "font-bold text-lg" : ""}`}
     accessibilityLabel={props.label} placeholder={props.label} value={value()} disabled={props.readOnly} multiline={props.block.kind !== "title"}

@@ -9,7 +9,7 @@ import { endExportRecovery, officeMemory, type ExportRequest, cellStyle, legacyG
 import { OfficeEditor } from "./OfficeEditor";
 import { WorkbenchPreview } from "./WorkbenchPreview";
 
-export function cellInput(initial: string, commit: (text: string) => void) {
+export function cellInput(initial: string, commit: (text: string) => void, mark?: (active: boolean) => void) {
   let value = initial;
   let composing = false;
   let focused = true;
@@ -19,10 +19,11 @@ export function cellInput(initial: string, commit: (text: string) => void) {
     if (composing) { candidate = next; return; }
     if (value !== next) { value = next; commit(next); }
   }
-  return { change, focus(current = value) { focused = true; value = current; }, blur() { focused = composing = false; candidate = undefined; },
+  return { change, focus(current = value) { focused = true; value = current; }, blur() { if (composing) mark?.(false); focused = composing = false; candidate = undefined; },
     composition(active: boolean) {
       if (!focused || composing === active) return;
       composing = active;
+      mark?.(active);
       if (!active && candidate !== undefined) { const next = candidate; candidate = undefined; change(next); }
     } };
 }
@@ -74,7 +75,7 @@ function Cell(props: Omit<Editor, "t"> & { row: string; column: string; label: s
     const base = cellDraft()?.base ?? compositionBase ?? draft.document()?.revision;
     if (base) draft.rememberInput({ row, column, base, text, op: operation(text) });
     editing.set(text);
-  });
+  }, draft.composing.set);
   const navigating = signal(false);
   effect(() => {
     if (!navigating() || props.readOnly) return;
@@ -253,7 +254,7 @@ export function SheetPane(props: Props) {
   const composingNote = signal(false);
   const noteInput = cellInput(note(), value => {
     if (active()) draft.setSelectionNote(value);
-  });
+  }, draft.composing.set);
   cleanup(() => noteInput.blur());
   function removeLabel(op: Mutation) {
     if (op.op === "copy_grid") return t("chat.panel.sheet_editor_cancel_copy");
@@ -262,7 +263,7 @@ export function SheetPane(props: Props) {
   }
   function describe(op: Mutation) {
     if (op.op === "set_cell") {
-      const body = draft.document()?.body;
+      const body = (draft.remote()?.document ?? draft.document())?.body;
       const remote = body?.kind === "sheet" ? body.cells[op.row_id]?.[op.column_id] ?? "" : "";
       return `${op.column_id} ${op.row_id} · ${op.text} → ${remote}`;
     }
@@ -372,7 +373,7 @@ export function SheetPane(props: Props) {
       <PanelAction label={report ? t("chat.panel.sheet_editor_all_documents") : t("chat.panel.sheet_editor_all_sheets")} onPress={props.directory} />
       <If when={props.answerSheets && draft.instance() && draft.current() ? props.answerSheets : null}>{actions =>
         <OriginalMessage actions={actions()} draft={draft} t={t} />}</If>
-      <Text>{t("chat.panel.sheet_version", { status: String(draft.discardOnly() ? t("chat.panel.sheet_editor_discard_the_rejected_edit_to_continue") : labels()[draft.status()]), revision: String(draft.document()?.revision ?? "–") })}</Text>
+      <Text>{t("chat.panel.sheet_version", { status: String(draft.discardOnly() ? t("chat.panel.sheet_editor_discard_the_rejected_edit_to_continue") : labels()[draft.status()]), revision: String(draft.remote()?.document.revision ?? draft.document()?.revision ?? "–") })}</Text>
       <PanelAction label={report && draft.status() === "unknown" ? t("chat.panel.sheet_editor_check_and_retry") : t("chat.panel.sheet_editor_refresh")} onPress={() => { preview.set(null); void draft.recover(true); }} />
       <If when={canExport()}>
         <PanelAction label={t("chat.panel.sheet_editor_export_html")} disabled={!ready()} onPress={() => void exportOffice("html")} />
@@ -387,7 +388,10 @@ export function SheetPane(props: Props) {
       <Text>{t("chat.panel.sheet_editor_the_original_export_may_already_exist")}</Text>
       <PanelAction label={t("chat.panel.sheet_editor_end_format_recovery_for_v_revision", { format: String(pending().format.toUpperCase()), revision: String(pending().request.revision) })} disabled={!ready()} onPress={endRecovery} />
     </View>}</If>
-    <If when={["conflict", "unknown", "rejected"].includes(draft.status())}>
+    <If when={draft.remote() && draft.status() === "conflict" && !draft.local().length}>
+      <PanelAction label={t("chat.panel.catalog_use_version")} onPress={() => draft.resolve(false)} />
+    </If>
+    <If when={["conflict", "unknown", "rejected"].includes(draft.status()) && (!draft.remote() || draft.local().length > 0)}>
       <Scroll class="max-h-32" scrollbar><Each of={draft.local()}>{(op, index) => <View class="gap-1">
         <Text>{describe(op()).slice(0, 240)}</Text>
         <If when={draft.canRemoveRejected()}><PanelAction label={removeLabel(op())}

@@ -50,6 +50,10 @@ type Result = { effect: "show"; resource: Resource; viewport: Viewport | null }
   | { effect: "close" } | { effect: "explain"; reason: string };
 type Scope = { endpoint: string; subject: string; connection: string; project: string; project_generation: number;
   session: string; run: string | null; generation: number };
+function sameWorkspace(a: Scope, b: Omit<Scope, "generation">) {
+  return a.session === b.session && a.project === b.project && a.project_generation === b.project_generation &&
+    a.connection === b.connection && a.subject === b.subject && a.endpoint === b.endpoint;
+}
 type NavigationLink = ResultLink & { composition?: CompositionOrigin };
 type ViewData = { composition?: ResultLink; recordInstance?: string; originalRevision?: string; catalog?: CatalogRead; designInstance?: string; sheet?: Draft; canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[]; selectedTab?: string };
 type Read = ViewData & { revision: number | string };
@@ -438,6 +442,7 @@ export function createWorkbench(ctx: Context) {
           editing: ctx.editing(), composing: ctx.composing(), dirty: !saved || !!pendingLeave() || ctx.dirty() || (!!loaded()?.sheet && loaded()?.sheet?.status() !== "saved"), opening: picking(),
           fullscreen: ctx.fullscreen(), team: ctx.team(), background: ctx.hidden() || !sdk.chatForeground() } });
     if ((manual && superseded()) || (link?.current && !stillRequested()) || (restore && restoring !== restore)) {
+      if (status === "denied") link?.composition?.unavailable();
       // Release only this pending request, without applying its result or capturing the new editor.
       settle({ status: "failed" }, false);
       return;
@@ -518,8 +523,12 @@ export function createWorkbench(ctx: Context) {
       if (cache) { cache.view = "design_draft"; cache.instance = data.designInstance; }
       viewport = cache ? design?.viewport ?? null : result.viewport;
       remember(result.resource.view, result.resource.key, identity);
-      if (link?.composition) data.composition = { ref: { type: "object", key: link.composition.key }, instance: link.instance,
-        current: () => loaded() === data && scope === origin };
+      if (link?.composition && sheet) {
+        sheet.pinRevision();
+        data.composition = { ref: { type: "object", key: link.composition.key }, instance: link.instance,
+          current: () => loaded() === data && !!scope && sameWorkspace(origin, scope) && sheet.current() &&
+            sheet.instance() === link.instance && sheet.canReturn() };
+      }
       if (link && (key.kind === "simulation" || referenceState(link.ref, String(data.revision)) === "changed")) data.originalRevision = link.ref.revision;
       // The authorized trade reader is already mounted. Preserve its drafts and viewer lease.
       if (listed && key.kind === "simulation") {
@@ -630,9 +639,7 @@ export function createWorkbench(ctx: Context) {
       untracked(() => {
         const saved = save();
         const priorScope = scope ?? pickerScope();
-        const changed = priorScope && (priorScope.session !== session || priorScope.project !== next.project ||
-          priorScope.project_generation !== next.project_generation || priorScope.connection !== next.connection ||
-          priorScope.subject !== next.subject || priorScope.endpoint !== next.endpoint);
+        const changed = priorScope && !sameWorkspace(priorScope, next);
         if (!connected || !workspace.length || (room && room.sessionKey !== session)) {
           if (scope) dispatch({ type: connected ? "revoke" : "invalidate", scope });
           if (connected) forget();
@@ -754,7 +761,7 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
   };
   const notices = () => <View class="shrink-0 gap-1 px-3">
     <If when={controller.loaded()?.composition}>{link => <PanelAction label={props.t("chat.panel.catalog_return")}
-      onPress={() => controller.openResult(link())} />}</If>
+      disabled={!controller.loaded()?.sheet?.canReturn()} onPress={() => controller.openResult(link())} />}</If>
     <If when={controller.loaded()?.originalRevision === controller.resource()?.revision ? undefined : controller.loaded()?.originalRevision}>{original => <Text>{props.t("workbench.panel.result_changed", {
       original: original(), current: String(controller.resource()?.revision) })}</Text>}</If>
     <If when={controller.pendingLeave()}>

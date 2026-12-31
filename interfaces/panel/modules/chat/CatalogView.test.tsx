@@ -95,17 +95,17 @@ async function survey(width = 1320, manualClock = false, trade = false, sheet = 
             if (params.query) queries.push(params.query);
             if (params.key.kind === "document" && sheet) {
               report.reads++;
-              if (report.denied) return { error: { code: -32008, message: "Denied" } };
               const response = ok({ session_instance: state.instance, can_edit: report.writable,
                 document: { key: params.key, revision: report.revision, body: { kind: "document",
                   blocks: [{ kind: "paragraph", id: "block", text: report.text }] } } });
               if (gate) await gate;
+              if (report.denied) return { error: { code: -32008, message: "Denied" } };
               return response;
             }
             if (params.key.kind === "sheet" && sheet) {
               const axes = state.grouped ? { kind: "grouped_sheet", row_groups: [Array.from({ length: 4096 }, (_, i) => String(i)), ["last"]] }
                 : { kind: "sheet", rows: Array.from({ length: 51 }, (_, i) => "行-" + (51 - i)) };
-              const response = ok({ session_instance: state.instance, document: { key: ref.key, revision: ref.revision,
+              const response = ok({ session_instance: state.instance, can_edit: state.editable, document: { key: ref.key, revision: ref.revision,
                 body: { ...axes, columns: [..."abcdefghi"].map(c => " " + c), cells: { "行-1": { " i": "wrong" } } } } });
               if (gate && !queryOnly) await gate;
               return state.error ? { error: { code: state.error, message: "read failed" } } : response;
@@ -131,7 +131,7 @@ async function survey(width = 1320, manualClock = false, trade = false, sheet = 
             if (params.edit.key.kind === "document") {
               edits.push(params.edit.ops);
               report.text = params.edit.ops[0].block.text;
-              report.revision = "2";
+              report.revision = String(Number(report.revision) + 1);
               ref.available = false;
               return ok({ key: params.edit.key, request_id: params.edit.request_id, revision: report.revision });
             }
@@ -1380,9 +1380,9 @@ for (const mode of ["revision", "instance", "denied", "readonly"] as const) test
   expect(requests).toEqual([]);
 });
 
-test("report source opens a grid through the sheet editor without sending a selection", async () => {
+async function reportGrid() {
   const fixture = await survey(1300, false, false, true);
-  const { app, ref, state, sent, requests } = fixture;
+  const { app, ref, state } = fixture;
   state.unsupported = false;
   state.editable = true;
   const body: Surface = { ...surface, catalog_version: 2, references: [ref], layout: [{ id: "table" }],
@@ -1391,6 +1391,11 @@ test("report source opens a grid through the sheet editor without sending a sele
   await app.press("survey");
   await app.press("Open source");
   await app.waitFor("label:A 1");
+  return fixture;
+}
+
+test("report source opens a grid through the sheet editor without sending a selection", async () => {
+  const { app, sent, requests } = await reportGrid();
   await app.press("Back to composition");
   await app.waitFor("Open source");
   expect(sent).toEqual([]);
@@ -1422,4 +1427,172 @@ test("report source requires an enabled document view", async () => {
   await app.waitFor("Source view unavailable");
   expect(app.shows("Open source")).toBe(false);
   expect(report.reads).toBe(0);
+});
+
+test("report source mounted revision requires confirmation", async () => {
+  const { app, report, change } = await reportSurvey();
+  await app.press("Open source");
+  await app.waitFor("label:Paragraph");
+  const initial = report.text;
+  report.text = "remote";
+  report.revision = "2";
+  await change("document", "weekly", "2");
+  await app.waitUntil(() => report.reads === 2);
+  await app.wait(150);
+  expect(app.value("label:Paragraph")).toBe(initial);
+  await app.waitFor("Conflict · remote version v2");
+  await app.press("Use this version");
+  await app.waitFor("Saved v2");
+  expect(app.value("label:Paragraph")).toBe("remote");
+});
+
+for (const grid of [false, true]) for (const waiting of [false, true]) test(`report source mounted composition grid=${grid} waiting=${waiting}`, async () => {
+  const { app, reads, hold } = grid ? await reportGrid() : await reportSurvey();
+  const field = grid ? "label:A 1" : "label:Paragraph";
+  if (!grid) await app.press("Open source");
+  await app.waitFor(field);
+  if (grid) expect(app.enabled(field)).toBe(true);
+  await app.compose(field, "");
+  const count = reads.length;
+  const release = hold();
+  try {
+    if (waiting) {
+      await app.press("Back to composition");
+      await app.waitUntil(() => reads.length > count);
+    }
+    await app.compose(field, "zhong");
+    if (!waiting) expect(app.enabled("Back to composition")).toBe(false);
+  } finally { release(); }
+  await app.wait(150);
+  expect(app.shows(field)).toBe(true);
+  await app.compose(field, "");
+  await app.press("Back to composition");
+  await app.waitFor("Open source");
+});
+
+for (const complete of [false, true]) test(`report source mounted return after run complete=${complete}`, async () => {
+  const { app, sent } = await reportSurvey();
+  await app.press("Open source");
+  await app.waitFor("label:Paragraph");
+  await app.press("label:Send");
+  await app.waitUntil(() => sent.length === 1);
+  await app.wait(150);
+  if (complete) {
+    await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "run", session_key: "s", summary: { final_response: "Finished report" } } });
+    await app.waitFor("Unconfirmed turn");
+  }
+  await app.press("Back to composition");
+  await app.waitFor("Open source");
+});
+
+for (const dirty of [false, true]) test(`report source mounted late denial preserves input and hides preview dirty=${dirty}`, async () => {
+  const { app, report, hold } = await reportSurvey(true);
+  const release = hold();
+  try {
+    await app.press("Open source");
+    await app.waitUntil(() => report.reads === 1);
+    if (dirty) await app.type("label:Name", "draft");
+    else await app.compose("label:Name", "");
+    report.denied = true;
+  } finally { release(); }
+  await app.wait(150);
+  expect(app.value("label:Name")).toBe(dirty ? "Adadraft" : "Ada");
+  expect(app.shows("Open source")).toBe(false);
+  expect(app.shows(report.text.slice(0, 128))).toBe(false);
+});
+
+test("report source mounted dirty paragraph stays until saved", async () => {
+  const { app, report, change } = await reportSurvey();
+  await app.press("Open source");
+  await app.waitFor("label:Paragraph");
+  const updated = report.text + "draft";
+  await app.type("label:Paragraph", "draft");
+  expect(app.enabled("Back to composition")).toBe(false);
+  expect(app.value("label:Paragraph")).toBe(updated);
+  await app.press("Save report");
+  await app.waitFor("Saved v2");
+  await change("document", "weekly", "1");
+  await change("document", "weekly", "2");
+  await change("document", "other", "3");
+  await app.wait(150);
+  expect(app.value("label:Paragraph")).toBe(updated);
+  expect(app.enabled("Back to composition")).toBe(true);
+  expect(app.shows("Saved v2")).toBe(true);
+});
+
+test("report source mounted conflict retains paragraph until explicit reapply", async () => {
+  const { app, report, change, edits } = await reportSurvey();
+  await app.press("Open source");
+  await app.waitFor("label:Paragraph");
+  const updated = report.text + "draft";
+  await app.type("label:Paragraph", "draft");
+  report.revision = "2";
+  report.text = "remote";
+  await change("document", "weekly", "2");
+  await app.waitFor("Conflict · remote version v2");
+  expect(app.value("label:Paragraph")).toBe(updated);
+  expect(app.enabled("Back to composition")).toBe(false);
+  expect(edits).toEqual([]);
+  await app.press("Reapply");
+  await app.waitFor("Saved v3");
+  expect(report.text).toBe(updated);
+});
+
+test("report source mounted new authorization ignores prior denial", async () => {
+  const { app, report, change, hold, allowNewReads, reads } = await reportSurvey(true);
+  const release = hold();
+  try {
+    await app.press("Open source");
+    await app.waitUntil(() => report.reads === 1);
+    const count = reads.length;
+    allowNewReads();
+    await change();
+    await app.waitUntil(() => reads.length > count);
+    await app.waitFor("Open source");
+    report.denied = true;
+  } finally { release(); }
+  await app.wait(150);
+  expect(app.shows("Open source")).toBe(true);
+  expect(app.shows("label:Paragraph")).toBe(false);
+});
+
+test("report source mounted return rejects a replacement session", async () => {
+  const { app, state } = await reportSurvey();
+  await app.press("Open source");
+  await app.waitFor("label:Paragraph");
+  state.instance = "two";
+  await app.press("Back to composition");
+  await app.wait(150);
+  expect(app.shows("Open source")).toBe(false);
+  expect(app.shows("label:Paragraph")).toBe(false);
+});
+
+test("report source mounted return keeps new draft typed during read", async () => {
+  const { app, report, reads, hold } = await reportSurvey();
+  await app.press("Open source");
+  await app.waitFor("label:Paragraph");
+  await app.compose("label:Paragraph", "");
+  const count = reads.length;
+  const release = hold();
+  try {
+    await app.press("Back to composition");
+    await app.waitUntil(() => reads.length > count);
+    await app.type("label:Paragraph", "draft");
+  } finally { release(); }
+  await app.wait(150);
+  expect(app.value("label:Paragraph")).toBe(report.text + "draft");
+  expect(app.enabled("Back to composition")).toBe(false);
+});
+
+test("report source mounted grid retains unsaved cell and requires version confirmation", async () => {
+  const { app, ref, change } = await reportGrid();
+  await app.type("label:A 1", "draft");
+  expect(app.enabled("Back to composition")).toBe(false);
+  expect(app.value("label:A 1")).toBe("draft");
+  await app.keyboard.press("Escape");
+  ref.revision = "2";
+  await change("sheet", "data", "2");
+  await app.waitFor("Conflict · remote version v2");
+  await app.press("Use this version");
+  await app.waitFor("Saved v2");
 });

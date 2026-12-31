@@ -266,13 +266,13 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     const read = state(), access = queryAccess(), kind = ref.key.kind;
     if (!read || !read.session_instance || (kind !== "sheet" && kind !== "document")) return;
     const body = read.document.body;
-    const valid = () => state() === read && queryAccess() === access && !access.pending && sourceAvailable(ref) &&
-      writable() && !pending() && !conflict() && !unknown() && !sending() && !draft()?.busy() && !draft()?.dirty() &&
+    const sameAccess = () => state() === read && queryAccess() === access && !access.pending && sourceAvailable(ref) &&
       body.kind === "surface" && body.catalog_version === 2 && body.complete &&
       body.references.some(r => r.id === ref.id && r.available && currentSource(ref, r)) &&
       !!currentSource(ref, read.sources.find(source => source.id === ref.id));
+    const valid = () => sameAccess() && writable() && !pending() && !conflict() && !unknown() && !sending() && !draft()?.busy() && !draft()?.dirty();
     const unavailable = (revision?: string) => {
-      if (!valid() || body.kind !== "surface") return;
+      if (!sameAccess() || body.kind !== "surface") return;
       const change = { session_key: session, kind, id: ref.key.id, revision };
       for (const item of body.references) if (matches(item.key, change)) invalidateSource(item.id, change);
       draft()?.invalidate();
