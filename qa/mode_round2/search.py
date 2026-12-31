@@ -1,10 +1,8 @@
 """Replay zero, one and two searches, each in a new Auto session on one Core."""
 
-import functools
 import hashlib
 import json
 import time
-from unittest.mock import patch
 
 import auto_mode_gateway as gateway
 from mode_round2.probe import resources
@@ -54,15 +52,11 @@ def search(server, output, order):
 
     samples = []
     keys = set()
-    install = functools.partial(gateway.install, tool_turn=tool)
-    with (
-        patch.object(gateway, "install", install),
-        gateway.desktop_core(server, output, reply, observe, web=True) as (
-            call,
-            _,
-            child,
-            _,
-        ),
+    with gateway.desktop_core(server, output, reply, observe, web=True, tool_turn=tool) as (
+        call,
+        _,
+        child,
+        _,
     ):
         for count in order:
             chunks, operations, routes, requests, hits = [], [], [], [], []

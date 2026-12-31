@@ -3,9 +3,7 @@
 import argparse
 import json
 import time
-from functools import partial
 from pathlib import Path
-from unittest.mock import patch
 
 import research_dual as dual
 
@@ -84,9 +82,8 @@ def wait(rpc, session):
 
 def run(binary, output):
     model = ExperimentModel({})
-    install = partial(dual.gateway.install, tool_turn=model.tool_turn)
-    with patch.object(dual.gateway, 'install', install), dual.dual.desktop_core(
-            binary, output, model.reply) as (rpc, home, *_):
+    with dual.dual.desktop_core(
+            binary, output, model.reply, tool_turn=model.tool_turn) as (rpc, home, *_):
         model.home = home
         start = rpc('chat.send', dict(message='Run a local experiment comparing first and last file scores.', stream=True))
         session = {'session_key': start['session_key']}

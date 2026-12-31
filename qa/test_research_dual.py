@@ -5,7 +5,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from mode_round2.search import search
+import research_busy
+import research_consent
 import research_dual as dual
+import research_experiment
+import research_panel
+import research_routing
 
 
 class ResearchFixture(unittest.TestCase):
@@ -13,13 +19,43 @@ class ResearchFixture(unittest.TestCase):
         class ProviderReached(Exception):
             pass
 
-        with (TemporaryDirectory() as folder,
-              patch.object(dual.gateway, 'install', side_effect=ProviderReached) as install,
-              self.assertRaises(ProviderReached)):
-            dual.run(Path(__file__), Path(folder))
-        callback = install.call_args.kwargs['tool_turn']
-        self.assertIsNotNone(callback)
-        self.assertIs(callback.__func__, dual.ResearchModel.tool_turn)
+        binary = Path(__file__)
+        with TemporaryDirectory() as folder:
+            out = Path(folder)
+            (out / 'index.html').touch()
+            cases = [
+                (dual.run, out),
+                (research_panel.run, out, out, 1),
+                (research_busy.replay, out, 'queue'),
+                (research_consent.run, out, False),
+                (research_experiment.run, out),
+                (research_routing.run, out),
+                (search, out, [1]),
+            ]
+            for run, *args in cases:
+                with (self.subTest(script=run.__module__),
+                      patch.object(research_consent, 'fixture_host', return_value='127.0.0.1'),
+                      patch.object(research_consent, 'Thread'),
+                      patch.object(research_consent.HTTPServer, 'server_bind'),
+                      patch.object(research_consent.HTTPServer, 'server_activate'),
+                      patch.object(research_consent.HTTPServer, 'shutdown'),
+                      patch.object(research_consent.HTTPServer, 'server_port', 1234, create=True),
+                      patch.object(research_consent, 'subprocess'),
+                      patch.object(dual.gateway, 'install', side_effect=ProviderReached) as install):
+                    with self.assertRaises(ProviderReached):
+                        run(binary, *args)
+                    callback = install.call_args.kwargs['tool_turn']
+                    self.assertIsNotNone(callback)
+                    if run is search:
+                        self.assertIsNone(callback([], []))
+                    else:
+                        self.assertIs(callback.__func__, dual.ResearchModel.tool_turn)
+                        callback.__self__.request.step = ('probe', 'research_contribute', {})
+                        self.assertEqual(callback([], []), ('probe', 'research_contribute', {}))
+
+    def test_narrow_back_uses_panel_locale(self):
+        script = Path(__file__).with_name('research_panel.cjs').read_text(encoding='utf-8')
+        self.assertIn("aria(tr('Back to sessions', '返回会话列表')).click()", script)
 
 
 class TwoWriters(unittest.TestCase):
