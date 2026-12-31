@@ -145,12 +145,27 @@ impl Store {
         Ok(review)
     }
     // No previews, notes or source references in the directory.
+    #[cfg(test)]
     pub(crate) fn design_reviews<G>(
         &self,
         access: &Access,
         instance: &str,
         current: impl FnOnce() -> Result<G>,
     ) -> Result<Vec<(String, Revision)>> {
+        Ok(self
+            .design_review_directory(access, instance, false, current)?
+            .into_iter()
+            .map(|(id, rev, _)| (id, rev))
+            .collect())
+    }
+
+    pub(crate) fn design_review_directory<G>(
+        &self,
+        access: &Access,
+        instance: &str,
+        skip_unlinked: bool,
+        current: impl FnOnce() -> Result<G>,
+    ) -> Result<Vec<(String, Revision, Vec<Source>)>> {
         let dir = Directory::new(access, instance)?;
         let tx = self.db.unchecked_transaction()?;
         let _authority = current()?;
@@ -163,12 +178,20 @@ impl Store {
         })?;
         let mut entries = Vec::new();
         for id in ids {
-            let review = dir.load(&tx, &id?, None)?;
-            entries.push((review.review_id, review.revision));
+            let review = match dir.load(&tx, &id?, None) {
+                Err(WorkbenchError::NotFound) if skip_unlinked => continue,
+                result => result?,
+            };
+            entries.push((
+                review.review_id,
+                review.revision,
+                review.sources.into_iter().map(|o| o.source).collect(),
+            ));
         }
         Ok(entries)
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn create_design_review<G>(
         &mut self,
@@ -180,6 +203,30 @@ impl Store {
         docs: &[CanvasDoc],
         current: impl FnOnce() -> Result<G>,
     ) -> Result<ReviewCommit> {
+        self.create_design_review_with_publish(
+            access,
+            instance,
+            id,
+            request,
+            sources,
+            docs,
+            current,
+            || Ok(()),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_design_review_with_publish<G>(
+        &mut self,
+        access: &Access,
+        instance: &str,
+        id: &str,
+        request: &str,
+        sources: Vec<Source>,
+        docs: &[CanvasDoc],
+        current: impl FnOnce() -> Result<G>,
+        publish: impl FnOnce() -> Result<()>,
+    ) -> Result<ReviewCommit> {
         self.commit_review(
             access,
             instance,
@@ -188,6 +235,7 @@ impl Store {
             Mutation::Create(sources),
             docs,
             current,
+            publish,
         )
     }
 
@@ -212,6 +260,7 @@ impl Store {
             Mutation::Change(base, change),
             docs,
             current,
+            || Ok(()),
         )
     }
 
@@ -225,6 +274,7 @@ impl Store {
         mutation: Mutation,
         docs: &[CanvasDoc],
         current: impl FnOnce() -> Result<G>,
+        publish: impl FnOnce() -> Result<()>,
     ) -> Result<ReviewCommit> {
         let dir = Directory::new(access, instance)?;
         access.scope(match mutation {
@@ -317,6 +367,7 @@ impl Store {
             params![dir.session, dir.scope, instance, id, revision(review.revision)?, snapshot, request, &fingerprint[..]],
         )?;
         let _authority = current()?;
+        publish()?;
         tx.commit()?;
         Ok(ReviewCommit {
             review,

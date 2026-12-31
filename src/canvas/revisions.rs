@@ -116,11 +116,25 @@ impl AsRef<[CanvasDoc]> for PreparedReviewRevisions {
 impl PreparedReviewRevisions {
     /// Run under the synchronous effect guard after checking every live scope.
     /// Each rename is atomic. On I/O failure earlier snapshots remain reusable.
+    #[cfg(test)]
     pub(crate) fn publish(self) -> Result<PinnedRevisions, CanvasError> {
-        for (file, path) in self.staged {
-            file.persist(path).map_err(storage_error)?;
-        }
-        Ok(self.pinned)
+        let (publish, pinned) = self.split();
+        publish()?;
+        Ok(pinned)
+    }
+
+    /// Keep the pin through commit. Run the publisher only after the final
+    /// authority check, while a new review is still inside its transaction.
+    pub(crate) fn split(self) -> (impl FnOnce() -> Result<(), CanvasError>, PinnedRevisions) {
+        (
+            move || {
+                for (file, path) in self.staged {
+                    file.persist(path).map_err(storage_error)?;
+                }
+                Ok(())
+            },
+            self.pinned,
+        )
     }
 }
 
@@ -320,6 +334,37 @@ impl CanvasStore {
         })
         .await
         .map_err(storage_error)?
+    }
+
+    // Directory reads share the batch lock order, but keep only metadata, not
+    // every document. An unavailable canvas invalidates just its own entries.
+    pub(crate) async fn pin_review_directory<'a>(
+        &self,
+        ids: impl Iterator<Item = &'a str>,
+        mut record: impl FnMut(CanvasDoc, HashSet<u64>),
+    ) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+        let ordered = ids
+            .filter(|id| Self::checked_id(id).is_ok())
+            .map(|id| (doc_io::DocLocks::key(id), id))
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut guards = Vec::new();
+        let mut previous = None;
+        for (key, id) in ordered {
+            if previous.as_ref() != Some(&key) {
+                guards.push(self.locks.acquire(id).await);
+                previous = Some(key);
+            }
+            let Ok(current) = self.get(id).await else {
+                continue;
+            };
+            let Ok(history) = self.history(id, &current, &[]).await else {
+                continue;
+            };
+            if self.verify_assets(id, &history.assets).await.is_ok() {
+                record(current, history.versions);
+            }
+        }
+        guards
     }
 
     async fn pin_sources(

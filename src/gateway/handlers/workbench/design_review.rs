@@ -1,3 +1,4 @@
+mod execution;
 use super::*;
 use aleph_protocol::{
     canvas::{CanvasDoc, Deck, Shape, Timeline, MAX_DOCUMENT_BYTES},
@@ -8,6 +9,7 @@ use aleph_protocol::{
     },
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+pub(super) use execution::Plan;
 use serde_json::Map;
 
 const CHUNK_BYTES: usize = 512 * 1024;
