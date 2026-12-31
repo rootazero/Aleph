@@ -208,6 +208,40 @@ struct WorkspaceGrant {
     protection: MetadataProtection,
 }
 
+/// DeriveCapabilitySidsFromName allocates both the array and each SID with LocalAlloc.
+#[derive(Default)]
+struct SidArray {
+    items: *mut RawSid,
+    count: u32,
+}
+
+impl SidArray {
+    fn as_slice(&self) -> &[RawSid] {
+        if self.items.is_null() {
+            return &[];
+        }
+        // SAFETY: The API returns count initialized pointers owned by this array.
+        // rust-doctor-disable-next-line unsafe-block-audit
+        unsafe { std::slice::from_raw_parts(self.items, self.count as usize) }
+    }
+}
+
+impl Drop for SidArray {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::LocalFree;
+        for &sid in self.as_slice() {
+            // SAFETY: Each SID is a separate allocation owned by this array.
+            // rust-doctor-disable-next-line unsafe-block-audit
+            unsafe { LocalFree(sid) };
+        }
+        if !self.items.is_null() {
+            // SAFETY: The pointer array itself is the last owned allocation.
+            // rust-doctor-disable-next-line unsafe-block-audit
+            unsafe { LocalFree(self.items.cast()) };
+        }
+    }
+}
+
 /// A per-execution AppContainer profile: derived capability SIDs, the
 /// container SID, and (optionally) the workspace grant + metadata/secret
 /// deny ACEs. Drop revokes the ACEs, deletes the profile and frees SIDs,
@@ -215,14 +249,14 @@ struct WorkspaceGrant {
 pub(crate) struct AppContainerProfile {
     name_w: Vec<u16>,
     sid: RawSid,
-    cap_sids: Vec<RawSid>,
-    group_sid_ptrs: Vec<RawSid>,
+    // Keeps the SIDs borrowed by cap_attrs alive through process creation.
+    _cap_sids: Vec<SidArray>,
     cap_attrs: Vec<SID_AND_ATTRIBUTES>,
     workspace: Option<WorkspaceGrant>,
     log_context: &'static str,
 }
 
-// SAFETY: every raw pointer is a SID allocated for and owned exclusively by
+// SAFETY: the SID arrays and SIDs are owned exclusively by
 // this value; none is shared with another owner, and the OS calls made
 // through them are not thread-affine.
 unsafe impl Send for AppContainerProfile {}
@@ -255,7 +289,6 @@ impl AppContainerProfile {
         name_w: Vec<u16>,
         display_name_w: Vec<u16>,
     ) -> Result<Self, String> {
-        use windows_sys::Win32::Foundation::LocalFree;
         use windows_sys::Win32::Security::DeriveCapabilitySidsFromName;
         use windows_sys::Win32::Security::Isolation::CreateAppContainerProfile;
         use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
@@ -263,38 +296,30 @@ impl AppContainerProfile {
         let description_w = wide("Per-execution AppContainer for aleph-server sandbox");
 
         // ---------- 2. Derive capability SIDs ----------
-        let mut cap_sids: Vec<RawSid> = Vec::new();
-        let mut group_sid_ptrs: Vec<RawSid> = Vec::new();
+        let mut cap_sids = Vec::new();
         for name in capability_names {
             let name_w = wide(name);
-            let mut sid: RawSid = std::ptr::null_mut();
-            let mut group_sids: *mut RawSid = std::ptr::null_mut();
-            let mut group_count: u32 = 0;
-            let mut sid_count: u32 = 0;
+            let mut groups = SidArray::default();
+            let mut capabilities = SidArray::default();
             // SAFETY: `name_w` is NUL-terminated; output pointers are valid out-params.
             // rust-doctor-disable-next-line unsafe-block-audit
             let ok = unsafe {
                 DeriveCapabilitySidsFromName(
                     name_w.as_ptr(),
-                    &mut group_sids,
-                    &mut group_count,
-                    &mut sid as *mut _ as *mut _,
-                    &mut sid_count,
+                    &mut groups.items,
+                    &mut groups.count,
+                    &mut capabilities.items,
+                    &mut capabilities.count,
                 )
             };
-            if ok == 0 || sid_count == 0 {
-                // unknown capability name -> skip silently
-                continue;
-            }
-            cap_sids.push(sid);
-            // Track group SIDs for cleanup even though we don't use them.
-            if !group_sids.is_null() {
-                group_sid_ptrs.push(group_sids as RawSid);
+            if ok != 0 && capabilities.count != 0 {
+                cap_sids.push(capabilities);
             }
         }
 
         let cap_attrs: Vec<SID_AND_ATTRIBUTES> = cap_sids
             .iter()
+            .flat_map(SidArray::as_slice)
             .map(|s| SID_AND_ATTRIBUTES {
                 Sid: *s,
                 Attributes: SE_GROUP_ENABLED as u32,
@@ -320,18 +345,12 @@ impl AppContainerProfile {
             )
         };
         if hr != 0 {
-            for sid in cap_sids.iter().chain(group_sid_ptrs.iter()) {
-                // SAFETY: `*sid` is a non-null pointer returned by `DeriveCapabilitySidsFromName`.
-                // rust-doctor-disable-next-line unsafe-block-audit
-                unsafe { LocalFree(*sid) };
-            }
             return Err(format!("CreateAppContainerProfile failed: hr={hr:#010x}"));
         }
         Ok(Self {
             name_w,
             sid: ac_sid,
-            cap_sids,
-            group_sid_ptrs,
+            _cap_sids: cap_sids,
             cap_attrs,
             workspace: None,
             log_context,
@@ -476,7 +495,11 @@ impl Drop for AppContainerProfile {
         // SAFETY: `name_w` is the NUL-terminated name this profile was created with.
         // rust-doctor-disable-next-line unsafe-block-audit
         unsafe { DeleteAppContainerProfile(self.name_w.as_ptr()) };
-        cleanup_sids(&self.cap_sids, &self.group_sid_ptrs, self.sid);
+        if !self.sid.is_null() {
+            // SAFETY: CreateAppContainerProfile transferred this SID to the profile.
+            // rust-doctor-disable-next-line unsafe-block-audit
+            unsafe { windows_sys::Win32::Security::FreeSid(self.sid) };
+        }
     }
 }
 
@@ -774,23 +797,6 @@ pub(in crate::sandbox::windows_init) fn launch_with_app_container(
     Ok(code as i32)
 }
 
-fn cleanup_sids(cap_sids: &[RawSid], group_sid_ptrs: &[RawSid], ac_sid: RawSid) {
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::FreeSid;
-    for sid in cap_sids {
-        // rust-doctor-disable-next-line unsafe-block-audit
-        unsafe { LocalFree(*sid) };
-    }
-    for g in group_sid_ptrs {
-        // rust-doctor-disable-next-line unsafe-block-audit
-        unsafe { LocalFree(*g) };
-    }
-    if !ac_sid.is_null() {
-        // rust-doctor-disable-next-line unsafe-block-audit
-        unsafe { FreeSid(ac_sid) };
-    }
-}
-
 /// Cycle 3 + Cycle 5: result of [`ensure_protected_metadata_deny`].
 /// Tells the post-wait cleanup which ACEs to revoke and which stub
 /// directories to remove.
@@ -930,6 +936,26 @@ fn ensure_deny_read_globs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_container_capability_sids_match_network_policy() {
+        let names = ["internetClient".into(), "privateNetworkClientServer".into()];
+        let profile = AppContainerProfile::create(&names, INIT_LOG).unwrap();
+        let caps = profile.security_capabilities();
+        assert_eq!(caps.CapabilityCount, 2);
+        assert_eq!(caps.Capabilities, profile.cap_attrs.as_ptr().cast_mut());
+        for (attr, expected) in profile.cap_attrs.iter().zip(["S-1-15-3-1", "S-1-15-3-3"]) {
+            assert_eq!(AppContainerProfile::format_sid(attr.Sid).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn app_container_capability_list_can_be_empty() {
+        let profile = AppContainerProfile::create(&[], INIT_LOG).unwrap();
+        let caps = profile.security_capabilities();
+        assert_eq!(caps.CapabilityCount, 0);
+        assert!(caps.Capabilities.is_null());
+    }
 
     #[test]
     fn init_profile_identity_failure_uses_app_container_setup_policy() {

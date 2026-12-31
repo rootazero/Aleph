@@ -74,6 +74,10 @@ async fn empty_output_keeps_status() {
 }
 
 fn probe(home: &Path, isolated: bool) -> Command {
+    probe_with_capabilities(home, isolated, &[])
+}
+
+fn probe_with_capabilities(home: &Path, isolated: bool, capabilities: &[&str]) -> Command {
     let cwd = home.join("private cwd");
     let local = home.join("AppData/Local");
     let roaming = home.join("AppData/Roaming");
@@ -83,7 +87,7 @@ fn probe(home: &Path, isolated: bool) -> Command {
     let root = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
     let mut command = if isolated {
         let policy = json!({"require_restricted_token":true,"use_app_container":true,
-            "require_app_container":true,"app_container_capabilities":[],
+            "require_app_container":true,"app_container_capabilities":capabilities,
             "workspace_path":cwd,"deny_read_globs":[]});
         let mut init = Command::new(env!("CARGO_BIN_EXE_aleph-sandbox-provider"));
         init.args([
@@ -109,6 +113,21 @@ fn probe(home: &Path, isolated: bool) -> Command {
         .env("TMP", home)
         .args(["-NoProfile", "-NonInteractive", "-Command"]);
     command
+}
+
+#[tokio::test]
+async fn app_container_capability_launch_returns_child_status_and_cleans_temp() {
+    let home = tempfile::tempdir().unwrap();
+    let mut command = probe_with_capabilities(
+        home.path(),
+        true,
+        &["internetClient", "privateNetworkClientServer"],
+    );
+    command.arg("Write-Output $env:TEMP; exit 37");
+    let output = capture(command, "network_capabilities").await;
+    assert_eq!(output.status.code(), Some(37), "{output:?}");
+    let temp = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
+    assert!(temp.starts_with(home.path()) && !temp.exists(), "{temp:?}");
 }
 
 #[tokio::test]
