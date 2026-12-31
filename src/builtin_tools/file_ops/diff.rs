@@ -206,8 +206,8 @@ fn compute_file_change_by(
         change.unavailable = Some(Unavailable::TooLarge);
     } else if kind == FileChangeKind::Modified
         && !change.hunks.is_empty()
-        && !super::is_binary(old.as_bytes())
-        && !super::is_binary(new.as_bytes())
+        && !old.contains('\0')
+        && !new.contains('\0')
     {
         change.versions = Some(FileChangeVersions {
             before: hex::encode(Sha256::digest(old.as_bytes())),
@@ -229,6 +229,17 @@ mod tests {
     fn binary_replacements_do_not_supply_line_versions() {
         let change = compute_file_change("f", Some("a"), Some("b\0"));
         assert!(change.versions.is_none());
+    }
+
+    #[test]
+    fn nul_beyond_binary_probe_excludes_either_version_but_keeps_diff() {
+        let text = format!("{}\0", "a".repeat(8192));
+        assert!(!super::super::is_binary(text.as_bytes()));
+        for (old, new) in [(text.as_str(), "b"), ("b", text.as_str())] {
+            let change = compute_file_change("f", Some(old), Some(new));
+            assert!(!change.hunks.is_empty());
+            assert!(change.versions.is_none());
+        }
     }
 
     #[test]
