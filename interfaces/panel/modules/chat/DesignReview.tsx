@@ -170,8 +170,7 @@ export function DesignReview(props: {
     const key = { session_instance: instance, review_id: entry.review_id, revision: entry.revision };
     let next = reader.begin(key, await call("workbench.get", { ...scope, ...key }));
     while (next !== true) {
-      // A retained input must wait for the newest read before requesting more chunks.
-      if (dirty && demo()) return null;
+      if (dirty) return null;
       verify(next && typeof next === "object");
       next = reader.accept(await call("workbench.get", { ...scope, ...next as object }));
     }
@@ -291,17 +290,19 @@ export function DesignReview(props: {
     index.set(position);
   }
   // Serialize notifications with writes. Discard a read interrupted by an invalidation.
-  async function load(entry?: Entry, request?: Request, background = false, follow = false) {
+  async function load(entry?: Entry, request?: Request, mode?: "background" | "latest" | "version") {
+    const background = mode === "background";
     if (!active() || busy() || (!background && editing()) || (pending() && request !== pending())) return;
     const retry = !!pending();
     busy.set(true);
     failed.set(false);
     // Keep a composition receipt for revalidation until navigation or a new write.
-    if (!entry || request || follow || entry.review_id !== target?.review_id || entry.revision !== target.revision) {
+    if (!entry || request || mode === "latest" || mode === "version" || entry.review_id !== target?.review_id || entry.revision !== target.revision) {
       confirmed = undefined;
     }
     target = entry;
     if (!entry) { restore = undefined; expected = undefined; }
+    const follow = mode === "latest" || (!mode && !!rejected());
     rejected.set(null);
     const picks = background ? selected() : [];
     // Keep explicit history pinned. A live page follows revisions observed during a refresh.
@@ -450,7 +451,7 @@ export function DesignReview(props: {
     if (!active() || topic !== "workbench.changed" || event?.kind !== "design_review" ||
         event.session_key !== session || event.session_instance !== instance) return;
     if (busy()) dirty = true;
-    else if (!pending() && !failed()) void load(target, undefined, true);
+    else if (!pending() && !failed()) void load(target, undefined, "background");
   }));
   cleanup(() => { mounted = false; model?.dispose(); paint.dispose(); });
   if (pending()) failed.set(true);
@@ -541,7 +542,7 @@ export function DesignReview(props: {
       <If when={busy()}><PanelStatus message={props.t("chat.panel.review_loading")} /></If>
       <If when={failed()}>
         <PanelStatus message={failureMessage()} />
-        <PanelAction label={pending() ? props.t("chat.panel.review_retry") : props.t("workbench.panel.refresh")} onPress={() => void load(target, pending() ?? undefined, false, !!rejected())} />
+        <PanelAction label={pending() ? props.t("chat.panel.review_retry") : props.t("workbench.panel.refresh")} onPress={() => void load(target, pending() ?? undefined)} />
         <If when={target && !pending()}><PanelAction label={props.t("chat.panel.review_directory")} disabled={editing()} onPress={() => void load()} /></If>
       </If>
       <If when={!busy() && !failed() && !page()}>
@@ -561,9 +562,9 @@ export function DesignReview(props: {
         <PanelInput accessibilityLabel={props.t("chat.panel.review_version")} value={version()} disabled={selecting()} onChange={({ value }) => version.set(value)}
           onCompositionChange={({ composing: active }) => composing.set(active)} onBlur={() => composing.set(false)} />
         <PanelAction label={props.t("chat.panel.review_read")} disabled={busy() || composing() || editing() || !revision(version())}
-          onPress={() => { if (target && !composing() && revision(version())) void load({ ...target, revision: version() }); }} />
+          onPress={() => { if (target && !composing() && revision(version())) void load({ ...target, revision: version() }, undefined, "version"); }} />
         <If when={page() && target?.revision !== latest()}>
-          <PanelAction label={props.t("chat.panel.review_latest")} disabled={composing() || editing()} onPress={() => void load(target, undefined, false, true)} />
+          <PanelAction label={props.t("chat.panel.review_latest")} disabled={composing() || editing()} onPress={() => void load(target, undefined, "latest")} />
         </If>
       </View></If>
       <If when={page()}>{result => <View class="gap-2">

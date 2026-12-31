@@ -1022,7 +1022,9 @@ async function reviewFixture(width: number, fault?: "compose" | "configure" | "p
             sources: sources.map((option, i) => i === 2 ? { ...option, interaction } : option) } } };
         }
         const reply = { result: { session_instance, review: { review_id, revision, sources, derived } } };
-        return state.fault === "reading" || (state.fault === "third" && revision === "3") ? waiting.then(() => reply) : reply;
+        if (state.fault === "reading") return waiting.then(() => state.fault === "denied"
+          ? { error: { code: -32008, message: "Denied" } } : reply);
+        return state.fault === "third" && revision === "3" ? waiting.then(() => reply) : reply;
       }
       const first = (source as Params).canvas_id === "second";
       const box = { id: "box", x: first ? -150 : 150, y: -80, w: 120, h: 40, z: "a1", style: { color: "blue" } };
@@ -1276,11 +1278,12 @@ for (const width of [390, 1320]) {
     await notify("one");
     release();
     await app.waitFor("Latest deals");
+    expect(reads.length).toBe(7);
     expect(app.enabled("View version")).toBe(false);
     await app.compose(label, "");
     expect(app.value(label)).toBe("12");
     await notify("one");
-    await app.waitUntil(() => reads.length === 12 && app.shows("Latest deals"));
+    await app.waitUntil(() => reads.length === 10 && app.shows("Latest deals"));
     await app.keyboard.press("Backspace");
     expect(app.value(label)).toBe("1");
     expect(creates.length).toBe(1);
@@ -2175,6 +2178,63 @@ for (const width of [390, 1320]) for (const recompose of [false, true]) {
   });
 }
 
+for (const width of [390, 1320]) for (const event of ["overlap", "edit", "edit with recomposition"]) {
+  test(`design review compose receipt survives notification ${width} ${event}`, async () => {
+    const editing = event !== "overlap";
+    const recompose = event !== "edit";
+    const { app, state, collaborate, release, applies, reads, notify } = await composeFixture(width);
+    await app.press("Save combined design");
+    await app.waitFor("Combined design · Read only");
+    const before = reads.length;
+    if (editing) {
+      await app.press("Option 1");
+      await app.press("Compose design");
+      await app.waitFor("Save combined design");
+    } else {
+      state.fault = "reading";
+      await notify("one");
+      await app.waitUntil(() => reads.length === before + 1);
+    }
+    collaborate(recompose);
+    await notify("one");
+    if (editing) {
+      await app.waitFor("Review changed. Refresh and confirm your change again.");
+      await app.press("Refresh");
+    } else {
+      state.fault = undefined;
+      release();
+    }
+    await app.waitUntil(() => app.shows("Latest version") || app.shows("Review version · v4"));
+    expect(reads.slice(before).map(read => read.revision)).toEqual(Array(editing ? 4 : 5).fill("3"));
+    await app.waitFor("Review version · v3");
+    await app.waitFor("Appearance · Option 1 · v1 · box");
+    await app.press("Latest version");
+    await app.waitFor("Review version · v4");
+    await app.waitFor(recompose ? "Appearance · Option 2 · v1 · box" : "Check spacing 0");
+    expect(reads.slice(before + (editing ? 4 : 5)).map(read => read.revision)).toEqual(Array(4).fill("4"));
+    expect(applies.length).toBe(2);
+  });
+}
+
+test("design review compose receipt retires on denial during overlapping notifications", async () => {
+  const { app, state, release, reads, notify } = await composeFixture(390);
+  await app.press("Save combined design");
+  await app.waitFor("Combined design · Read only");
+  const before = reads.length;
+  state.fault = "reading";
+  await notify("one");
+  await app.waitUntil(() => reads.length === before + 1);
+  await notify("one");
+  state.fault = "denied";
+  release();
+  await app.waitFor("Refresh");
+  expect(app.shows("Combined design")).toBe(false);
+  state.fault = undefined;
+  await app.press("Refresh");
+  await app.waitFor("Review 1 · v3");
+  expect(reads.length).toBe(before + 1);
+});
+
 test("design review compose receipt survives late and overlapping notifications until explicit navigation", async () => {
   const { app, state, collaborate, release, applies, reads, notify } = await composeFixture(390);
   await app.press("Save combined design");
@@ -2189,7 +2249,7 @@ test("design review compose receipt survives late and overlapping notifications 
   release();
   await app.waitFor("Latest version");
   await app.waitFor("Appearance · Option 1 · v1 · box");
-  expect(reads.slice(before).map(read => read.revision)).toEqual(Array(8).fill("3"));
+  expect(reads.slice(before).map(read => read.revision)).toEqual(Array(5).fill("3"));
   state.wrongComposition = "both";
   await notify("one");
   await app.waitFor("Could not verify this review. Refresh to try again.");
