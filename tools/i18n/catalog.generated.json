@@ -1917,17 +1917,31 @@
     "chat.panel.retry_older": {},
     "chat.panel.retry_prompt": {},
     "chat.panel.return_to_saved_draft": {},
+    "chat.panel.review_add_annotation": {},
     "chat.panel.review_adopt": {},
+    "chat.panel.review_annotate": {
+      "id": "string"
+    },
+    "chat.panel.review_annotation": {},
+    "chat.panel.review_apply_unknown": {},
     "chat.panel.review_back": {},
     "chat.panel.review_choose": {},
     "chat.panel.review_compare": {},
+    "chat.panel.review_conflict": {},
     "chat.panel.review_create": {},
     "chat.panel.review_directory": {},
     "chat.panel.review_discard": {},
+    "chat.panel.review_do_adopt": {},
+    "chat.panel.review_do_discard": {},
+    "chat.panel.review_do_keep": {},
+    "chat.panel.review_element": {
+      "id": "string"
+    },
     "chat.panel.review_empty": {},
     "chat.panel.review_error": {},
     "chat.panel.review_history": {},
     "chat.panel.review_keep": {},
+    "chat.panel.review_latest": {},
     "chat.panel.review_loading": {},
     "chat.panel.review_next_shapes": {},
     "chat.panel.review_notes": {},
@@ -1945,6 +1959,9 @@
     "chat.panel.review_retry": {},
     "chat.panel.review_unknown": {},
     "chat.panel.review_version": {},
+    "chat.panel.review_viewing": {
+      "revision": "string"
+    },
     "chat.panel.run_add_1_round_and_1_dispatch": {},
     "chat.panel.run_answer": {},
     "chat.panel.run_answer_declined_check_the_question_and_try": {},

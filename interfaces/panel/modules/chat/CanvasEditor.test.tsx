@@ -919,9 +919,17 @@ for (const width of [390, 1320]) for (const granted of [false, true]) {
   });
 }
 
-async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pending" | "capacity" | "reading" | "images" | "large") {
+async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pending" | "capacity" | "reading" | "images" | "large" | "conflict" | "lost" | "saving" | "wrongRead" | "duplicate" | "third") {
   const assets: Params[] = [];
-  const creates: Params[] = [], reads: Params[] = [];
+  const creates: Params[] = [], reads: Params[] = [], applies: Params[] = [];
+  type Option = { source: Params; interaction: null; decision: unknown; annotations: Params[] };
+  const reviews = new Map<unknown, Option[][]>();
+  const receipts = new Map<unknown, Params>();
+  function collaborate() {
+    const versions = [...reviews.values()][0];
+    versions.push(versions[versions.length - 1].map((option, i) => ({ ...option, decision: "keep",
+      annotations: [...option.annotations, { id: `note${versions.length}-${i}`, anchor: { kind: "element", element_id: "box" }, text: `Check spacing ${i}` }] })));
+  }
   let lists = 0, release!: () => void;
   const waiting = new Promise<void>(resolve => { release = resolve; });
   const state = { fault };
@@ -931,11 +939,14 @@ async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pendi
       const key = { review_id, session_instance, revision };
       if (method === "workbench.list") {
         lists++;
-        return { result: { session_instance, reviews: creates.length ? [{ review_id: creates[0].review_id, revision: "2" }] : [] } };
+        return { result: { session_instance, reviews: [...reviews].map(([review_id, versions]) =>
+          ({ review_id, revision: String(versions.length) })) } };
       }
       if (method === "workbench.create") {
         creates.push(params);
         if (state.fault === "capacity") return { error: { code: -32602, message: "Capacity" } };
+        if (!reviews.has(review_id)) reviews.set(review_id, [(params.sources as Params[]).map(source =>
+          ({ source, interaction: null, decision: null, annotations: [] }))]);
         const result = { ...key, revision: "1", session_instance: state.fault === "receipt" ? "other" : session_instance };
         return state.fault === "pending" ? waiting.then(() => ({ result })) : { result };
       }
@@ -944,19 +955,39 @@ async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pendi
         if (params.canvas_id !== "second") return { error: { code: -32003, message: "Denied" } };
         return waiting.then(() => ({ result: { offset: 0, next_offset: 49152, size: 49153, mime_type: "image/png", data: "A".repeat(65536) } }));
       }
+      const versions = reviews.get(review_id);
+      if (!versions) return { error: { code: -32004, message: "Unknown review" } };
+      if (method === "workbench.apply") {
+        applies.push(params);
+        if (receipts.has(params.request_id)) return { result: receipts.get(params.request_id) };
+        if (state.fault === "conflict") collaborate();
+        if (params.base_revision !== String(versions.length)) return { error: { code: -32031, message: "Conflict" } };
+        const change = params.change as Params;
+        const selected = change.source as Params;
+        versions.push(versions[versions.length - 1].map(option => {
+          if (option.source.canvas_id !== selected.canvas_id || option.source.revision !== selected.revision) return option;
+          return change.op === "decide" ? { ...option, decision: change.decision }
+            : { ...option, annotations: [...option.annotations, change.annotation as Params] };
+        }));
+        const result = { ...key, revision: String(versions.length) };
+        receipts.set(params.request_id, result);
+        if (state.fault === "lost") return { result: { ...result, revision: "99" } };
+        if (state.fault === "third") collaborate();
+        return state.fault === "saving" ? waiting.then(() => ({ result })) : { result };
+      }
       if (method !== "workbench.get") throw new Error(method);
       reads.push(params);
       if (!source) {
-        const sources = (creates[0].sources as Params[]).map((item, i) => ({ source: item, interaction: null,
-          decision: revision === "2" ? "keep" : null, annotations: revision === "2" ? [{ id: `note${i}`,
-            anchor: { kind: "element", element_id: "box" }, text: `Check spacing ${i}` }] : [] }));
+        const sources = versions[state.fault === "wrongRead" ? 0 : Number(revision) - 1];
+        if (!sources) return { error: { code: -32602, message: "Unknown revision" } };
         const reply = { result: { session_instance, review: { review_id, revision, sources, derived: null } } };
-        return state.fault === "reading" ? waiting.then(() => reply) : reply;
+        return state.fault === "reading" || (state.fault === "third" && revision === "3") ? waiting.then(() => reply) : reply;
       }
       const first = (source as Params).canvas_id === "second";
       const box = { id: "box", x: first ? -150 : 150, y: -80, w: 120, h: 40, z: "a1", style: { color: "blue" } };
       const shapes = state.fault === "large" ? Array.from({ length: 5000 }, (_, i) => ({ ...box,
         id: `box${i}`, x: i % 100 * 130 - 6500, y: Math.floor(i / 100) * 50, type: "text", text: `Line ${i}` }))
+        : state.fault === "duplicate" ? [{ ...box, type: "text", text: "Find offers" }, { ...box, type: "text", text: "Another box" }]
         : state.fault === "images" ? [{ ...box, type: "image", asset_id: first ? "old" : "other" },
           { ...box, id: "html", type: "html", asset_id: "never", z: "a2", x: 0 }]
         : [{ ...box, type: "text", text: first ? "Find offers" : "Latest deals" }];
@@ -980,11 +1011,11 @@ async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pendi
   await app.press("Create review");
   const notify = (instance: string) => app.host.send("aleph.event", { topic: "workbench.changed",
     data: { session_key: "s", session_instance: instance, kind: "design_review" } });
-  return { ...fixture, assets, creates, reads, state, release, notify, lists: () => lists };
+  return { ...fixture, assets, creates, reads, applies, collaborate, state, release, notify, lists: () => lists };
 }
 
 for (const width of [390, 1320]) test(`design review retained sources and history ${width}`, async () => {
-  const { app, creates, reads, writes, sends, links, access, canvas, notify, release } = await reviewFixture(width, "pending");
+  const { collaborate, app, creates, reads, writes, sends, links, access, canvas, notify, release } = await reviewFixture(width, "pending");
   await app.waitUntil(() => creates.length === 1);
   await notify("one");
   expect(app.shows("Create review")).toBe(false);
@@ -998,6 +1029,7 @@ for (const width of [390, 1320]) test(`design review retained sources and histor
   await app.press("Option 2");
   await app.waitFor("Latest deals");
   expect(app.shows("Find offers")).toBe(false);
+  collaborate();
   access.other = false;
   canvas.revision++;
   await app.press("Review list");
@@ -1048,8 +1080,9 @@ test("design review needs a writable role", async () => {
 });
 
 test("design review reconnect clears contents and requires a fresh directory", async () => {
-  const { app, lists, reads, creates } = await reviewFixture(1320);
+  const { collaborate, app, lists, reads, creates } = await reviewFixture(1320);
   await app.waitFor("Find offers");
+  collaborate();
   await reconnectDesign(app, () => expect(app.shows("Find offers")).toBe(false), true);
   expect(app.shows("Find offers")).toBe(false);
   expect(lists()).toBe(1);
@@ -1114,11 +1147,15 @@ test("design review limits ordered choices to eight trusted linked revisions", a
 });
 
 test("design review Chinese narrow workspace and permission revocation", async () => {
-  const { app, reads, creates } = await reviewFixture(390);
+  const { collaborate, app, reads, creates } = await reviewFixture(390);
   await app.waitFor("Find offers");
+  collaborate();
   await app.setLocaleSettings({ languages: ["zh-CN"] });
   await app.waitFor("方案 2");
   await app.waitFor("label:设计预览");
+  await app.press("批注 box");
+  await app.waitFor("label:批注");
+  expect(app.enabled("添加批注")).toBe(false);
   await app.press("方案 2");
   await app.waitFor("Latest deals");
   await app.press("评审列表");
@@ -1134,7 +1171,7 @@ test("design review Chinese narrow workspace and permission revocation", async (
 
 for (const width of [390, 1320]) {
   test(`design review rejected create allows reselection ${width}`, async () => {
-    const { app, creates, state } = await reviewFixture(width, "capacity");
+    const { app, creates, reads, state, canvas } = await reviewFixture(width, "capacity");
     await app.waitFor("Could not verify this review. Refresh to try again.");
     expect(app.shows("Retry same request")).toBe(false);
     state.fault = undefined;
@@ -1142,6 +1179,19 @@ for (const width of [390, 1320]) {
     await app.waitFor("Create review");
     expect(app.enabled("Create review")).toBe(false);
     expect(creates.length).toBe(1);
+    expect(app.shows("Review 1 · v2")).toBe(false);
+    await app.press("#1 · v1 · Banner");
+    await app.press("#2 · v1 · Other");
+    await app.press("Create review");
+    await app.waitFor("Latest deals");
+    expect(creates[1].request_id === creates[0].request_id).toBe(false);
+    expect(creates[1].review_id === creates[0].review_id).toBe(false);
+    expect(creates[1].sources).toEqual([{ canvas_id: canvas.id, revision: "1" }, { canvas_id: "second", revision: "1" }]);
+    expect(reads.length).toBe(3);
+    expect(reads.every(row => row.review_id === creates[1].review_id)).toBe(true);
+    await app.press("Review list");
+    await app.press("Review 1 · v1");
+    await app.waitFor("Latest deals");
   });
 
   test(`design review revalidates ordered choices ${width}`, async () => {
@@ -1251,4 +1301,188 @@ for (const width of [390, 1320]) test(`design review preview fits same-name shap
   expect((right.x - left.x) * frame.scale > 200).toBe(true);
   expect(shapes.sort(canvasLayerOrder).map(shape => shape.id)).toEqual(["b", "a"]);
   expect(previewFrame([], width, 224)).toBe(undefined);
+});
+
+for (const width of [390, 1320]) test(`design review writes and historical annotations ${width}`, async () => {
+  const { app, writes, sends } = await reviewFixture(width);
+  await app.waitFor("Find offers");
+  await app.press("Adopt");
+  await app.waitFor("Adopted");
+  await app.press("Keep");
+  await app.waitFor("Kept");
+  await app.press("Discard");
+  await app.waitFor("Discarded");
+  await app.press("Annotate box");
+  await app.type("label:Annotation", "Spacing");
+  await app.press("Add annotation");
+  await app.waitFor("Spacing");
+  await app.waitFor("Element · box");
+  await app.type("label:Review version", "2");
+  await app.press("View version");
+  await app.waitFor("Adopted");
+  expect(app.shows("Spacing")).toBe(false);
+  expect(app.shows("Adopt")).toBe(false);
+  expect(app.shows("Annotate box")).toBe(false);
+  await app.press("Latest version");
+  await app.waitFor("Spacing");
+  expect(writes.length).toBe(1);
+  expect(sends.length).toBe(0);
+});
+
+test("design review apply retries the same annotation after a wrong receipt", async () => {
+  const { app, applies, creates, reads, notify, state } = await reviewFixture(390, "lost");
+  await app.waitFor("Find offers");
+  await app.press("Annotate box");
+  await app.type("label:Annotation", "Keep this");
+  await app.press("Add annotation");
+  await app.waitFor("Retry same request");
+  await notify("one");
+  expect(reads.length).toBe(3);
+  expect(applies.length).toBe(1);
+  const { request_id, change } = applies[0];
+  const { id } = (change as { annotation: Params }).annotation;
+  expect(typeof id).toBe("string");
+  expect(typeof request_id).toBe("string");
+  expect(applies[0]).toEqual({ session: "s", session_instance: "one", presentation: "design_review",
+    review_id: creates[0].review_id, request_id, base_revision: "1", change: { op: "annotate",
+      source: { canvas_id: "second", revision: "1" }, annotation: { id, text: "Keep this", anchor: { kind: "element", element_id: "box" } } } });
+  await app.press("Back to draft");
+  await app.press("Compare designs");
+  state.fault = undefined;
+  await app.press("Retry same request");
+  await app.waitFor("Keep this");
+  expect(applies[1]).toEqual(applies[0]);
+  expect(applies.length).toBe(2);
+});
+
+test("design review apply conflict preserves only the matching draft and requires confirmation", async () => {
+  const { app, applies, state, notify, canvas } = await reviewFixture(1320, "conflict");
+  await app.waitFor("Find offers");
+  const label = "label:Annotation";
+  await app.press("Option 2");
+  await app.press("Annotate box");
+  await app.type(label, "Original");
+  await app.compose(label, "san");
+  await notify("one");
+  expect(app.enabled("Add annotation")).toBe(false);
+  expect(app.enabled("Option 1")).toBe(false);
+  await app.compose(label, "");
+  await app.waitFor("Latest deals");
+  expect(app.value(label)).toBe("Original");
+  await app.press("Option 1");
+  await app.press("Annotate box");
+  expect(app.value(label)).toBe("");
+  await app.type(label, "Other note");
+  await app.press("Option 2");
+  expect(app.value(label)).toBe("Original");
+  await app.press("Add annotation");
+  await app.waitFor("Review changed. Refresh and confirm your change again.");
+  state.fault = undefined;
+  await app.press("Refresh");
+  await app.waitFor("Check spacing 1");
+  expect(app.value(label)).toBe("Original");
+  expect(applies.length).toBe(1);
+  await app.press("Add annotation");
+  await app.waitFor("Original");
+  expect(app.shows("Check spacing 1")).toBe(true);
+  expect(applies[1].base_revision).toBe("2");
+  expect(applies[1].change).toEqual(applies[0].change);
+  expect(applies[1].request_id === applies[0].request_id).toBe(false);
+  expect((applies[1].change as Params).source).toEqual({ canvas_id: canvas.id, revision: "1" });
+  expect(app.value(label)).toBe("");
+  await app.press("Option 1");
+  expect(app.value(label)).toBe("Other note");
+});
+
+test("design review apply checks its exact revision before a newer notification", async () => {
+  const { app, applies, reads, notify, collaborate, release } = await reviewFixture(390, "saving");
+  await app.waitFor("Find offers");
+  await app.press("Adopt");
+  await app.waitUntil(() => applies.length === 1);
+  expect(app.shows("Adopt")).toBe(false);
+  collaborate();
+  await notify("one");
+  release();
+  await app.waitFor("Check spacing 0");
+  expect(reads.filter(row => !row.source).map(row => row.revision)).toEqual(["1", "2", "3"]);
+  expect(applies.length).toBe(1);
+  expect(app.shows("Kept")).toBe(true);
+});
+
+test("design review apply rejects missing content and refreshes without writing again", async () => {
+  const { app, applies, state } = await reviewFixture(390, "wrongRead");
+  await app.waitFor("Find offers");
+  await app.press("Discard");
+  await app.waitFor("Could not verify this review. Refresh to try again.");
+  expect(app.shows("Undecided")).toBe(false);
+  state.fault = undefined;
+  await app.press("Refresh");
+  await app.waitFor("Discarded");
+  expect(applies.length).toBe(1);
+});
+
+test("design review apply rejects ambiguous and unavailable targets", async () => {
+  const { app, applies, notify, state } = await reviewFixture(390);
+  await app.waitFor("Find offers");
+  await app.press("Annotate box");
+  await app.type("label:Annotation", "Bound to box");
+  state.fault = "duplicate";
+  await notify("one");
+  await app.waitFor("Another box");
+  expect(app.shows("Annotate box")).toBe(false);
+  expect(app.shows("label:Annotation")).toBe(false);
+  state.fault = "images";
+  await notify("one");
+  await app.waitFor("label:Design preview");
+  expect(app.shows("Annotate box")).toBe(false);
+  expect(app.shows("Annotate html")).toBe(false);
+  expect(applies.length).toBe(0);
+});
+
+test("design review apply preserves a draft across notifications and explicit history", async () => {
+  const { app, collaborate, notify, applies } = await reviewFixture(390);
+  await app.waitFor("Find offers");
+  await app.press("Annotate box");
+  await app.type("label:Annotation", "Draft");
+  collaborate();
+  await notify("one");
+  await app.waitFor("Check spacing 0");
+  expect(app.value("label:Annotation")).toBe("Draft");
+  expect(app.shows("Review version · v2")).toBe(true);
+  await app.type("label:Review version", "1");
+  await app.press("View version");
+  await app.waitFor("Undecided");
+  await notify("one");
+  await app.waitFor("Latest version");
+  expect(app.shows("Add annotation")).toBe(false);
+  await app.press("Latest version");
+  await app.waitFor("Check spacing 0");
+  expect(app.value("label:Annotation")).toBe("Draft");
+  expect(applies.length).toBe(0);
+});
+
+test("design review apply retires a late receipt on disconnect", async () => {
+  const { app, release, reads, applies } = await reviewFixture(390, "saving");
+  await app.waitFor("Find offers");
+  await app.press("Keep");
+  await app.waitUntil(() => applies.length === 1);
+  await reconnectDesign(app, release, true);
+  await app.press("Compare designs");
+  await app.waitFor("Review 1 · v2");
+  expect(app.shows("Retry same request")).toBe(false);
+  expect(applies.length).toBe(1);
+  expect(reads.length).toBe(3);
+});
+
+test("design review apply follows a second update while reading the latest version", async () => {
+  const { app, applies, reads, notify, collaborate, release } = await reviewFixture(390, "third");
+  await app.waitFor("Find offers");
+  await app.press("Adopt");
+  await app.waitUntil(() => reads.some(row => row.revision === "3"));
+  collaborate();
+  await notify("one");
+  release();
+  await app.waitFor("Review version · v4");
+  expect(app.shows("Adopt")).toBe(true);
+  expect(applies.length).toBe(1);
 });
