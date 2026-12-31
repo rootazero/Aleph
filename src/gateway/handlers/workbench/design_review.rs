@@ -11,6 +11,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::Map;
 
 const CHUNK_BYTES: usize = 512 * 1024;
+const SEGMENT_BYTES: usize = aleph_client::local_ipc::MAX_STRING_BYTES / 4 * 3;
 
 pub(super) struct Request {
     pub(super) session: String,
@@ -246,9 +247,15 @@ pub(super) fn source_chunk(
     let mut chunks = bytes.chunks(CHUNK_BYTES);
     let count = chunks.len();
     let part = chunks.nth(chunk).ok_or(Error::Invalid)?;
+    // Both transports return a nonempty array of independently encoded standard Base64
+    // strings. Decode each in order, then join chunks by index before parsing UTF-8.
+    let data: Vec<_> = part
+        .chunks(SEGMENT_BYTES)
+        .map(|bytes| STANDARD.encode(bytes))
+        .collect();
     Ok(json!({
         "session_instance":instance, "review_id":review.review_id, "revision":review.revision,
-        "source":source, "chunk":chunk, "chunks":count, "data":STANDARD.encode(part)
+        "source":source, "chunk":chunk, "chunks":count, "data":data
     }))
 }
 
@@ -406,9 +413,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn minimal_results_and_pinned_source_chunks_count_actual_response_id() {
-        let mut doc:CanvasDoc=serde_json::from_value(json!({
+    fn review_fixture() -> (Review, Source, CanvasDoc, CanvasDoc) {
+        let doc:CanvasDoc=serde_json::from_value(json!({
             "id":"a","revision":1,"title":"demo",
             "owner_user_id":"owner","project_id":"project","created_at_ms":0,"updated_at_ms":0,
             "shapes":[{"type":"image","id":"logo","asset_id":"asset","x":0,"y":0,"w":2,"h":2,"z":"U"}]
@@ -429,6 +435,62 @@ mod tests {
             &[doc.clone(), second.clone()],
         )
         .unwrap();
+        (review, a, doc, second)
+    }
+
+    #[test]
+    fn source_chunks_round_trip_through_desktop_ipc_and_web() {
+        use aleph_client::local_ipc::{parse_desktop_response, DesktopReply, MAX_STRING_BYTES};
+
+        let (review, source, mut doc, _) = review_fixture();
+        doc.shapes.clear();
+        let prefix = r#"{"title":""#;
+        let suffix = r#"","shapes":[],"decks":[],"timeline":null}"#;
+        for size in [49_153, 49_152, CHUNK_BYTES + 49_153] {
+            doc.title = "a".repeat(size - prefix.len() - suffix.len());
+            if size > CHUNK_BYTES {
+                for boundary in [49_152, CHUNK_BYTES] {
+                    let start = boundary - prefix.len() - 1;
+                    doc.title.replace_range(start..start + 3, "汉");
+                }
+            }
+            let expected = format!("{prefix}{}{suffix}", doc.title);
+            let count = size.div_ceil(CHUNK_BYTES);
+            let mut parts = vec![Vec::new(); count];
+            for index in (0..count).rev() {
+                let part = source_chunk("i", &review, &source, &doc, index).unwrap();
+                let response = JsonRpcResponse::success(Some(json!("1")), part);
+                let wire = serde_json::to_string(&response).unwrap();
+                let parsed = parse_desktop_response(&wire, |id| {
+                    (id == "1").then_some(DesktopReply::Ordinary)
+                })
+                .unwrap();
+                assert!(wire.len() <= aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize);
+                assert_eq!(
+                    aleph_client::local_ipc::parse_payload(&wire).unwrap(),
+                    parsed
+                );
+                let result = &parsed["result"];
+                assert_eq!(result["chunk"], index);
+                assert_eq!(result["chunks"], count);
+                let segments = result["data"].as_array().unwrap();
+                let start = index * CHUNK_BYTES;
+                let bytes = &expected.as_bytes()[start..size.min(start + CHUNK_BYTES)];
+                assert_eq!(segments.len(), bytes.len().div_ceil(49_152));
+                for (segment, raw) in segments.iter().zip(bytes.chunks(49_152)) {
+                    let encoded = segment.as_str().unwrap();
+                    assert!((1..=MAX_STRING_BYTES).contains(&encoded.len()));
+                    assert_eq!(encoded, STANDARD.encode(raw));
+                    parts[index].extend(STANDARD.decode(encoded).unwrap());
+                }
+            }
+            assert_eq!(parts.concat(), expected.as_bytes());
+        }
+    }
+
+    #[test]
+    fn minimal_results_and_pinned_source_chunks_count_actual_response_id() {
+        let (review, a, mut doc, mut second) = review_fixture();
         assert_eq!(
             directory("i", vec![("r".into(), Revision(1))]),
             json!({"session_instance":"i","reviews":[{"review_id":"r","revision":"1"}]})
@@ -470,7 +532,9 @@ mod tests {
             assert_eq!(part["source"], json!(a));
             assert_eq!(part["revision"], "1");
             assert_eq!(part["review_id"], "r");
-            bytes.extend(STANDARD.decode(part["data"].as_str().unwrap()).unwrap());
+            for segment in part["data"].as_array().unwrap() {
+                bytes.extend(STANDARD.decode(segment.as_str().unwrap()).unwrap());
+            }
         }
         let drawing: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(
