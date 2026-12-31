@@ -49,6 +49,7 @@ macro_rules! workbench_object {
 
 pub mod answer;
 pub mod catalog;
+pub mod design_review;
 pub mod selection;
 pub mod trade;
 
