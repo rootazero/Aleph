@@ -4,7 +4,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{
     dispatch::DispatchPeer,
-    event_admission::{admit_event, EventVerdict},
+    event_admission::{admit_event, EventVerdict, ReviewAdmission},
     ConnectionContext,
 };
 
@@ -13,6 +13,7 @@ pub(super) struct Writes<T>(mpsc::Sender<Write<T>>);
 enum Pending<T> {
     Ready(T),
     ChatPresentation(T),
+    DesignReview(T, Box<ReviewAdmission>),
     Plan(String),
 }
 
@@ -34,6 +35,17 @@ impl<T> Write<T> {
             Pending::ChatPresentation(frame) => {
                 // Dropping the ack on revocation stops the waiting Web request loop.
                 peer.snapshot().await?;
+                frame
+            }
+            Pending::DesignReview(frame, admission) => {
+                peer.snapshot().await?;
+                let admitted = admission.still_admitted(ctx, conn_id).await;
+                // Device revocation during session I/O still closes the peer.
+                peer.snapshot().await?;
+                if !admitted {
+                    let _ = self.sent.send(());
+                    return None;
+                }
                 frame
             }
             Pending::Plan(wire) => {
@@ -61,6 +73,14 @@ impl<T> Writes<T> {
 
     pub(super) fn enqueue_chat_presentation(&self, frame: T) -> Option<oneshot::Receiver<()>> {
         self.push(Pending::ChatPresentation(frame))
+    }
+
+    pub(super) fn enqueue_design_review(
+        &self,
+        frame: T,
+        admission: Box<ReviewAdmission>,
+    ) -> Option<oneshot::Receiver<()>> {
+        self.push(Pending::DesignReview(frame, admission))
     }
 
     pub(super) fn enqueue_plan(&self, wire: String) -> Option<oneshot::Receiver<()>> {

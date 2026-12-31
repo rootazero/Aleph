@@ -1172,6 +1172,14 @@ async fn serve(
                                 writes.enqueue_plan(wire)?.await.ok()?;
                                 continue;
                             }
+                            Some(V1Event::DesignReview(frame, admission)) => {
+                                if peer.snapshot().await.is_none() {
+                                    break;
+                                }
+                                let message = wire_message(&frame, None, INTERNAL_ERROR, false)?;
+                                writes.enqueue_design_review(message, admission)?.await.ok()?;
+                                continue;
+                            }
                             Some(V1Event::ChatPresentation(frame)) => {
                                 if peer.snapshot().await.is_none() {
                                     break;

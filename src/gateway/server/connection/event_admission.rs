@@ -29,6 +29,39 @@ use crate::gateway::event_bus::{DELETED_SESSION_OWNERSHIP, DELETED_TEAM_OWNERSHI
 use crate::gateway::event_visibility::SessionOwnership;
 use crate::gateway::handlers::chat_presentation::{is_tool_source_topic, project_live_tool};
 
+/// Only a negotiated, bare review invalidation can create this write guard.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ReviewAdmission {
+    source: String,
+    desktop_ipc: bool,
+    device: Option<String>,
+    connection: tokio_util::sync::CancellationToken,
+    grant: Option<tokio_util::sync::CancellationToken>,
+}
+
+impl ReviewAdmission {
+    pub(super) async fn still_admitted(self, ctx: &ConnectionContext, conn_id: &str) -> bool {
+        // Replay the original publication, never the JSON-RPC projection. Only
+        // workspace and review negotiation apply to this exact event kind.
+        let verdict = admit_with_presentation(
+            ctx,
+            conn_id,
+            self.device.as_deref(),
+            self.source,
+            false,
+            self.desktop_ipc,
+            true,
+            false,
+            false,
+            true,
+            Default::default(),
+        )
+        .await;
+        matches!(verdict, EventVerdict::DesignReview(_, current)
+            if current.connection == self.connection && current.grant == self.grant)
+    }
+}
+
 /// What a connection does with one bus frame.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum EventVerdict {
@@ -38,6 +71,7 @@ pub(super) enum EventVerdict {
     Send(String),
     /// A V1 projection that requires a fresh bound credential at the write edge.
     ChatPresentation(String),
+    DesignReview(String, Box<ReviewAdmission>),
     /// Close the connection; the reason is the WebSocket close reason
     /// (`token_rotated` / `device_revoked`, close code 4001 on `/ws`).
     Close(&'static str),
@@ -221,6 +255,7 @@ async fn admit_with_presentation(
         },
         None => None,
     };
+    let mut review_admission = None;
     // Try to extract topic from event for filtering
     let (should_forward, projected_payload) = if let Some(event_obj) = parsed.as_ref() {
         let (topic, event_data) = extract_topic_and_data(event_obj);
@@ -370,6 +405,18 @@ async fn admit_with_presentation(
         // take the lock twice.
         let (wall_ok, scope_allowed, channel_kind, event_caller_user, event_caller_role) = {
             let conns = ctx.connections.read().await;
+            if review.is_some() {
+                let Some(state) = conns.get(conn_id) else {
+                    return EventVerdict::Skip;
+                };
+                review_admission = Some(Box::new(ReviewAdmission {
+                    source: event_json.clone(),
+                    desktop_ipc,
+                    device: session_device_id.map(str::to_owned),
+                    connection: state.disconnected.clone(),
+                    grant: state.remote_workspace.lifetime.clone(),
+                }));
+            }
             match conns.get(conn_id) {
                 Some(s) => (
                     // 0th term: the login wall, the same predicate
@@ -507,7 +554,12 @@ async fn admit_with_presentation(
                 let Some(store) = ctx.session_store.as_ref() else {
                     return EventVerdict::Skip;
                 };
-                if store.workbench_instance(key).await.ok().as_ref() != Some(instance) {
+                if store.workbench_instance(key).await.ok().as_ref() != Some(instance)
+                    || !ctx
+                        .subscription_manager
+                        .should_receive(conn_id, topic, event_data)
+                        .await
+                {
                     return EventVerdict::Skip;
                 }
             }
@@ -556,6 +608,10 @@ async fn admit_with_presentation(
                 .get(conn_id)
                 .is_some_and(|state| {
                     !state.first_message
+                        && review_admission.as_ref().is_none_or(|original| {
+                            original.connection == state.disconnected
+                                && original.grant == state.remote_workspace.lifetime
+                        })
                         && admits_answer(state)
                         && (!workspace || admits_workspace(state))
                         && (!(worktree || private_pty) || {
@@ -708,9 +764,8 @@ async fn admit_with_presentation(
         }
         None => event_json,
     };
-    if review.is_some() {
-        // Both transports recheck the bound peer when dequeuing this variant.
-        EventVerdict::ChatPresentation(wire)
+    if let Some(admission) = review_admission {
+        EventVerdict::DesignReview(wire, admission)
     } else {
         EventVerdict::Send(wire)
     }
@@ -725,6 +780,7 @@ pub(super) enum V1Event {
     Plan(String),
     /// Revalidate bound authority immediately before writing this projection.
     ChatPresentation(String),
+    DesignReview(String, Box<ReviewAdmission>),
     /// Write this warning, then end the connection: frames were lost and the
     /// client must resynchronize from a snapshot.
     Lost(String),
@@ -816,11 +872,12 @@ impl V1EventFeed {
             self.catalog,
         )
         .await;
-        let (wire, chat_presentation) = match verdict {
+        let (wire, chat_presentation, review) = match verdict {
             EventVerdict::Skip => return None,
             EventVerdict::Close(reason) => return Some(V1Event::Close(reason)),
-            EventVerdict::Send(wire) => (wire, false),
-            EventVerdict::ChatPresentation(wire) => (wire, true),
+            EventVerdict::Send(wire) => (wire, false, None),
+            EventVerdict::ChatPresentation(wire) => (wire, true, None),
+            EventVerdict::DesignReview(wire, admission) => (wire, false, Some(admission)),
         };
         let wire = v1_event_wire(wire, ctx.session_store.is_some(), &self.conn_id)?;
         // A frame the client cannot accept is one lost frame on a live
@@ -833,7 +890,9 @@ impl V1EventFeed {
             return Some(V1Event::Send(overflow_warning_frame(1, self.overflow)));
         };
         let (topic, _) = extract_topic_and_data(&frame);
-        Some(if topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC {
+        Some(if let Some(admission) = review {
+            V1Event::DesignReview(wire, admission)
+        } else if topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC {
             V1Event::Plan(wire)
         } else if chat_presentation {
             V1Event::ChatPresentation(wire)
@@ -1580,7 +1639,7 @@ mod tests {
                     None
                 );
             }
-            let Some(V1Event::ChatPresentation(wire)) = feed.admit(&f.ctx, Ok(raw.clone())).await
+            let Some(V1Event::DesignReview(wire, _)) = feed.admit(&f.ctx, Ok(raw.clone())).await
             else {
                 panic!("review invalidation must use the live-peer queue")
             };
@@ -1590,38 +1649,7 @@ mod tests {
                 frame["params"]["data"],
                 json!({"kind":"design_review", "session_key":key.to_key_string(), "session_instance":instance})
             );
-            if !desktop {
-                use super::super::{
-                    dispatch::{CallerSnapshot, DispatchPeer},
-                    reply_writer::Writes,
-                };
-                let connections = &f.ctx.connections;
-                let start = CallerSnapshot::read(connections, "alice", false).await;
-                let peer = DispatchPeer::bound(connections.clone(), "alice".into(), start);
-                let (writes, mut replies) = Writes::queue(1);
-                let ack = writes.enqueue_chat_presentation(wire.clone()).unwrap();
-                connections
-                    .write()
-                    .await
-                    .get_mut("alice")
-                    .unwrap()
-                    .device_id = None;
-                assert_eq!(feed.admit(&f.ctx, Ok(raw.clone())).await, None);
-                let item = replies.recv().await.unwrap();
-                assert!(item
-                    .admit(&f.ctx, "alice", &peer, |_| unreachable!())
-                    .await
-                    .is_none());
-                assert!(ack.await.is_err());
-                connections
-                    .write()
-                    .await
-                    .get_mut("alice")
-                    .unwrap()
-                    .device_id
-                    .clone_from(&device);
-            }
-            assert_eq!(feed.admit(&f.ctx, Ok(wire)).await, None);
+            assert_eq!(feed.admit(&f.ctx, Ok(wire.clone())).await, None);
             let mut extra = serde_json::to_value(&event).unwrap();
             extra["data"]["review_id"] = json!("private");
             assert_eq!(feed.admit(&f.ctx, Ok(extra.to_string())).await, None);
@@ -1647,8 +1675,107 @@ mod tests {
                 .get_mut("alice")
                 .unwrap()
                 .caller_user = Some(owner.into());
-            f.store.delete_session(&key).await.unwrap();
-            create().await.unwrap();
+            use super::super::{
+                dispatch::{CallerSnapshot, DispatchPeer},
+                reply_writer::Writes,
+            };
+            let connections = &f.ctx.connections;
+            let start = CallerSnapshot::read(connections, "alice", false).await;
+            let peer = DispatchPeer::bound(connections.clone(), "alice".into(), start);
+            let (writes, mut replies) = Writes::queue(2);
+            for change in [
+                "none",
+                "subscription",
+                "managed",
+                "grant",
+                "connection",
+                "device",
+                "session",
+            ] {
+                if desktop && matches!(change, "grant" | "device") {
+                    continue;
+                }
+                let Some(V1Event::DesignReview(frame, admission)) =
+                    feed.admit(&f.ctx, Ok(raw.clone())).await
+                else {
+                    panic!("expected live review before {change}");
+                };
+                let ack = writes.enqueue_design_review(frame, admission).unwrap();
+                let next = writes.enqueue("next".to_owned()).unwrap();
+                match change {
+                    "subscription" => {
+                        f.ctx
+                            .subscription_manager
+                            .add_patterns("alice", vec!["other.topic".into()])
+                            .await
+                    }
+                    "session" => {
+                        f.store.delete_session(&key).await.unwrap();
+                        create().await.unwrap();
+                    }
+                    "none" => {}
+                    _ => {
+                        let mut table = connections.write().await;
+                        let state = table.get_mut("alice").unwrap();
+                        match change {
+                            "managed" => state.verified_device_token_id = Some("paired".into()),
+                            "grant" => state.replace_remote_workspace(features.to_vec()),
+                            "connection" => state.disconnected = Default::default(),
+                            "device" => state.device_id = None,
+                            _ => unreachable!(),
+                        }
+                    }
+                }
+                if matches!(change, "device" | "managed" | "session" | "subscription") {
+                    assert_eq!(feed.admit(&f.ctx, Ok(raw.clone())).await, None);
+                }
+                let admitted = replies
+                    .recv()
+                    .await
+                    .unwrap()
+                    .admit(&f.ctx, "alice", &peer, |_| unreachable!())
+                    .await;
+                if change == "none" {
+                    let (frame, sent) = admitted.unwrap();
+                    assert_eq!(frame, wire);
+                    sent.send(()).unwrap();
+                } else {
+                    assert!(admitted.is_none(), "stale review after {change}");
+                }
+                if change == "device" {
+                    assert!(ack.await.is_err());
+                    connections
+                        .write()
+                        .await
+                        .get_mut("alice")
+                        .unwrap()
+                        .device_id
+                        .clone_from(&device);
+                } else {
+                    ack.await.unwrap();
+                }
+                if change == "managed" {
+                    connections
+                        .write()
+                        .await
+                        .get_mut("alice")
+                        .unwrap()
+                        .verified_device_token_id = None;
+                }
+                if change == "subscription" {
+                    f.ctx.subscription_manager.remove_connection("alice").await;
+                }
+                let (frame, sent) = replies
+                    .recv()
+                    .await
+                    .unwrap()
+                    .admit(&f.ctx, "alice", &peer, |_| unreachable!())
+                    .await
+                    .unwrap();
+                assert_eq!(frame, "next");
+                sent.send(()).unwrap();
+                next.await.unwrap();
+            }
             assert_ne!(f.store.workbench_instance(&key).await.unwrap(), instance);
             assert_eq!(feed.admit(&f.ctx, Ok(raw)).await, None);
             let fresh = workbench::design_review_event(
@@ -1656,7 +1783,12 @@ mod tests {
                 &f.store.workbench_instance(&key).await.unwrap(),
             );
             let fresh = serde_json::to_string(&fresh).unwrap();
-            assert!(feed.admit(&f.ctx, Ok(fresh.clone())).await.is_some());
+            let Some(V1Event::DesignReview(frame, admission)) =
+                feed.admit(&f.ctx, Ok(fresh.clone())).await
+            else {
+                panic!("new session instance must be eligible");
+            };
+            let ack = writes.enqueue_design_review(frame, admission).unwrap();
             f.ctx
                 .connections
                 .write()
@@ -1666,6 +1798,14 @@ mod tests {
                 .disconnected
                 .cancel();
             assert_eq!(feed.admit(&f.ctx, Ok(fresh)).await, None);
+            assert!(replies
+                .recv()
+                .await
+                .unwrap()
+                .admit(&f.ctx, "alice", &peer, |_| unreachable!())
+                .await
+                .is_none());
+            ack.await.unwrap();
         }
     }
 

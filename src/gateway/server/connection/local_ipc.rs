@@ -399,6 +399,11 @@ async fn serve_requests(
                             pending_event = Some(writes.enqueue_plan(wire).ok_or_else(queue_full)?);
                             continue;
                         }
+                        Some(V1Event::DesignReview(text, admission)) => {
+                            let frame = IpcWrite::without_input_permit(text);
+                            pending_event = Some(writes.enqueue_design_review(frame, admission).ok_or_else(queue_full)?);
+                            continue;
+                        }
                         Some(V1Event::ChatPresentation(text)) => IpcWrite {
                             text,
                             requires_live_peer: true,
