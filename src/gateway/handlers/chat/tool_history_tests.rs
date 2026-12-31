@@ -487,11 +487,152 @@ fn check_events(run: &str, result: serde_json::Value) -> Vec<SessionEvent> {
             SessionEvent::ToolExecutionAdmitted { attempt, .. } => {
                 attempt.target.name = "code_check".into()
             }
-            SessionEvent::ToolResult { output, .. } => output.value = result.clone(),
+            SessionEvent::ToolResult { output, .. } => {
+                output.value = result.clone();
+                output.metadata.code_check =
+                    crate::tools::result_processing::code_check::summary(&output.value);
+                output.value = serde_json::Value::String(output.value.to_string());
+                *output = serde_json::from_slice(&serde_json::to_vec(output).unwrap()).unwrap();
+            }
             _ => {}
         }
     }
     events
+}
+
+#[tokio::test]
+async fn check_history_requires_matching_scoped_capture_before_model_delivery() {
+    use crate::tools::result_processing::{
+        capture_scoped_source, carry_result_capture, code_check, discard_replaced_source,
+        with_result_source,
+    };
+    for mode in [
+        "matched",
+        "wrong_call",
+        "wrong_identity",
+        "unscoped",
+        "replaced",
+        "foreign",
+        "alias",
+        "forged",
+    ] {
+        let (result, _) = with_result_source(None, SESSION, "call", "code_check", async {
+            let mut output = tokio::spawn(carry_result_capture(async move {
+                let mut output = ToolOutput {
+                    value: check_result(),
+                    metadata: Default::default(),
+                };
+                output.metadata.code_check = code_check::summary(&output.value);
+                if mode != "forged" {
+                    let identity = crate::approval::CallIdentity {
+                        turn_id: Uuid::new_v4(),
+                        call_id: if mode == "wrong_identity" {
+                            "other"
+                        } else {
+                            "call"
+                        }
+                        .into(),
+                    };
+                    crate::approval::with_call_identity(Some(identity), async {
+                        code_check::capture(&output.value);
+                    })
+                    .await;
+                }
+                let name = if mode == "alias" {
+                    "code.check"
+                } else {
+                    "code_check"
+                };
+                code_check::attach(&mut output, name, mode != "foreign");
+                output
+            }))
+            .await
+            .unwrap();
+            let call = if mode == "wrong_call" {
+                "other"
+            } else {
+                "call"
+            };
+            if mode != "unscoped" {
+                capture_scoped_source(call, "code_check", &output.value);
+            }
+            let text = crate::providers::message::value_as_model_text(&output.value).into_owned();
+            if mode == "replaced" {
+                discard_replaced_source();
+                output.value = "replacement".into();
+            } else {
+                output.value = text.into();
+            }
+            (Ok(output), None)
+        })
+        .await;
+        let mut events = check_events("one", serde_json::Value::Null);
+        let SessionEvent::ToolResult { output, .. } = &mut events[5] else {
+            unreachable!()
+        };
+        *output = serde_json::from_slice(&serde_json::to_vec(&result.unwrap()).unwrap()).unwrap();
+        assert!(output.value.is_string());
+        let page = history_tool_calls(
+            SESSION,
+            &snapshot(events),
+            &HashSet::from([FIRST + 1, FIRST + 5]),
+        );
+        for row in page.values() {
+            assert_eq!(row.code_check.is_some(), mode == "matched", "{mode}");
+        }
+        assert_eq!(page.len(), 2);
+    }
+}
+
+#[test]
+fn check_history_does_not_trust_unattested_objects() {
+    let mut events = check_events("one", check_result());
+    if let SessionEvent::ToolResult { output, .. } = &mut events[5] {
+        *output = serde_json::from_value(serde_json::json!({"value":check_result()})).unwrap();
+    }
+    let page = history_tool_calls(SESSION, &snapshot(events), &HashSet::from([FIRST + 1]));
+    assert!(page[&(FIRST + 1)].code_check.is_none());
+}
+
+#[test]
+fn check_history_drops_copied_or_protected_metadata() {
+    use crate::session::events::ToolSourceGap;
+    let mut events = check_events("one", check_result());
+    let SessionEvent::ToolResult { output, .. } = &mut events[5] else {
+        unreachable!()
+    };
+    assert!(output.value.is_string());
+    assert!(output.metadata.code_check.is_some());
+    assert!(crate::tools::result_processing::code_check::summary(&output.value).is_none());
+    for gap in [
+        ToolSourceGap::Protected,
+        ToolSourceGap::Duplicate,
+        ToolSourceGap::ForkPreview,
+        ToolSourceGap::Unavailable,
+    ] {
+        let mut copy = output.clone();
+        copy.metadata.source_gap(gap);
+        assert!(copy.metadata.code_check.is_none());
+    }
+}
+
+#[test]
+fn check_history_preserves_nonzero_and_signal_even_if_ok_is_true() {
+    for process in [
+        serde_json::json!({"status":"exited", "exit_code":1}),
+        serde_json::json!({"status":"signaled", "signal":9}),
+    ] {
+        let mut value = check_result();
+        value["execution"]["process"] = process.clone();
+        let page = history_tool_calls(
+            SESSION,
+            &snapshot(check_events("one", value)),
+            &HashSet::from([FIRST + 1]),
+        );
+        let wire = serde_json::to_value(&page[&(FIRST + 1)]).unwrap();
+        assert_eq!(wire["code_check"]["execution"]["process"], process);
+        assert!(wire["code_check"].get("ok").is_none());
+    }
 }
 
 fn check_result() -> serde_json::Value {

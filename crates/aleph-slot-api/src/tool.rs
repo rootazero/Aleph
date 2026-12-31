@@ -469,6 +469,9 @@ pub struct ToolOutputMetadata {
     /// Exactly one home for the type in the entire crate graph.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<Presentation>,
+    /// Core-issued, bounded facts from the admitted builtin before model rendering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_check: Option<aleph_protocol::session_thread::HistoryCodeCheck>,
     /// Host-only digest of the redacted, child-scoped result before budgeting.
     /// This is never a path and never part of the model's result text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -481,6 +484,7 @@ impl ToolOutputMetadata {
         self.source = None;
         self.model_delivery = None;
         self.linked_sources.clear();
+        self.code_check = None;
     }
 
     pub fn source_gap(&mut self, gap: ToolSourceGap) {

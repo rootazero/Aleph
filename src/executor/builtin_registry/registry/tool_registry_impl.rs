@@ -253,9 +253,11 @@ impl BuiltinToolRegistry {
                     .call_json(arguments)
                     .await
             }),
-            "code_check" => {
-                Box::pin(async move { self.code_check_tool.call_json(arguments).await })
-            }
+            "code_check" => Box::pin(async move {
+                let value = self.code_check_tool.call_json(arguments).await?;
+                crate::tools::result_processing::code_check::capture(&value);
+                Ok(value)
+            }),
             "pdf_generate" => {
                 Box::pin(async move { self.pdf_generate_tool.call_json(arguments).await })
             }

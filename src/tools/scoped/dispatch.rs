@@ -590,7 +590,13 @@ impl ScopedToolService {
             .hook_executor_for_memo(HookEvent::PermissionDenied, "permission_denied")
             .map(|executor| (executor, input.clone()));
         let mut capture: Option<Value> = None;
-        let result = self.execute_gated(name, input, cancel, &mut capture).await;
+        let mut result = self.execute_gated(name, input, cancel, &mut capture).await;
+        // The gate resolves aliases. Evidence requires the original spelling too.
+        if name != "code_check" {
+            if let Ok(output) = &mut result {
+                output.metadata.code_check = None;
+            }
+        }
         if let (
             Err(ToolError::PermissionDenied {
                 name: denied,
@@ -2022,9 +2028,16 @@ impl ScopedToolService {
                     crate::tools::retry::execute_with_one_shot_backoff(idempotent, invoke).await
                 };
                 match raw_outcome {
-                    Ok(output) => Ok(self
-                        .apply_layer_two_with_budget(name, output, deadline, explicit)
-                        .await),
+                    Ok(mut output) => {
+                        let code_check = output.metadata.code_check.take().filter(|_| {
+                            name == "code_check" && matches!(&target, RoutingTarget::Canonical(..))
+                        });
+                        let mut output = self
+                            .apply_layer_two_with_budget(name, output, deadline, explicit)
+                            .await;
+                        output.metadata.code_check = code_check;
+                        Ok(output)
+                    }
                     // Attribute anything that came back after the run was
                     // stopped to the stop, whatever the tool said. The tool
                     // adapters that detect mid-execution cancel (`RegistryToolAdapter`,
@@ -2180,7 +2193,9 @@ impl ScopedToolService {
                                 ),
                             )
                             .await;
-                            let result = result?;
+                            let mut result = result?;
+                            // Memory handlers cannot attest builtin code checks.
+                            result.metadata.code_check = None;
                             let release = (|| {
                                 Self::validate_execution_capture(registry.as_deref(), &lease)?;
                                 Self::validate_output_authority(
@@ -2547,7 +2562,7 @@ impl ScopedToolService {
                             .as_deref()
                             .map(|source| source as &dyn crate::sandbox::context::ShellSubmission);
                         let deadline = tokio::time::Instant::from_std(deadline);
-                        let result = ExecutionJournal::invoke_with_async_validation(
+                        let mut result = ExecutionJournal::invoke_with_async_validation(
                             journal,
                             target,
                             evidence,
@@ -2596,6 +2611,14 @@ impl ScopedToolService {
                             Box::pin(invocation),
                         )
                         .await?;
+                        crate::tools::result_processing::code_check::attach(
+                            &mut result,
+                            &entry.descriptor.name,
+                            matches!(
+                                entry.descriptor.source,
+                                crate::tools::service::ToolSource::Builtin
+                            ),
+                        );
                         Self::release_shell_output(
                             &entry.descriptor.name,
                             journaled,
@@ -3671,6 +3694,7 @@ impl ScopedToolService {
                         crate::tools::result_processing::delivery::replacement(&text);
                         output.metadata.images.clear();
                         output.metadata.presentation = None;
+                        output.metadata.code_check = None;
                         output.value = Value::String(text);
                     }
                     all_contexts.extend(hr.additional_contexts);
