@@ -1,19 +1,24 @@
-import { DesignReviewModel } from "aleph/panel";
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { CanvasModel, DesignReviewModel } from "aleph/panel";
+import { Canvas, cleanup, Scroll, signal, Text, View } from "nsh";
 import type { Translator } from "../../i18n";
 import { PERMISSION_DENIED, RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
 import { PanelAction, PanelInput, PanelSection, PanelStatus } from "../../ui";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { covers, isRevision } from "./workspaceReads";
+import { readCanvasAsset, type AssetLimits } from "./canvasAsset";
+import type { DrawingShape } from "./canvasDrawing";
+import { preparePreview } from "./designReviewDrawing";
 
+const SUMMARY_SIZE = 24;
 type Entry = { review_id: string; revision: string };
 type Source = { canvas_id: string; revision: string };
 type Draft = Source & { title: string };
 type Create = { review_id: string; request_id: string; sources: Source[] };
 export type ReviewRetry = { pending?: { session: string; instance: string; canvasId: string; request: Create } };
 type Option = { source: Source; decision: "adopt" | "keep" | "discard" | null; annotations: { text: string }[] };
-type Preview = { title: string; shapes: { text?: string; title?: string; label?: string }[] };
-type Page = { entry: Entry; options: (Option & Preview)[] };
+type Preview = { source: Source; title: string; shapes: DrawingShape[] };
+type Drawing = Preview & ReturnType<typeof preparePreview>;
+type Page = { options: Option[] };
 const revision = (value: string) => isRevision(value) && value !== "0" && covers("9223372036854775807", value);
 
 export function DesignReview(props: {
@@ -28,6 +33,13 @@ export function DesignReview(props: {
   const entries = signal<Entry[]>([]);
   const page = signal<Page | null>(null);
   const index = signal(0);
+  const summary = signal(0);
+  const preview = signal<Drawing | null>(null);
+  const images = signal(new Map<string, string>());
+  const unavailable = signal(false);
+  const paint = new CanvasModel();
+  const limits = paint.assetLimits() as AssetLimits;
+  let model: DesignReviewModel | undefined;
   const version = signal("");
   const viewing = signal(false);
   const composing = signal(false);
@@ -81,25 +93,60 @@ export function DesignReview(props: {
     }
     return { choices, reviews: list.reviews };
   }
+  function clearPage() {
+    model?.dispose();
+    model = undefined;
+    page.set(null);
+    preview.set(null);
+    images.set(new Map());
+    unavailable.set(false);
+  }
   async function read(entry: Entry, expected?: Source[]): Promise<Page> {
-    const model = new DesignReviewModel();
-    try {
-      const key = { session_instance: instance, review_id: entry.review_id, revision: entry.revision };
-      let next = model.begin(key, await call("workbench.get", { ...scope, ...key }));
-      while (next !== true) {
-        verify(next && typeof next === "object");
-        next = model.accept(await call("workbench.get", { ...scope, ...next as object }));
+    model?.dispose();
+    const reader = new DesignReviewModel();
+    model = reader;
+    const key = { session_instance: instance, review_id: entry.review_id, revision: entry.revision };
+    let next = reader.begin(key, await call("workbench.get", { ...scope, ...key }));
+    while (next !== true) {
+      verify(next && typeof next === "object");
+      next = reader.accept(await call("workbench.get", { ...scope, ...next as object }));
+    }
+    const { sources } = reader.review() as { sources: Option[] };
+    if (expected) verify(expected.length === sources.length && sources.every(({ source }, i) =>
+      expected[i].canvas_id === source.canvas_id && expected[i].revision === source.revision));
+    return { options: sources };
+  }
+  async function loadImages(drawing: Drawing) {
+    const current = () => active() && drawing === preview();
+    const loaded = new Map<string, string>();
+    for (const id of drawing.images) {
+      if (!current()) return;
+      try {
+        const data = await readCanvasAsset(sdk, paint, limits, drawing.source.canvas_id, { kind: "image", id }, current);
+        if (data && current()) loaded.set(id, data);
+      } catch {
+        if (current()) unavailable.set(true);
       }
-      const { sources } = model.review() as { sources: Option[] };
-      if (expected) verify(expected.length === sources.length && sources.every(({ source }, i) =>
-        expected[i].canvas_id === source.canvas_id && expected[i].revision === source.revision));
-      const options = sources.map(option => {
-        const preview = model.preview(option.source) as Preview;
-        verify(preview);
-        return { ...option, title: preview.title, shapes: preview.shapes };
-      });
-      return { entry, options };
-    } finally { model.dispose(); }
+    }
+    if (loaded.size && current()) images.set(loaded);
+  }
+  function select(position: number) {
+    const source = page()?.options[position]?.source;
+    if (!active() || !model || !source || (preview() && position === index())) return;
+    try {
+      const value = model.preview(source) as Preview;
+      verify(value?.source.canvas_id === source.canvas_id && value.source.revision === source.revision);
+      const drawing = { ...value, ...preparePreview(value.shapes) };
+      index.set(position);
+      summary.set(0);
+      images.set(new Map());
+      unavailable.set(false);
+      preview.set(drawing);
+      void loadImages(drawing);
+    } catch {
+      clearPage();
+      failed.set(true);
+    }
   }
   // Serialize notifications with writes. Discard a read interrupted by an invalidation.
   async function load(entry?: Entry, create?: Create, background = false) {
@@ -114,7 +161,7 @@ export function DesignReview(props: {
       version.set("");
       index.set(0);
     }
-    page.set(null);
+    clearPage();
     drafts.set([]);
     entries.set([]);
     selected.set([]);
@@ -139,6 +186,7 @@ export function DesignReview(props: {
           expected = undefined;
           if (!result.options[index()]) index.set(0);
           page.set(result);
+          select(index());
           viewing.set(true);
         } else {
           expected = undefined;
@@ -153,6 +201,7 @@ export function DesignReview(props: {
       } while (dirty);
     } catch (error) {
       if (!active()) return;
+      clearPage();
       viewing.set(false);
       composing.set(false);
       version.set("");
@@ -175,7 +224,7 @@ export function DesignReview(props: {
     if (busy()) dirty = true;
     else if (!pending()) void load(target, undefined, true);
   }));
-  cleanup(() => { mounted = false; });
+  cleanup(() => { mounted = false; model?.dispose(); paint.dispose(); });
   if (pending()) failed.set(true);
   else void load();
 
@@ -232,14 +281,27 @@ export function DesignReview(props: {
       <If when={page()}>{result => <View class="gap-2">
         <View class="flex-row flex-wrap gap-2">
           <Each of={result().options}>{(_, i) => <PanelAction tone={i() === index() ? "primary" : "neutral"}
-            label={props.t("chat.panel.review_option", { number: String(i() + 1) })} onPress={() => index.set(i())} />}</Each>
+            label={props.t("chat.panel.review_option", { number: String(i() + 1) })} onPress={() => select(i())} />}</Each>
         </View>
-        <If when={current()}>{option => <PanelSection>
+        <If when={preview()}>{option => <PanelSection>
           <Text>{`v${option().source.revision} · ${option().title}`}</Text>
           <Text>{decision()}</Text>
-          <Each of={option().shapes}>{shape => <Text>{shape().text ?? shape().title ?? shape().label ?? ""}</Text>}</Each>
+          <Canvas class="h-56 rounded-md border border-border" accessibilityLabel={props.t("chat.panel.review_preview")}
+            draw={(cx, size) => option().draw(cx, size, paint, images(), props.t("chat.panel.canvas_html_frame"))} />
+          <If when={unavailable()}><PanelStatus message={props.t("chat.panel.canvas_original_missing")} /></If>
+          <If when={!option().shapes.length}><Text>{props.t("chat.panel.review_empty")}</Text></If>
+          <If when={option().shapes.length > SUMMARY_SIZE}><View class="flex-row flex-wrap gap-2">
+            <PanelAction label={props.t("chat.panel.review_previous_shapes")} disabled={!summary()}
+              onPress={() => summary.set(Math.max(0, summary() - SUMMARY_SIZE))} />
+            <Text>{`${summary() + 1}–${Math.min(summary() + SUMMARY_SIZE, option().shapes.length)} / ${option().shapes.length}`}</Text>
+            <PanelAction label={props.t("chat.panel.review_next_shapes")} disabled={summary() + SUMMARY_SIZE >= option().shapes.length}
+              onPress={() => summary.set(summary() + SUMMARY_SIZE)} />
+          </View></If>
+          <Each of={option().shapes.slice(summary(), summary() + SUMMARY_SIZE)}>{(shape, i) =>
+            <Text>{shape().text || shape().title || shape().label ||
+              `#${summary() + i() + 1} · (${shape().x}, ${shape().y}) · ${shape().w} × ${shape().h}`}</Text>}</Each>
           <Text>{props.t("chat.panel.review_notes")}</Text>
-          <Each of={option().annotations}>{note => <Text>{note().text}</Text>}</Each>
+          <Each of={current()?.annotations ?? []}>{note => <Text>{note().text}</Text>}</Each>
         </PanelSection>}</If>
       </View>}</If>
     </View></Scroll>

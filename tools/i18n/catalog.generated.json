@@ -1924,10 +1924,12 @@
     "chat.panel.review_create": {},
     "chat.panel.review_directory": {},
     "chat.panel.review_discard": {},
+    "chat.panel.review_empty": {},
     "chat.panel.review_error": {},
     "chat.panel.review_history": {},
     "chat.panel.review_keep": {},
     "chat.panel.review_loading": {},
+    "chat.panel.review_next_shapes": {},
     "chat.panel.review_notes": {},
     "chat.panel.review_open": {
       "number": "string",
@@ -1937,6 +1939,8 @@
       "number": "string"
     },
     "chat.panel.review_pending": {},
+    "chat.panel.review_preview": {},
+    "chat.panel.review_previous_shapes": {},
     "chat.panel.review_read": {},
     "chat.panel.review_retry": {},
     "chat.panel.review_unknown": {},

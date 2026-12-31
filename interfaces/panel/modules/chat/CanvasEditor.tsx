@@ -1,5 +1,5 @@
 import { MessageError, messageSignal, type Translator } from "../../i18n";
-import { Canvas, cleanup, Clipboard, effect, host, keymap, Image, OffscreenCanvas, Path2D, Picker, platform, signal, Text, View, WebView, type CanvasRenderingContext2D, type GestureResponderEvent, type WebViewProps, type WebViewRef } from "nsh";
+import { Canvas, cleanup, Clipboard, effect, host, keymap, Image, OffscreenCanvas, Path2D, Picker, platform, signal, Text, View, WebView, type GestureResponderEvent, type WebViewProps, type WebViewRef } from "nsh";
 import { PanelAction, PanelInput } from "../../ui";
 import type { Viewport } from "./Workbench";
 import { CanvasModel, PanelModel } from "aleph/panel";
@@ -9,23 +9,21 @@ import { newIdempotencyKey } from "../chatIdempotency";
 import { encodeBase64, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_COUNT } from "./draftAttachments";
 import { CanvasDecks, type CanvasDeck } from "./CanvasDecks";
 import { inkGeometry, playableDeckFrames, presentationClip, presentationViewport, type InkPoint } from "./canvasGeometry";
-import { canvasArrow, canvasExportBounds, canvasLabel, canvasOutline, canvasPaint, type PaintShape } from "./canvasPaint";
+import { canvasExportBounds } from "./canvasPaint";
+import { canvasLayerOrder, drawShape, type DrawingShape } from "./canvasDrawing";
+import { readCanvasAsset, type AssetLimits, type CanvasAsset } from "./canvasAsset";
 import { canvasSvg, type Reveal } from "./canvasExport";
 
 export type CanvasAttachment = { name: string; mime_type: string; data: string };
 export type CanvasSendResult = "sent" | "refused" | "unknown";
 
-type Shape = PaintShape & {
-  id: string; x: number; y: number; z: string;
-  asset_id?: string; natural_w?: number; natural_h?: number;
+type Shape = DrawingShape & {
+  natural_w?: number; natural_h?: number;
   reveal?: Reveal;
   prompt?: string; reference_asset_ids?: string[]; status?: "draft" | "pending" | "done" | "failed";
 };
 type Document = { canvas: { id: string; title: string; revision: number; shapes: Shape[]; decks: CanvasDeck[] } };
-type AssetChunk = { mime_type: string; data: string; offset: number; next_offset: number; size: number };
 type UploadResult = { next_offset: number; asset_id: string | null };
-type AssetLimits = { chunk: number; uploadChunk: number; max: number; htmlMax: number; images: [string, string][] };
-type CanvasAsset = { kind: "html" | "image"; id: string };
 type Batch = { canvas_id: string; base_revision: number; ops: unknown[] };
 type AnnotationTarget = { image: Shape; marks: Shape[]; bounds: [number, number, number, number]; size: [number, number] };
 
@@ -45,52 +43,6 @@ function CanvasHtmlFrame(props: { t: Translator; html: string; style: NonNullabl
       incognito accessibilityLabel={props.t("chat.panel.canvas_html_frame")} style={props.style}
       ref={value => { view = value; }} onLoad={() => view?.postMessage(props.html)} />
   </If>;
-}
-
-function drawShape(cx: CanvasRenderingContext2D, shape: Shape, selected: boolean,
-  outline: (shape: Shape, clean: string, width: number) => Path2D, image?: string) {
-  const { x, y, w, h } = shape;
-  const paint = canvasPaint(shape);
-  const arrow = canvasArrow(shape);
-  cx.save();
-  cx.lineWidth = paint.width;
-  cx.strokeStyle = paint.color;
-  cx.fillStyle = paint.fill ?? paint.color;
-  if (image) {
-    cx.drawImage(image, x, y, w, h);
-  } else {
-    const clean = canvasOutline(shape, arrow);
-    if (clean) {
-      cx.save();
-      cx.translate(x, y);
-      if (paint.fill) cx.fill(new Path2D(clean));
-      cx.setLineDash(paint.dash);
-      cx.stroke(outline(shape, clean, paint.width));
-      cx.setLineDash([]);
-      for (const mark of arrow?.heads ?? []) {
-        const path = new Path2D(mark.path);
-        if (mark.fill) cx.fill(path);
-        cx.stroke(path);
-      }
-      cx.restore();
-    }
-  }
-  const label = canvasLabel(shape, arrow);
-  if (label) {
-    cx.fillStyle = label.color;
-    cx.font = `${label.size}px sans-serif`;
-    cx.textBaseline = "top";
-    cx.textAlign = label.center ? "center" : "left";
-    for (const [index, line] of label.lines.entries()) {
-      cx.fillText(line, x + label.x, y + label.y + index * 18);
-    }
-  }
-  if (selected) {
-    cx.strokeStyle = "#386be1";
-    cx.lineWidth = 2;
-    cx.strokeRect(x - 3, y - 3, w + 6, h + 6);
-  }
-  cx.restore();
 }
 
 // Shape defaults are persisted content, just like a title entered by the user.
@@ -247,10 +199,7 @@ export function CanvasEditor(props: {
     return image?.type === "image" ? model.annotationTarget(image.id) as AnnotationTarget | null : null;
   };
   const chosenMarks = (image: string) => annotation()?.image === image ? annotation()?.marks ?? [] : [];
-  const ordered = () => [...(document()?.canvas.shapes ?? [])].sort((left, right) => {
-    if (left.z !== right.z) return left.z < right.z ? -1 : 1;
-    return left.id < right.id ? -1 : Number(left.id !== right.id);
-  });
+  const ordered = () => [...(document()?.canvas.shapes ?? [])].sort(canvasLayerOrder);
   let loadingAssets = false;
   let refreshing = false;
   const wantedAssets = () => {
@@ -262,41 +211,6 @@ export function CanvasEditor(props: {
     }
     return wanted;
   };
-
-  async function readAsset(key: string, asset: CanvasAsset) {
-    const parts: string[] = [];
-    let mime = "";
-    let size = 0;
-    let offset = 0;
-    do {
-      if (!active() || !wantedAssets().has(key)) return;
-      const part = await props.sdk.invoke("canvas.asset.read_chunk", {
-        ...params(), asset_id: asset.id, offset,
-      }) as AssetChunk;
-      if (offset === 0) {
-        mime = part.mime_type;
-        size = part.size;
-        const validMime = asset.kind === "html" ? mime === "text/html" : /^image\/[a-z0-9.+-]+$/.test(mime);
-        const sizeLimit = asset.kind === "html" ? assetLimits.htmlMax : assetLimits.max;
-        if (!validMime || !Number.isSafeInteger(size) || size <= 0 || size > sizeLimit) {
-          throw new Error("Invalid Canvas asset metadata");
-        }
-      }
-      const length = Math.min(assetLimits.chunk, size - offset);
-      if (part.mime_type !== mime || part.size !== size || part.offset !== offset ||
-          part.next_offset !== offset + length || typeof part.data !== "string" ||
-          part.data.length !== 4 * Math.ceil(length / 3)) {
-        throw new Error("Invalid Canvas asset chunk");
-      }
-      parts.push(part.data);
-      offset = part.next_offset;
-    } while (offset < size);
-    const encoded = parts.join("");
-    if (asset.kind === "image") return `data:${mime};base64,${encoded}`;
-    const html = model.decodeHtml(encoded);
-    if (typeof html !== "string") throw new Error("Invalid Canvas HTML encoding");
-    return html;
-  }
 
   async function loadAssets() {
     const wanted = wantedAssets();
@@ -312,7 +226,8 @@ export function CanvasEditor(props: {
         if (!entry) break;
         const [key, asset] = entry;
         try {
-          const source = await readAsset(key, asset);
+          const source = await readCanvasAsset(props.sdk, model, assetLimits, props.canvasId, asset,
+            () => active() && wantedAssets().has(key));
           if (source && active() && wantedAssets().has(key)) assets.set(new Map(assets()).set(key, source));
         } catch {
           if (active() && wantedAssets().has(key)) failedAssets.set(new Set(failedAssets()).add(key));

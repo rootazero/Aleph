@@ -1,6 +1,8 @@
 import { expect, open, test, type App, type OpenOptions } from "nsh/test";
 import { designSelectionFixture } from "./designSelectionFixture";
 import { canvasArrow, canvasExportBounds, canvasLabel } from "./canvasPaint";
+import { previewFrame } from "./designReviewDrawing";
+import { canvasLayerOrder } from "./canvasDrawing";
 import { canvasSvg } from "./canvasExport";
 import { presentationClip } from "./canvasGeometry";
 
@@ -222,7 +224,7 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
       "aleph.saveCanvasExport": (data: Params) => { exports.push(data); return { ok: true }; },
       "aleph.rpc": ({ method, params }: { method: string; params: Params }) => {
         const ok = (result: unknown) => ({ result });
-        if (review && params?.presentation === "design_review") return review.call(method, params);
+        if (review && (params?.presentation === "design_review" || method === "canvas.asset.read_chunk")) return review.call(method, params);
         switch (method) {
           case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: switchViews ? [ordinary, page, approval, declaration] : mode === "pending" ? [ordinary, declaration] : [declaration], project_context: { project_id: null, generation: 0 } });
           case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
@@ -917,7 +919,8 @@ for (const width of [390, 1320]) for (const granted of [false, true]) {
   });
 }
 
-async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pending" | "capacity" | "reading") {
+async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pending" | "capacity" | "reading" | "images" | "large") {
+  const assets: Params[] = [];
   const creates: Params[] = [], reads: Params[] = [];
   let lists = 0, release!: () => void;
   const waiting = new Promise<void>(resolve => { release = resolve; });
@@ -936,6 +939,11 @@ async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pendi
         const result = { ...key, revision: "1", session_instance: state.fault === "receipt" ? "other" : session_instance };
         return state.fault === "pending" ? waiting.then(() => ({ result })) : { result };
       }
+      if (method === "canvas.asset.read_chunk") {
+        assets.push(params);
+        if (params.canvas_id !== "second") return { error: { code: -32003, message: "Denied" } };
+        return waiting.then(() => ({ result: { offset: 0, next_offset: 49152, size: 49153, mime_type: "image/png", data: "A".repeat(65536) } }));
+      }
       if (method !== "workbench.get") throw new Error(method);
       reads.push(params);
       if (!source) {
@@ -946,10 +954,19 @@ async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pendi
         return state.fault === "reading" ? waiting.then(() => reply) : reply;
       }
       const first = (source as Params).canvas_id === "second";
-      const drawing = { title: first ? "Archived search" : "Archived layout", decks: [], timeline: null,
-        shapes: [{ type: "text", id: "box", text: first ? "Find offers" : "Latest deals", x: 1, y: 0, w: 40, h: 10, z: "a1", style: { color: "blue" } }] };
+      const box = { id: "box", x: first ? -150 : 150, y: -80, w: 120, h: 40, z: "a1", style: { color: "blue" } };
+      const shapes = state.fault === "large" ? Array.from({ length: 5000 }, (_, i) => ({ ...box,
+        id: `box${i}`, x: i % 100 * 130 - 6500, y: Math.floor(i / 100) * 50, type: "text", text: `Line ${i}` }))
+        : state.fault === "images" ? [{ ...box, type: "image", asset_id: first ? "old" : "other" },
+          { ...box, id: "html", type: "html", asset_id: "never", z: "a2", x: 0 }]
+        : [{ ...box, type: "text", text: first ? "Find offers" : "Latest deals" }];
+      const drawing = JSON.stringify({ title: first ? "Archived search" : "Archived layout", decks: [], timeline: null, shapes });
+      const start = Number(chunk) * 524288;
+      const piece = drawing.slice(start, start + 524288);
+      const data = [];
+      for (let i = 0; i < piece.length; i += 49152) data.push(btoa(piece.slice(i, i + 49152)));
       return { result: { ...key, source, chunk: state.fault === "chunk" && !first ? 1 : chunk,
-        chunks: 1, data: [btoa(JSON.stringify(drawing))] } };
+        chunks: Math.ceil(drawing.length / 524288), data } };
     },
   });
   const { app, access } = fixture;
@@ -963,7 +980,7 @@ async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pendi
   await app.press("Create review");
   const notify = (instance: string) => app.host.send("aleph.event", { topic: "workbench.changed",
     data: { session_key: "s", session_instance: instance, kind: "design_review" } });
-  return { ...fixture, creates, reads, state, release, notify, lists: () => lists };
+  return { ...fixture, assets, creates, reads, state, release, notify, lists: () => lists };
 }
 
 for (const width of [390, 1320]) test(`design review retained sources and history ${width}`, async () => {
@@ -975,6 +992,8 @@ for (const width of [390, 1320]) test(`design review retained sources and histor
   expect(creates[0].review_id === creates[0].request_id).toBe(false);
   release();
   await app.waitFor("Find offers");
+  await app.waitFor("label:Design preview");
+  expect(app.layout("label:Design preview")!.width > 100).toBe(true);
   expect(reads[0]).toEqual({ session: "s", session_instance: "one", presentation: "design_review", review_id: creates[0].review_id, revision: "1" });
   await app.press("Option 2");
   await app.waitFor("Latest deals");
@@ -984,6 +1003,7 @@ for (const width of [390, 1320]) test(`design review retained sources and histor
   await app.press("Review list");
   await app.press("Review 1 · v2");
   await app.waitFor("Check spacing 0");
+  await app.waitFor("label:Design preview");
   expect(app.shows("Kept")).toBe(true);
   await app.type("label:Review version", "1");
   await app.press("View version");
@@ -1098,6 +1118,7 @@ test("design review Chinese narrow workspace and permission revocation", async (
   await app.waitFor("Find offers");
   await app.setLocaleSettings({ languages: ["zh-CN"] });
   await app.waitFor("方案 2");
+  await app.waitFor("label:设计预览");
   await app.press("方案 2");
   await app.waitFor("Latest deals");
   await app.press("评审列表");
@@ -1154,6 +1175,7 @@ for (const width of [390, 1320]) {
     await notify("one");
     await app.waitUntil(() => reads.length === 4);
     expect(app.shows("Latest deals")).toBe(false);
+    expect(app.shows("label:Design preview")).toBe(false);
     expect(app.value(label)).toBe("12");
     await notify("one");
     await notify("one");
@@ -1186,3 +1208,47 @@ for (const width of [390, 1320]) {
     expect(reads.length).toBe(0);
   });
 }
+
+for (const width of [390, 1320]) {
+  test(`design review preview drops stale image chunks ${width}`, async () => {
+    const { app, assets, release } = await reviewFixture(width, "images");
+    await app.waitFor("label:Design preview");
+    await app.waitUntil(() => assets.length === 1);
+    expect(assets[0]).toEqual({ canvas_id: "second", asset_id: "old", offset: 0 });
+    await app.press("Option 2");
+    await app.waitFor("The original image is unavailable.");
+    release();
+    await app.press("Review list");
+    await app.waitFor("Create review");
+    expect(app.shows("label:Design preview")).toBe(false);
+    expect(assets.length).toBe(2);
+    expect(assets[1]).toEqual({ canvas_id: "cv-fixture", asset_id: "other", offset: 0 });
+  });
+
+  test(`design review preview pages 5000 shapes ${width}`, async () => {
+    const { app, reads } = await reviewFixture(width, "large");
+    await app.waitFor("label:Design preview");
+    await app.waitFor("Line 0");
+    expect(app.shows("Line 24")).toBe(false);
+    await app.press("Next shapes");
+    await app.waitFor("Line 24");
+    expect(app.shows("Line 0")).toBe(false);
+    await app.press("Option 2");
+    await app.waitFor("Line 0");
+    expect(reads.length).toBe(5);
+  });
+}
+
+for (const width of [390, 1320]) test(`design review preview fits same-name shapes and preserves layers ${width}`, () => {
+  const left = { type: "text", text: "Same", id: "a", z: "a2", x: -200, y: -50, w: 100, h: 40 };
+  const right = { ...left, id: "b", z: "a1", x: 300, y: 50 };
+  const shapes = [left, right];
+  const frame = previewFrame(shapes, width, 224)!;
+  expect(frame.x + left.x * frame.scale > 0).toBe(true);
+  expect(frame.y + left.y * frame.scale > 0).toBe(true);
+  expect(frame.x + (right.x + right.w) * frame.scale < width).toBe(true);
+  expect(frame.y + (right.y + right.h) * frame.scale < 224).toBe(true);
+  expect((right.x - left.x) * frame.scale > 200).toBe(true);
+  expect(shapes.sort(canvasLayerOrder).map(shape => shape.id)).toEqual(["b", "a"]);
+  expect(previewFrame([], width, 224)).toBe(undefined);
+});
