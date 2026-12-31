@@ -302,3 +302,18 @@ for (const outcome of ["same", "replaced", "failed"]) test(`workspace instance d
   expect(app.shows(outcome === "replaced" ? "1 reads closed" : "1 reads A")).toBe(true);
   expect(app.shows(outcome === "replaced" ? "1 recent none" : outcome === "same" ? "2 recent one" : "1 recent one")).toBe(true);
 });
+
+test("workspace instance replacement clears content and recent location after newer offer fails", async () => {
+  const app = await open("./WorkbenchInstance.fixture.tsx", { platform: "macos", width: 1300, height: 900 });
+  await app.press("Open A");
+  await app.waitFor("1 reads A");
+  await app.press("Replace");
+  await app.press("Delay offers");
+  await app.press("Offer B");
+  await app.press("Offer C");
+  await app.press("Release B");
+  await app.press("Reject C");
+  await app.press("Inspect");
+  expect(app.shows("1 reads closed")).toBe(true);
+  expect(app.shows("0 recent none")).toBe(true);
+});

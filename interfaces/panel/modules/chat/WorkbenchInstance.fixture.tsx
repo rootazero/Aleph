@@ -9,12 +9,15 @@ function Fixture() {
   const foreground = signal(true);
   const reads = signal(0);
   const snapshot = signal("");
-  const keys = ["A", "B"].map(id => ({ session: "s", kind: "design_draft" as const, id }));
+  const keys = ["A", "B", "C"].map(id => ({ session: "s", kind: "design_draft" as const, id }));
   const memory: { workspace?: { instance: string } } = {};
   let instance = "one";
   let delay = false;
   let release: (() => void) | undefined;
   let fail = false;
+  let delayOffers = false;
+  let releaseB: (() => void) | undefined;
+  let rejectC: (() => void) | undefined;
   const sdk = {
     active: () => true, chatForeground: foreground, generation: 1, workspaceGeneration: () => 1,
     connection: () => ({ endpoint: "ipc", subject: "owner", state: "connected" }),
@@ -26,6 +29,11 @@ function Fixture() {
       if (id === "A") {
         reads.update(n => n + 1);
         if (delay) await new Promise<void>(resolve => { release = resolve; });
+      } else if (delayOffers) {
+        await new Promise<void>((resolve, reject) => {
+          if (id === "B") releaseB = resolve;
+          else rejectC = () => reject(new Error("Unavailable"));
+        });
       } else if (fail) throw new Error("Unavailable");
       return { canvas: { id, revision: 1 } };
     },
@@ -44,6 +52,10 @@ function Fixture() {
     <PanelAction label="Foreground" onPress={() => foreground.set(true)} />
     <PanelAction label="Replace" onPress={() => { instance = "two"; }} />
     <PanelAction label="Offer B" onPress={() => controller.offerResource(keys[1], "r")} />
+    <PanelAction label="Delay offers" onPress={() => { delayOffers = true; }} />
+    <PanelAction label="Offer C" onPress={() => controller.offerResource(keys[2], "r")} />
+    <PanelAction label="Release B" onPress={() => releaseB?.()} />
+    <PanelAction label="Reject C" onPress={() => rejectC?.()} />
     <PanelAction label="Inspect" onPress={() => snapshot.set(`${controller.recent().length} recent ${memory.workspace?.instance ?? "none"}`)} />
     <Text>{snapshot()}</Text>
     <Text>{controller.open() ? "Pane open" : "Pane closed"}</Text>

@@ -448,7 +448,6 @@ export function createWorkbench(ctx: Context) {
     const blocked = manual && status === "granted" && !saved;
     const result = settle(blocked ? { status: "failed" } : status === "granted" ? { status, revision: data?.revision } : { status }, saved);
     if (result.effect === "keep") return;
-    if (result.effect === "retain_instance") return retainInstance(result.instance);
     const cache = key.kind === "design_draft" ? sdk.sheetMemory?.(key.session, JSON.stringify([origin.project, key.kind, key.id])) : null;
     if (key.kind === "surface" && status === "denied") {
       const memory = catalogMemory(sdk, key.session, origin.project, key.id);
@@ -458,6 +457,13 @@ export function createWorkbench(ctx: Context) {
     if (cache && (status === "denied" || !writable || (data && cache.instance !== data.designInstance))) {
       if (cache.design === design) design = undefined;
       cache.design = {};
+    }
+    if (result.effect === "retain_instance") {
+      if (status === "denied") removeLocation(key);
+      retainInstance(result.instance);
+      const visible = resource()?.instance;
+      if (visible && visible !== result.instance) closeUnavailable();
+      return;
     }
     const reopening = manual && !current() && sameResource(last(view)?.key, key);
     if (identity && !blocked && (status === "granted" || status === "replaced")) retainInstance(identity);

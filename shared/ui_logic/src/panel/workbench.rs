@@ -252,6 +252,7 @@ struct Saved {
     offer_order: u64,
 }
 struct Pending {
+    require_confirmed_grant: bool,
     id: u64,
     key: ResourceKey,
     preferred: Option<ViewId>,
@@ -443,6 +444,7 @@ impl WorkbenchModel {
                         .is_some_and(|r| r.instance != *instance)
                 {
                     self.confirmed_instance = None;
+                    self.manual = None;
                     self.retire_instance(scope, self.next_request);
                     return Close;
                 }
@@ -561,6 +563,7 @@ impl WorkbenchModel {
         }
         self.next_request += 1;
         let pending = Pending {
+            require_confirmed_grant: false,
             id: self.next_request,
             key: key.clone(),
             preferred,
@@ -576,8 +579,13 @@ impl WorkbenchModel {
         }
     }
 
+    fn has_other_instance(&self, scope: &Scope, instance: &str) -> bool {
+        self.saved
+            .iter()
+            .any(|(k, v)| scope.owns(k) && v.instance.as_deref().is_some_and(|id| id != instance))
+    }
+
     fn retire_instance(&mut self, scope: &Scope, through: u64) {
-        self.manual.take_if(|p| p.id <= through);
         self.automatic.retain(|_, p| p.id > through);
         self.saved
             .retain(|k, v| !scope.owns(k) || v.instance.is_none());
@@ -602,6 +610,11 @@ impl WorkbenchModel {
             }
             (true, None)
         } else if let Some(p) = self.manual.take_if(|p| p.id == request && p.key == *key) {
+            if p.require_confirmed_grant
+                && (!matches!(result, ReadResult::Granted { .. }) || activity.instance.is_none())
+            {
+                return keep();
+            }
             (false, p.preferred)
         } else {
             return keep();
@@ -625,15 +638,18 @@ impl WorkbenchModel {
             if newer.is_some_and(|(_, current)| current != instance) {
                 return keep();
             }
-            let replacing = self.saved.iter().any(|(k, v)| {
-                scope.owns(k) && v.instance.is_some() && v.instance != activity.instance
-            });
-            // Do not let an older offer cancel a newer outstanding offer.
-            if replacing && auto && self.automatic.values().any(|p| p.id > request) {
-                return keep();
-            }
             if newer.is_none() {
                 self.confirmed_instance = Some((request, instance.clone()));
+            }
+            let replacing = self.has_other_instance(scope, instance);
+            if replacing {
+                if let Some(p) = self.manual.as_mut().filter(|p| p.id <= request) {
+                    p.require_confirmed_grant = true;
+                }
+            }
+            // Record the grant immediately, but let a newer offer confirm the visible instance.
+            if replacing && auto && self.automatic.values().any(|p| p.id > request) {
+                return keep();
             }
             if replacing {
                 let close = self.active.as_ref().is_some_and(|r| {
@@ -646,6 +662,19 @@ impl WorkbenchModel {
                 }
             }
         }
+        let mut retired = None;
+        if auto && matches!(result, ReadResult::Failed | ReadResult::Denied) {
+            if let Some((through, instance)) = &self.confirmed_instance {
+                if !self.automatic.values().any(|p| p.id > *through)
+                    && self.has_other_instance(scope, instance)
+                {
+                    retired = Some(RetainInstance {
+                        instance: instance.clone(),
+                    });
+                    self.retire_instance(scope, *through);
+                }
+            }
+        }
         let (revision, content) = match result {
             ReadResult::Replaced => {
                 return Explain {
@@ -653,9 +682,9 @@ impl WorkbenchModel {
                 }
             }
             ReadResult::Failed => {
-                return Explain {
+                return retired.unwrap_or(Explain {
                     reason: "read_failed",
-                }
+                })
             }
             ReadResult::Denied => {
                 self.saved.remove(&local);
@@ -665,6 +694,9 @@ impl WorkbenchModel {
                 self.manual.take_if(same_resource);
                 self.automatic.retain(|_, p| !same_resource(p));
                 self.proposals.retain(|r| r.key != *key);
+                if let Some(effect) = retired {
+                    return effect;
+                }
                 if self.directory.is_some() || self.active.as_ref().is_some_and(|a| a.key != *key) {
                     return Explain {
                         reason: "access_denied",
@@ -998,8 +1030,84 @@ mod tests {
     }
 
     #[test]
+    fn workspace_intermediate_grant_survives_unconfirmed_newer_offer() {
+        for result in [ReadResult::Failed, ReadResult::Denied] {
+            for manual_first in [false, true] {
+                for changed in [false, true] {
+                    let mut m = WorkbenchModel::default();
+                    let s = scope("a", "r", 1);
+                    activate(&mut m, &s);
+                    let (a, b, c, d) = (key(&s, "a"), key(&s, "b"), key(&s, "c"), key(&s, "d"));
+                    let instance = |id: &str| Activity {
+                        instance: Some(id.into()),
+                        ..Default::default()
+                    };
+                    let seed = begin(&mut m, &s, &d, false);
+                    m.reduce(reply(&s, &d, seed, 1, instance("one")));
+                    let manual = begin(&mut m, &s, &a, false);
+                    let offer = begin(&mut m, &s, &b, true);
+                    let next = begin(&mut m, &s, &c, true);
+                    let id = if changed { "two" } else { "one" };
+                    m.reduce(reply(&s, &b, offer, 1, instance(id)));
+                    let open = || reply(&s, &a, manual, 1, instance("one"));
+                    if manual_first {
+                        assert_eq!(matches!(m.reduce(open()), Show { .. }), !changed);
+                    }
+                    let effect = m.reduce(Resolve {
+                        scope: s.clone(),
+                        key: c,
+                        request: next,
+                        result: result.clone(),
+                        activity: Activity::default(),
+                    });
+                    if changed {
+                        assert_eq!(
+                            effect,
+                            RetainInstance {
+                                instance: "two".into()
+                            }
+                        );
+                        assert!(!m.saved.contains_key(&s.local(&d)));
+                        assert!(m.active.is_none());
+                    }
+                    if !manual_first {
+                        assert_eq!(matches!(m.reduce(open()), Show { .. }), !changed);
+                    }
+                    assert_eq!(m.active.as_ref().map(|r| &r.key), (!changed).then_some(&a));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn workspace_denial_during_replacement_still_cancels_matching_navigation() {
+        let mut m = WorkbenchModel::default();
+        let s = scope("a", "r", 1);
+        activate(&mut m, &s);
+        let (a, b, d) = (key(&s, "a"), key(&s, "b"), key(&s, "d"));
+        let instance = |id: &str| Activity {
+            instance: Some(id.into()),
+            ..Default::default()
+        };
+        let seed = begin(&mut m, &s, &d, false);
+        m.reduce(reply(&s, &d, seed, 1, instance("one")));
+        let manual = begin(&mut m, &s, &a, false);
+        let offer = begin(&mut m, &s, &b, true);
+        let next = begin(&mut m, &s, &a, true);
+        m.reduce(reply(&s, &b, offer, 1, instance("two")));
+        m.reduce(Resolve {
+            scope: s.clone(),
+            key: a.clone(),
+            request: next,
+            result: ReadResult::Denied,
+            activity: Activity::default(),
+        });
+        assert_eq!(m.reduce(reply(&s, &a, manual, 1, instance("two"))), keep());
+    }
+
+    #[test]
     fn workspace_manual_and_offer_confirm_instances_in_request_order() {
-        for seed in [false, true] {
+        for seed in [None, Some("one"), Some("previous")] {
             for same in [false, true] {
                 for manual_first in [false, true] {
                     let mut m = WorkbenchModel::default();
@@ -1010,9 +1118,9 @@ mod tests {
                         instance: Some(id.into()),
                         ..Default::default()
                     };
-                    if seed {
+                    if let Some(seed) = seed {
                         let old = begin(&mut m, &s, &c, false);
-                        m.reduce(reply(&s, &c, old, 1, instance("one")));
+                        m.reduce(reply(&s, &c, old, 1, instance(seed)));
                     }
                     let manual = begin(&mut m, &s, &a, false);
                     let offer = begin(&mut m, &s, &b, true);
@@ -1027,7 +1135,7 @@ mod tests {
                         assert_eq!(matches!(m.reduce(open()), Show { .. }), same);
                     }
                     assert_eq!(m.active.as_ref().map(|r| &r.key), same.then_some(&a));
-                    if !seed && !manual_first {
+                    if seed.is_none() && !manual_first {
                         assert_eq!(m.proposals[0].key, b);
                     }
                 }
