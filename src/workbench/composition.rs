@@ -1,7 +1,92 @@
 //! Static validation is shared by persistence and composition checks.
 use super::{catalog::validate_structure, trade, WorkbenchError};
+use aleph_client::local_ipc::{MAX_JSON_CONTAINER_ITEMS, MAX_STRING_BYTES};
 use aleph_protocol::workbench::catalog::{can_present_catalog, EmbedRole, SourceKind, Surface};
 use aleph_protocol::workbench::trade::{Amount, Simulation, Units};
+use aleph_protocol::workbench::Grid;
+
+pub(crate) fn check_cells_request<'a>(
+    rows: &'a [String],
+    column: &str,
+) -> Result<std::collections::HashSet<&'a str>, WorkbenchError> {
+    if rows.len() > MAX_JSON_CONTAINER_ITEMS
+        || column.len() > MAX_STRING_BYTES
+        || rows.iter().any(|id| id.len() > MAX_STRING_BYTES)
+    {
+        return Err(WorkbenchError::TooLarge);
+    }
+    if rows.is_empty() || column.trim().is_empty() {
+        return Err(WorkbenchError::Invalid);
+    }
+    super::office::axis(rows)
+}
+
+// Count escaped JSON bytes without allocating a second response buffer.
+pub(crate) fn check_cells_budget(value: &impl serde::Serialize) -> Result<(), WorkbenchError> {
+    use std::io::{self, Write};
+    struct Budget(usize);
+    impl Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or_else(|| io::Error::other("response budget exceeded"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    // Reserve space for the RPC envelope and request ID.
+    let budget = aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize - 256;
+    serde_json::to_writer(Budget(budget), value).map_err(|_| WorkbenchError::TooLarge)
+}
+
+pub(crate) fn selected_column<'a>(
+    grid: &'a Grid,
+    rows: &[String],
+    column: &str,
+) -> Result<(Vec<&'a str>, Vec<&'a str>), WorkbenchError> {
+    let selected = check_cells_request(rows, column)?;
+    if !super::office::axis(&grid.columns)?.contains(column) {
+        return Err(WorkbenchError::Invalid);
+    }
+    let mut seen = std::collections::HashSet::with_capacity(rows.len());
+    let mut ids = Vec::with_capacity(rows.len());
+    let mut values = Vec::with_capacity(rows.len());
+    for row in &grid.rows {
+        if selected.contains(row.as_str()) {
+            if !seen.insert(row.as_str()) {
+                return Err(WorkbenchError::Invalid);
+            }
+            let value = grid
+                .cells
+                .get(row)
+                .and_then(|cells| cells.get(column))
+                .map(String::as_str)
+                .unwrap_or_default();
+            if value.len() > MAX_STRING_BYTES {
+                return Err(WorkbenchError::TooLarge);
+            }
+            ids.push(row.as_str());
+            values.push(value);
+        }
+    }
+    if seen.len() != selected.len() {
+        return Err(WorkbenchError::Invalid);
+    }
+    check_cells_budget(&(&ids, column, &values))?;
+    Ok((ids, values))
+}
+
+pub fn selected_cells(
+    grid: &Grid,
+    rows: &[String],
+    column: &str,
+) -> Result<Vec<String>, WorkbenchError> {
+    let (_, values) = selected_column(grid, rows, column)?;
+    Ok(values.into_iter().map(str::to_owned).collect())
+}
 
 pub fn supports_catalog(version: u32) -> bool {
     can_present_catalog(version, true, true)
@@ -102,5 +187,76 @@ mod tests {
             assert!(risk_window(&sim, &q).is_err());
         }
         assert_eq!(before, serde_json::to_value(&sim).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::*;
+    use aleph_protocol::workbench::Grid;
+
+    #[test]
+    fn composition_grid_beyond_preview() {
+        let mut grid = Grid {
+            rows: (1..=51).map(|n| format!("r{n}")).collect(),
+            columns: (1..=9).map(|n| format!("c{n}")).collect(),
+            cells: Default::default(),
+            sources: Default::default(),
+            styles: Default::default(),
+        };
+        grid.cells
+            .entry("r51".into())
+            .or_default()
+            .insert("c9".into(), "999".into());
+        assert_eq!(
+            selected_cells(&grid, &["r51".into()], "c9").unwrap(),
+            ["999"]
+        );
+        for rows in [
+            vec![],
+            vec!["deleted".into()],
+            vec!["r1".into(), "r1".into()],
+        ] {
+            assert!(selected_cells(&grid, &rows, "c9").is_err());
+        }
+        assert!(selected_cells(&grid, &["r51".into()], "missing").is_err());
+        grid.cells.get_mut("r51").unwrap().insert(
+            "c9".into(),
+            "x".repeat(aleph_client::local_ipc::MAX_STRING_BYTES + 1),
+        );
+        assert!(matches!(
+            selected_cells(&grid, &["r51".into()], "c9"),
+            Err(WorkbenchError::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn composition_grid_checks_escaped_bytes_before_copying() {
+        let mut grid = Grid {
+            rows: (0..3).map(|n| format!("row-{n}")).collect(),
+            columns: vec!["value".into()],
+            cells: Default::default(),
+            sources: Default::default(),
+            styles: Default::default(),
+        };
+        for row in &grid.rows {
+            grid.cells
+                .entry(row.clone())
+                .or_default()
+                .insert("value".into(), "\0".repeat(MAX_STRING_BYTES));
+        }
+        assert!(selected_cells(&grid, &grid.rows[..2], "value").is_ok());
+        assert!(matches!(
+            selected_cells(&grid, &grid.rows, "value"),
+            Err(WorkbenchError::TooLarge)
+        ));
+        assert!(matches!(
+            selected_cells(
+                &grid,
+                &vec!["id".into(); MAX_JSON_CONTAINER_ITEMS + 1],
+                "value"
+            ),
+            Err(WorkbenchError::TooLarge)
+        ));
     }
 }

@@ -399,7 +399,7 @@ struct ReviewRequest {
 mod answer_sheet;
 #[cfg(test)]
 mod answer_sheet_authority_tests;
-mod risk;
+mod query;
 pub(super) mod selection;
 
 struct AnswerSheetAuthority {
@@ -458,7 +458,7 @@ enum PanelRequest {
     },
     Directory,
     Document(Presentation),
-    Risk(risk::Query),
+    Query(query::Query),
     Write(String),
 }
 
@@ -466,7 +466,7 @@ fn parse_panel(
     method: &str,
     mut params: Value,
     sheets: bool,
-    risk_allowed: bool,
+    query_allowed: bool,
 ) -> Result<(Command, Option<PanelRequest>), Error> {
     let fields = params.as_object_mut().ok_or(Error::Invalid)?;
     let request = match method {
@@ -494,7 +494,7 @@ fn parse_panel(
         _ => None,
     };
     if method == "workbench.get" && fields.contains_key("query") {
-        if !risk_allowed {
+        if !query_allowed {
             return Err(Error::Denied);
         }
         if !fields.get("key").is_some_and(Value::is_object) {
@@ -509,7 +509,7 @@ fn parse_panel(
         }
         return Ok((
             command,
-            Some(PanelRequest::Risk(risk::Query::parse(value)?)),
+            Some(PanelRequest::Query(query::Query::parse(value)?)),
         ));
     }
     Ok((parse(method, params)?, request))
@@ -521,16 +521,19 @@ fn surface_editor(
     access: &Access,
     key: &ResourceKey,
     instance: &str,
-    query: Option<&risk::Query>,
+    query: Option<&query::Query>,
 ) -> Result<Value, Error> {
     let mut document = store.get(access, key)?;
-    let (sources, risk) = catalog_sources(store, &mut document, access, query)?;
+    let (sources, projection) = catalog_sources(store, &mut document, access, query)?;
     let mut result = json!({
         "document": document, "session_instance": instance,
         "can_edit": access.actions.contains(&Action::Edit), "sources": sources
     });
-    if let Some(risk) = risk {
-        result["risk"] = risk;
+    if let (Some(query), Some(projection)) = (query, projection) {
+        result[query.field()] = projection;
+        if query.is_cells() {
+            crate::workbench::composition::check_cells_budget(&result)?;
+        }
     }
     Ok(result)
 }
@@ -539,7 +542,7 @@ fn catalog_sources(
     store: &Store,
     document: &mut Document,
     access: &Access,
-    query: Option<&risk::Query>,
+    query: Option<&query::Query>,
 ) -> Result<(Vec<Value>, Option<Value>), Error> {
     let mut sources = Vec::new();
     let Body::Surface(surface) = &mut document.body else {
@@ -548,7 +551,7 @@ fn catalog_sources(
     let target = query
         .map(|q| q.reference(surface).map(|id| (q, id.to_owned())))
         .transpose()?;
-    let mut risk = None;
+    let mut projection = None;
     for reference in &mut surface.references {
         if reference.available != Some(true) {
             continue;
@@ -563,10 +566,7 @@ fn catalog_sources(
             Err(error) => return Err(error),
         };
         if let Some((query, _)) = target.as_ref().filter(|(_, id)| *id == reference.id) {
-            let Body::Simulation(sim) = &source.body else {
-                return Err(Error::Invalid);
-            };
-            risk = Some(query.project(&reference.id, &key, sim)?);
+            projection = Some(query.project(&reference.id, &key, &source.body)?);
         }
         let rows: Vec<Vec<String>> = match source.body {
             Body::Sheet(grid) => grid
@@ -613,10 +613,10 @@ fn catalog_sources(
         };
         sources.push(json!({"id":reference.id,"key":key,"revision":source.revision,"rows":rows}));
     }
-    if query.is_some() && risk.is_none() {
+    if query.is_some() && projection.is_none() {
         return Err(Error::Denied);
     }
-    Ok((sources, risk))
+    Ok((sources, projection))
 }
 
 fn preview(document: &Document) -> Result<String, Error> {
@@ -767,12 +767,13 @@ pub async fn handle_directory(
                     || documents
                     || (catalog && (surface || request.method == "workbench.list"))
                     || (trade && request.method == "workbench.list"),
-                catalog && versions.v2 && trade,
+                catalog && versions.v2,
             )?;
-            if matches!(presentation, Some(PanelRequest::Risk(_))) {
+            if let Some(PanelRequest::Query(query)) = &presentation {
+                let sources = origin.source_access();
                 if crate::gateway::caller_identity::current_session_control_user().as_deref()
                     != Some(origin.user_id())
-                    || !origin.source_access().trade
+                    || !query.allowed(sheets && sources.sheets, trade && sources.trade)
                 {
                     return Err(Error::Denied);
                 }
@@ -1641,13 +1642,13 @@ async fn execute(
                         return Ok(json!({"key":key,"preview":preview,"message":message,"session_instance":instance,"generation":lease.lease.owner_generation.0.to_string()}));
                     }
                     if key.kind == ResourceKind::Surface && matches!(
-                        presentation, Some(PanelRequest::Document(Presentation::Editor) | PanelRequest::Risk(_))
+                        presentation, Some(PanelRequest::Document(Presentation::Editor) | PanelRequest::Query(_))
                     ) {
                         let instance = instance.as_deref().ok_or(Error::Denied)?;
                         documents.retry_deletion(&access.session, Some(instance))?;
                         let _authority = current()?;
                         let query = match &presentation {
-                            Some(PanelRequest::Risk(query)) => Some(query),
+                            Some(PanelRequest::Query(query)) => Some(query),
                             _ => None,
                         };
                         return surface_editor(&documents, &access, key, instance, query);
