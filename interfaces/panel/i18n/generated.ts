@@ -1128,6 +1128,7 @@ export type Args = {
   "chat.panel.catalog_up": undefined;
   "chat.panel.catalog_use_version": undefined;
   "chat.panel.catalog_version": { "id": string, "revision": string };
+  "chat.panel.chart_history_selection": { "ranges": string };
   "chat.panel.chat_commands_choose_a_desktop_theme": undefined;
   "chat.panel.chat_commands_configure_font_or_theme": undefined;
   "chat.panel.chat_commands_couldn_t_load_commands_retry": undefined;
@@ -1406,6 +1407,7 @@ export type Args = {
   "chat.panel.open_failed": undefined;
   "chat.panel.open_file_tray": undefined;
   "chat.panel.open_files": undefined;
+  "chat.panel.paragraph_history_selection": { "ranges": string };
   "chat.panel.pending": undefined;
   "chat.panel.pin": undefined;
   "chat.panel.pin_failed": undefined;
@@ -13214,6 +13216,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return String(args["id"]) + " · v" + String(args["revision"]);
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.chart_history_selection":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "ranges") || typeof args["ranges"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Market time ranges referenced at send time · " + String(args["ranges"]);
+          case "zh-Hans": return "发送时引用的行情时段 · " + String(args["ranges"]) + " 个时段";
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.chat_commands_choose_a_desktop_theme":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -15158,6 +15167,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Open conversation files";
           case "zh-Hans": return "打开会话文件";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.paragraph_history_selection":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "ranges") || typeof args["ranges"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Paragraphs referenced at send time · " + String(args["ranges"]);
+          case "zh-Hans": return "发送时引用的段落 · " + String(args["ranges"]) + " 段";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.pending":

@@ -28,7 +28,7 @@ const messageIcons = {
 };
 
 export type RenderedTranscript = {
-  feedbackVisible: () => boolean;
+  feedbackVisible: (component?: "paragraph" | "chart") => boolean;
   answers: WeakSet<AnswerRow>;
   prose: WeakMap<Extract<ChatRow, { kind: "text" }>, () => { text: string; pending: boolean }>;
 };
@@ -114,8 +114,14 @@ function TranscriptItem(props: {
   };
   const feedback = () => {
     const row = body();
-    return row?.role === "user" && row.workspace_feedback && props.rendered.feedbackVisible() ? row.workspace_feedback : null;
+    return row?.role === "user" && row.workspace_feedback && props.rendered.feedbackVisible(row.workspace_feedback.component) ? row.workspace_feedback : null;
   };
+  function feedbackLabel(note: NonNullable<ReturnType<typeof feedback>>) {
+    const ranges = String(note.ranges);
+    if ("cells" in note) return t("chat.panel.sheet_history_selection", { ranges, cells: String(note.cells) });
+    return note.component === "paragraph" ? t("chat.panel.paragraph_history_selection", { ranges })
+      : t("chat.panel.chart_history_selection", { ranges });
+  }
   const copyMessage = () => {
     void Clipboard.writeText(body()?.text ?? "").then(result => copyStatus.set(result), () => copyStatus.set("failed"));
   };
@@ -146,8 +152,8 @@ function TranscriptItem(props: {
             {copyFeedback()}
           </If>
           <If when={feedback()}>{(note) =>
-            <Text testID="chat-sheet-reference" class={props.desktop ? "self-end max-w-[80%] text-xs text-muted-foreground" : "text-xs text-muted-foreground"}>
-              {t("chat.panel.sheet_history_selection", { ranges: String(note().ranges), cells: String(note().cells) })}
+            <Text testID={note().component ? "chat-source-reference" : "chat-sheet-reference"} class={props.desktop ? "self-end max-w-[80%] text-xs text-muted-foreground" : "text-xs text-muted-foreground"}>
+              {feedbackLabel(note())}
             </Text>}
           </If>
           <If when={body()?.role === "assistant"} else={

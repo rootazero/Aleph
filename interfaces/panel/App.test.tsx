@@ -27161,6 +27161,33 @@ test("Project room rescue opens the confirmed independent conversation without s
   expect(rpcCalls(app, "agent.resume")).toBe(0);
 });
 
+for (const view of ["document", "trade", "legacy"]) test(`workspace selection v3 history respects ${view} grant`, async () => {
+  const paths = workspacePaths.slice();
+  const messages = ["document", "simulation"].map(kind => ({ role: "user", content: `Review ${kind}`,
+    workspace_feedback: { version: 3, items: [{ key: { session: "s-1", kind, id: "private" }, session_instance: "one",
+      revision: "7", component: kind === "document" ? "paragraph" : "chart", range: kind === "document"
+        ? { type: "paragraph", block: "private" } : { type: "time", symbol: "private", start: "0", end: "18446744073709551615" } }] } }));
+  const handlers = projectedChat(paths, {
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [...messages, { role: "assistant", content: "Earlier answer" }], total: messages.length + 1 }),
+  });
+  const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...handlers["aleph.connection"](), live_events: true,
+    ...(view !== "legacy" && { workspace_selection_v3: true, workspace_selection_v3_paragraph: view === "document",
+      workspace_selection_v3_time: view === "trade" }) }) }, { width: 1320, reducedMotion: true });
+  await app.waitFor("Review simulation");
+  expect(app.shows("Paragraphs referenced at send time · 1")).toBe(view === "document");
+  expect(app.shows("Market time ranges referenced at send time · 1")).toBe(view === "trade");
+  expect(app.shows("private")).toBe(false);
+  if (view === "legacy") return;
+  const [removed] = paths.splice(paths.findIndex(row => row[0] === view), 1);
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.wait(180);
+  expect(app.count("id:chat-source-reference")).toBe(0);
+  paths.push(removed);
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.wait(180);
+  expect(app.count("id:chat-source-reference")).toBe(0);
+});
+
 test("workspace opens without permanent tabs on a restricted projection", async () => {
   const app = await openChat(chatGateway().handlers, { width: 1200, reducedMotion: true });
   await app.press("label:Open workspace");

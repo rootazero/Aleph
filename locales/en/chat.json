@@ -320,6 +320,8 @@
     "sheet_editor_undo": "Undo",
     "sheet_editor_redo": "Redo",
     "sheet_editor_read_only": "Read only",
+    "paragraph_history_selection": "Paragraphs referenced at send time · {ranges}",
+    "chart_history_selection": "Market time ranges referenced at send time · {ranges}",
     "sheet_history_selection": "Sheet selection at send time · Ranges: {ranges} · Cells: {cells}",
     "sheet_editor_selection_note": "Selection note",
     "sheet_editor_return_selection_to_chat": "Return selection to chat",

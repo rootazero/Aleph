@@ -1,6 +1,7 @@
 import { expect, test } from "nsh/test";
 import { createTranslator } from "../../i18n";
-import { canQuote, sameBinding, type Selection, workspaceFeedback, selectedCells, includesRange } from "./workspaceSelection";
+import type { PanelSdk } from "../../shell/sdk";
+import { canQuote, currentSource, sourceGrant, sameBinding, type Selection, workspaceFeedback, selectedCells, includesRange } from "./workspaceSelection";
 import { withDesignFeedback, type DraftFile } from "./draftAttachments";
 
 test("selection_stays_with_source", () => {
@@ -81,4 +82,84 @@ test("diff feedback rejects mixed versions, wrong owners and oversized ranges", 
   }
   expect(workspaceFeedback([diff(1)], "/run", "s", "owner")).toBe(undefined);
   expect(workspaceFeedback([diff(1)], "Review", "s", "revoked")).toBe(undefined);
+});
+
+const paragraph = { type: "paragraph" as const, block: "chosen" };
+const time = { type: "time" as const, symbol: "AAA", start: "9007199254740993", end: "18446744073709551615" };
+const sourceFile = (kind: "document" | "simulation", instance = "one", id = "doc") => {
+  const range = kind === "document" ? paragraph : time;
+  const ref = { key: { session: "s", kind, id }, revision: "9007199254740999", selection: { ...range, text: "not selected", other: 13 } };
+  return { id: 1, owner: "owner", selection: { instance, summary: "do not disclose", ref } };
+};
+
+for (const kind of ["document", "simulation"] as const) test(`workspaceFeedback v3 ${kind} whitelists exact locators`, () => {
+  const sample = sourceFile(kind), { ref } = sample.selection;
+  const range = kind === "document" ? paragraph : time;
+  const encode = (samples: DraftFile[]) => workspaceFeedback(samples, "Review", "s", "owner");
+  expect(encode([sample])).toEqual({ type: "workspace_feedback", text: "Review", selection: { version: 3, items: [
+    { key: ref.key, revision: ref.revision, component: kind === "document" ? "paragraph" : "chart", range, session_instance: "one" },
+  ] } });
+  expect(withDesignFeedback("Review", [sample])).toBe("Review");
+  const batch = Array.from({ length: 8 }, (_, i) => sourceFile(kind, "one", String(i)));
+  expect(encode(batch)?.selection.items.length).toBe(8);
+  for (const other of [file(1), sample, sourceFile(kind, "two", "other"), sourceFile(kind === "document" ? "simulation" : "document")]) {
+    expect(encode([sample, other])).toBe(undefined);
+    expect(encode([other, sample])).toBe(undefined);
+  }
+  expect(encode([...batch, sample])).toBe(undefined);
+  for (const revision of ["0", "01", "18446744073709551616"]) {
+    expect(encode([{ ...sample, selection: { ...sample.selection, ref: { ...ref, revision } } }])).toBe(undefined);
+  }
+  for (const bad of kind === "document" ? [{ block: " " }] : [
+    { end: "18446744073709551616" }, { start: "090" }, { end: "9" }, { start: 90 },
+    { symbol: "" }, { symbol: " AAA" }, { symbol: "A\"A" }, { symbol: "A\nA" },
+  ]) {
+    const selection = { ...range, ...bad } as typeof range;
+    expect(encode([{ ...sample, selection: { ...sample.selection, ref: { ...ref, selection } } }])).toBe(undefined);
+  }
+  expect(encode([{ ...sample, owner: "revoked" }])).toBe(undefined);
+  expect(workspaceFeedback([sample], "Review", "other", "owner")).toBe(undefined);
+});
+
+for (const view of ["document", "trade"] as const) test(`workspaceFeedback v3 ${view} checks live grant and readback`, async () => {
+  const isDocument = view === "document";
+  const { ref } = sourceFile(isDocument ? "document" : "simulation").selection;
+  const state = { state: "connected", subject: "me", endpoint: "ipc", live_events: true, workspace_v1: true,
+    workspace_selection_v3: true, workspace_selection_v3_paragraph: !isDocument, workspace_selection_v3_time: isDocument };
+  const blocks = [{ kind: "paragraph", id: paragraph.block }];
+  const bars = [time.start, time.end].map(timestamp => ({ symbol: time.symbol, timestamp }));
+  const document = { key: ref.key, revision: ref.revision, body: { kind: ref.key.kind, blocks, bars } };
+  let generation = 0, enabled = true, reads = 0, revoke = false;
+  const sdk = { connection: () => state, active: () => true, generation: 1, workspaceGeneration: () => 1,
+    sourceGrantGeneration: () => generation, workspaceViews: () => enabled ? [{ id: view, status: "enabled" }] : [],
+    invokeOnConnection: async (method: string, params: unknown) => {
+      reads++;
+      if (revoke) generation++;
+      expect(method).toBe("workbench.get");
+      expect(params).toEqual({ key: ref.key, presentation: "editor" });
+      return { session_instance: "one", document, can_edit: false };
+    } } as unknown as PanelSdk;
+  expect(sourceGrant(sdk, "s", view)).toBe(null);
+  expect(await currentSource(sdk, ref, "one")).toBe(false);
+  expect(reads).toBe(0);
+  state.workspace_selection_v3_paragraph = state.workspace_selection_v3_time = true;
+  const grant = sourceGrant(sdk, "s", view);
+  expect(!!grant).toBe(true);
+  state.workspace_selection_v3 = false;
+  expect(sourceGrant(sdk, "s", view)).toBe(null);
+  state.workspace_selection_v3 = true;
+  enabled = false;
+  expect(sourceGrant(sdk, "s", view)).toBe(null);
+  enabled = true;
+  generation++;
+  expect(sourceGrant(sdk, "s", view) === grant).toBe(false);
+  expect(await currentSource(sdk, ref, "one")).toBe(true);
+  expect(await currentSource(sdk, ref, "two")).toBe(false);
+  expect(await currentSource(sdk, { ...ref, revision: "2" }, "one")).toBe(false);
+  revoke = true;
+  expect(await currentSource(sdk, ref, "one")).toBe(false);
+  revoke = false;
+  blocks[0].kind = "title";
+  bars[0].symbol = "BBB";
+  expect(await currentSource(sdk, ref, "one")).toBe(false);
 });

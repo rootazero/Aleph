@@ -2097,3 +2097,38 @@ fn history_evidence_overlap_restores_only_matching_fresh_bindings() {
         );
     }
 }
+
+#[test]
+fn workspace_feedback_v3_projects_only_authorized_component_counts() {
+    for (kind, component, range) in [
+        (
+            "document",
+            "paragraph",
+            json!({"type":"paragraph","block":"private"}),
+        ),
+        (
+            "simulation",
+            "chart",
+            json!({"type":"time","symbol":"private","start":"9007199254740993","end":"18446744073709551615"}),
+        ),
+    ] {
+        let mut state = ChatState::default();
+        state.reset("qa".into());
+        let item = json!({"key":{"session":"qa","kind":kind,"id":"private"},
+            "session_instance":"one","revision":"7","component":component,"range":range});
+        for (instance, items, expected) in [
+            (
+                "one",
+                json!([item]),
+                json!({"component":component,"ranges":1}),
+            ),
+            ("two", json!([item]), Value::Null),
+            ("one", json!([item, item]), Value::Null),
+        ] {
+            let output = state.replace_history(json!({"session_key":"qa","session_instance":instance,
+                "messages":[{"role":"user","content":"Review","workspace_feedback":{"version":3,"items":items}}]}), Value::Null);
+            assert_eq!(output["rows"][0]["workspace_feedback"], expected);
+            assert!(!output.to_string().contains("private"));
+        }
+    }
+}

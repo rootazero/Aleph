@@ -8,7 +8,7 @@ import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSiz
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
-import { isLineSelection, isSheetSelection } from "../modules/chat/workspaceSelection";
+import { selectionView, type SelectionView } from "../modules/chat/workspaceSelection";
 import { draftAttachmentName, type DraftFile } from "../modules/chat/draftAttachments";
 import { graphemeEnds } from "../modules/chat/liveTextReveal";
 import { Chat } from "../modules/Chat";
@@ -404,11 +404,10 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   }
 
   const workspacePending = signal(false);
-  const catalogGrantGeneration = signal(0);
-  const catalogGranted = (panel: PanelView | null) => !!panel?.workspace.some(row => row.id === "catalog" &&
-    row.status === "enabled" && row.permissions?.includes("workbench.create"));
-  const sheetGrantGeneration = signal(0);
-  const sheetGranted = (panel: PanelView | null) => !!panel?.workspace.some(row => row.id === "sheet" && row.status === "enabled");
+  const selectionViews = ["catalog", "sheet", "document", "trade"] as const;
+  const grantGenerations = { catalog: signal(0), sheet: signal(0), document: signal(0), trade: signal(0) };
+  const granted = (panel: PanelView | null, view: SelectionView) => !!panel?.workspace.some(row =>
+    row.id === view && row.status === "enabled" && (view !== "catalog" || row.permissions?.includes("workbench.create")));
   function feedbackText(request: FailedFeedback) {
     return { text: request.text, textOwner: request.textOwner };
   }
@@ -419,8 +418,8 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     // Editing the recovered text must not release the selection from its original owner.
     return { ...owned, files: owned.files.map(file => ({ ...file, recoveryOwner: owned.textOwner })) };
   }
-  function invalidateFeedbackGrant(view: "sheet" | "catalog") {
-    const revoked = view === "catalog" ? isLineSelection : isSheetSelection;
+  function invalidateFeedbackGrant(view: SelectionView) {
+    const revoked = (file: DraftFile) => selectionView(file) === view;
     for (const [key, state] of chatComposers) {
       // Only recovered feedback loses its attachments. Unsubmitted selections retain the stale-selection warning.
       const files = (state.files as DraftFile[]).filter(file => !("selection" in file && file.recoveryOwner && revoked(file)));
@@ -432,14 +431,16 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       chatComposers.set(key, { ...state, files, failedFeedback });
       composerSettlements.get(key)?.update(value => value + 1);
     }
-    (view === "catalog" ? catalogGrantGeneration : sheetGrantGeneration).update(value => value + 1);
+    grantGenerations[view].update(value => value + 1);
   }
   function publishSnapshot(next: PanelView) {
     batch(() => {
       const previous = view();
-      if ((catalogGranted(previous) && !catalogGranted(next)) || previous?.projectGeneration !== next.projectGeneration) invalidateFeedbackGrant("catalog");
-      if (sheetGranted(previous) !== sheetGranted(next) || previous?.projectGeneration !== next.projectGeneration) {
-        invalidateFeedbackGrant("sheet");
+      for (const source of selectionViews) {
+        if (previous?.projectGeneration !== next.projectGeneration ||
+            (granted(previous, source) !== granted(next, source) && (source !== "catalog" || granted(previous, source)))) {
+          invalidateFeedbackGrant(source);
+        }
       }
       view.set(next);
     });
@@ -464,19 +465,17 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   let snapshotRevision = 0;
   function snapshotGuard(owner: number) {
     const request = snapshotRequest, projectAtStart = projectGeneration, revisionAtStart = snapshotRevision;
-    const grantAtStart = untracked(sheetGrantGeneration), catalogAtStart = untracked(catalogGrantGeneration);
+    const grants = selectionViews.map(source => ({ source, generation: untracked(grantGenerations[source]) }));
     return (next: unknown, ownerActive = true) => {
       if (owner !== generation()) return false;
       if (ownerActive && request === snapshotRequest) return true;
       // A superseded read or disposed DOM tab may revoke only its original grant.
       // Validate against the revision at dispatch, even if a newer grant arrived first.
-      const checkSheet = sheetGrantGeneration() === grantAtStart && sheetGranted(view());
-      const checkCatalog = catalogGrantGeneration() === catalogAtStart && catalogGranted(view());
-      if (next != null && projectGeneration === projectAtStart && (checkSheet || checkCatalog)) {
+      const current = grants.filter(item => grantGenerations[item.source]() === item.generation && granted(view(), item.source));
+      if (next != null && projectGeneration === projectAtStart && current.length) {
         const observed = projectPanelView(next, null, connection(), projectAtStart, revisionAtStart);
         if (!observed.projectionError && observed.projectGeneration === projectAtStart) {
-          if (checkSheet && !sheetGranted(observed)) invalidateFeedbackGrant("sheet");
-          if (checkCatalog && !catalogGranted(observed)) invalidateFeedbackGrant("catalog");
+          for (const { source } of current) if (!granted(observed, source)) invalidateFeedbackGrant(source);
         }
       }
       return false;
@@ -673,8 +672,9 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     runAppearanceCommand: (input) => appearance.run(input),
     rpc,
     workspaceGeneration: () => view()?.projectGeneration ?? 0,
-    catalogGrantGeneration,
-    sheetGrantGeneration,
+    catalogGrantGeneration: grantGenerations.catalog,
+    sheetGrantGeneration: grantGenerations.sheet,
+    sourceGrantGeneration: source => grantGenerations[source](),
     workspaceViews: () => workspacePending() ? [] : view()?.workspace ?? [],
     generation: () => generation(),
     hasBoundChatCommands: () => !!prefs()?.stored.includes('"aleph:chat/rpc:'),
@@ -844,8 +844,10 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       const finishSend = this.beginChatSend(id, submitted.attempt, submitted.feedback);
       if (!finishSend) return null;
       const sendGeneration = id.generation;
-      const grantGeneration = (submitted.feedback || lookup)?.files.some(isLineSelection) ? catalogGrantGeneration : sheetGrantGeneration;
-      const grant = untracked(grantGeneration);
+      const feedback = submitted.feedback || lookup;
+      const source = feedback && selectionView(feedback.files[0]);
+      const grantGeneration = source ? grantGenerations[source] : null;
+      const grant = grantGeneration && untracked(grantGeneration);
       const key = composerKey(id);
       const isLive = () => generation() === sendGeneration && connection().state === "connected";
       const composer = chatComposers.get(key) ?? { text: submitted.text, files: [...submitted.files], revision: 0 };
@@ -918,7 +920,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           const denied = lookup && selectionDenied(refusal) ? lookup : undefined;
           const failed = denied ?? (clearRevision !== null && outcome === "refused" ? submitted.feedback : undefined);
           if (current && failed) {
-            const revoked = grant !== untracked(grantGeneration);
+            const revoked = !grantGeneration || grant !== untracked(grantGeneration);
             // A revoked selection must never enter the recovery queue, even after a regrant.
             const draft = recoverableFeedback(failed, revoked);
             if (draft && current.revision === clearRevision && current.attachmentRevision === clearedAttachmentRevision &&

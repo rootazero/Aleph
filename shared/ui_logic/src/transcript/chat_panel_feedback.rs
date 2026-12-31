@@ -8,9 +8,16 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, Serialize)]
-pub(super) struct Counts {
-    ranges: usize,
-    cells: usize,
+#[serde(untagged)]
+pub(super) enum Counts {
+    Sheet {
+        ranges: usize,
+        cells: usize,
+    },
+    Source {
+        component: &'static str,
+        ranges: usize,
+    },
 }
 
 pub(super) struct Feedback {
@@ -32,6 +39,26 @@ fn summarize(raw: Value) -> Option<Feedback> {
     let first = selection.items.first()?;
     if selection.items.len() > 8 || first.session_instance.trim().is_empty() {
         return None;
+    }
+    if selection.version == 3 {
+        if selection.items.iter().any(|item| {
+            item.key.session != first.key.session || item.session_instance != first.session_instance
+        }) {
+            return None;
+        }
+        let component = match &first.range {
+            SelectionRange::Paragraph { .. } => "paragraph",
+            SelectionRange::Time { .. } => "chart",
+            _ => return None,
+        };
+        return Some(Feedback {
+            session: first.key.session.clone(),
+            instance: first.session_instance.clone(),
+            counts: Counts::Source {
+                component,
+                ranges: selection.items.len(),
+            },
+        });
     }
     let mut cells = 0usize;
     for item in &selection.items {
@@ -64,7 +91,7 @@ fn summarize(raw: Value) -> Option<Feedback> {
     Some(Feedback {
         session: first.key.session.clone(),
         instance: first.session_instance.clone(),
-        counts: Counts {
+        counts: Counts::Sheet {
             ranges: selection.items.len(),
             cells,
         },

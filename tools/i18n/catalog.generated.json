@@ -1384,6 +1384,9 @@
       "id": "string",
       "revision": "string"
     },
+    "chat.panel.chart_history_selection": {
+      "ranges": "string"
+    },
     "chat.panel.chat_commands_choose_a_desktop_theme": {},
     "chat.panel.chat_commands_configure_font_or_theme": {},
     "chat.panel.chat_commands_couldn_t_load_commands_retry": {},
@@ -1761,6 +1764,9 @@
     "chat.panel.open_failed": {},
     "chat.panel.open_file_tray": {},
     "chat.panel.open_files": {},
+    "chat.panel.paragraph_history_selection": {
+      "ranges": "string"
+    },
     "chat.panel.pending": {},
     "chat.panel.pin": {},
     "chat.panel.pin_failed": {},

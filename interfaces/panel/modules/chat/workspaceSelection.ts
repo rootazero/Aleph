@@ -1,8 +1,8 @@
-import { completeOwner } from "./workspaceReferences";
+import { completeOwner, sameResource, type SelectionRef } from "./workspaceReferences";
 import { isRevision } from "./workspaceReads";
-import type { PanelSdk } from "../../shell/sdk";
+import type { ConnectionState, PanelSdk } from "../../shell/sdk";
 import type { DraftFile } from "./draftAttachments";
-import type { Grid } from "./workbenchDraft";
+import { readSheet, type Grid } from "./workbenchDraft";
 
 export type Binding = {
   endpoint: string; subject: string; project: string; generation: string;
@@ -14,6 +14,8 @@ export type Range =
   | { type: "paragraph"; block: string }
   | { type: "lines"; file: string; side: "old" | "new"; first: number; last: number }
   | { type: "shape"; elements: string[] };
+export type ParagraphRange = Extract<Range, { type: "paragraph" }>;
+export type TimeRange = Extract<Range, { type: "time" }>;
 export type Selection = { source: Binding; component: string; range: Range };
 
 export function sameBinding(a: Binding, b: Binding): boolean {
@@ -29,14 +31,21 @@ export function designPick(source: Binding, component: string, ids: readonly str
 function validIds(ids: string[]) {
   return ids.length > 0 && ids.every(id => id.length > 0);
 }
+function uint64(value: string) {
+  return isRevision(value) && (value.length < 20 || (value.length === 20 && value <= "18446744073709551615"));
+}
+function validTime({ symbol, start, end }: TimeRange) {
+  return typeof symbol === "string" && !!symbol && symbol.trim() === symbol && !/["\x00-\x1f\x7f-\x9f]/.test(symbol) &&
+    uint64(start) && uint64(end) && (start.length < end.length || (start.length === end.length && start <= end));
+}
+const nonblank = (value: string) => typeof value === "string" && !!value.trim();
 export function canQuote(pick: Selection, current: Binding | null): boolean {
   if (!current || !pick.component || !sameBinding(pick.source, current)) return false;
   const r = pick.range;
   switch (r.type) {
     case "cells": return current.kind === "sheet" && validIds(r.rows) && validIds(r.columns);
-    case "time": return current.kind === "simulation" && !!r.symbol && /^(0|[1-9]\d*)$/.test(r.start) &&
-      /^(0|[1-9]\d*)$/.test(r.end) && (r.start.length < r.end.length || (r.start.length === r.end.length && r.start <= r.end));
-    case "paragraph": return current.kind === "document" && !!r.block;
+    case "time": return current.kind === "simulation" && validTime(r);
+    case "paragraph": return current.kind === "document" && nonblank(r.block);
     case "lines": return current.kind === "evidence" && !!r.file && (r.side === "old" || r.side === "new") &&
       Number.isSafeInteger(r.first) && Number.isSafeInteger(r.last) && r.first > 0 && r.first <= r.last;
     case "shape": return current.kind === "design_draft" && r.elements.length === 1 && !!r.elements[0]?.trim();
@@ -68,18 +77,65 @@ export function includesRange(grid: Axes, range: CellRange) {
   return matches(grid.rows, range.rows) && matches(grid.columns, range.columns);
 }
 
-export const isSheetSelection = (entry: DraftFile) => "selection" in entry && entry.selection.ref.key.kind === "sheet";
+export type SelectionView = "sheet" | "catalog" | "document" | "trade";
+export function selectionView(entry: DraftFile): SelectionView | undefined {
+  if (!("selection" in entry)) return;
+  switch (entry.selection.ref.key.kind) {
+    case "sheet": return "sheet";
+    case "surface": return "catalog";
+    case "document": return "document";
+    case "simulation": return "trade";
+  }
+}
+export const isSheetSelection = (entry: DraftFile) => selectionView(entry) === "sheet";
+export const isLineSelection = (entry: DraftFile) => selectionView(entry) === "catalog";
+export const isWorkspaceSelection = (entry: DraftFile) => !!selectionView(entry);
 
-export const isLineSelection = (entry: DraftFile) => "selection" in entry && entry.selection.ref.key.kind === "surface";
-export const isWorkspaceSelection = (entry: DraftFile) => isSheetSelection(entry) || isLineSelection(entry);
+function supportsSelection(state: ConnectionState, view: "document" | "trade") {
+  return state.state === "connected" && state.live_events === true && !!state.endpoint && !!state.subject && state.workspace_v1 === true && state.workspace_selection_v3 === true &&
+    (view === "document" ? state.workspace_selection_v3_paragraph : state.workspace_selection_v3_time) === true;
+}
+
+export function sourceGrant(sdk: PanelSdk, session: string, view: "document" | "trade") {
+  const state = sdk.connection();
+  if (!sdk.active() || !supportsSelection(state, view) || !sdk.workspaceViews().some(row => row.id === view &&
+      row.status === "enabled" && (!row.room || row.room.sessionKey === session))) return null;
+  return JSON.stringify([state.endpoint, state.subject, sdk.generation, sdk.workspaceGeneration(), session, view, sdk.sourceGrantGeneration(view)]);
+}
+
+export async function currentSource(sdk: PanelSdk, { key, revision, selection }: SelectionRef, instance: string) {
+  const { session, id, kind } = key;
+  const view = kind === "document" ? "document" : kind === "simulation" ? "trade" : null;
+  const grant = view && sourceGrant(sdk, session, view);
+  if (!view || !grant || !nonblank(instance)) return false;
+  const current = () => sourceGrant(sdk, session, view) === grant;
+  if (key.kind === "document" && "type" in selection && selection.type === "paragraph") {
+    const read = await readSheet(sdk, { session, id, kind: "document" }, "editor");
+    const body = read.document.body;
+    return current() && read.session_instance === instance && read.document.revision === revision && body.kind === "document" &&
+      body.blocks.some(block => block.kind === "paragraph" && block.id === selection.block);
+  }
+  if (key.kind !== "simulation" || !("type" in selection) || selection.type !== "time") return false;
+  const read = await sdk.invokeOnConnection("workbench.get", { key: { session, id, kind }, presentation: "editor" }) as {
+    session_instance: string; document: { key: SelectionRef["key"]; revision: string;
+      body: { kind: string; bars: { symbol: string; timestamp: string }[] } } };
+  const { document } = read;
+  if (!current() || !sameResource(document.key, key) || read.session_instance !== instance || document.revision !== revision ||
+      document.body.kind !== "simulation") return false;
+  const has = (time: string) => document.body.bars.some(bar => bar.symbol === selection.symbol && bar.timestamp === time);
+  return has(selection.start) && has(selection.end);
+}
 
 export function workspaceFeedback(files: DraftFile[], text: string, session: string | null, owner?: string | null) {
   if (!session || !owner || !files.length || files.length > 8 || !text.trim() || text.trimStart().startsWith("/")) return;
-  const version = isLineSelection(files[0]) ? 2 : 1;
+  const view = selectionView(files[0]);
+  if (!view) return;
+  const version = view === "catalog" ? 2 : view === "sheet" ? 1 : 3;
+  const seen = new Set<string>();
   let remaining = 256, instance: string | undefined;
   const items = [];
   for (const file of files) {
-    if (!("selection" in file) || file.owner !== owner) return;
+    if (!("selection" in file) || file.owner !== owner || selectionView(file) !== view) return;
     const { ref, instance: session_instance } = file.selection;
     const { key, revision, selection: range } = ref;
     if (!session_instance || (instance && instance !== session_instance) || key.session !== session || !("type" in range)) return;
@@ -97,6 +153,17 @@ export function workspaceFeedback(files: DraftFile[], text: string, session: str
       remaining -= end - start + 1;
       const { run, message, call } = owner;
       items.push({ ...locator, component: "diff", range: { type: "lines", reference, owner: { session, run, message, call }, path, side, version, start, end } });
+    } else if (version === 3) {
+      if (!nonblank(session) || !nonblank(session_instance) || !nonblank(key.id) || !uint64(revision) || revision === "0") return;
+      const selection = key.kind === "document" && range.type === "paragraph" && nonblank(range.block)
+        ? { component: "paragraph", range: { type: "paragraph", block: range.block } }
+        : key.kind === "simulation" && range.type === "time" && validTime(range)
+          ? { component: "chart", range: { type: "time", symbol: range.symbol, start: range.start, end: range.end } } : null;
+      if (!selection) return;
+      const identity = JSON.stringify([key.id, selection.range]);
+      if (seen.has(identity)) return;
+      seen.add(identity);
+      items.push({ ...locator, ...selection });
     } else return;
     if (remaining < 0) return;
   }
@@ -110,7 +177,7 @@ export function watchSelectionRevisions(sdk: PanelSdk, feedback: NonNullable<Ret
     if (topic !== "workbench.changed" || !event) return;
     if (feedback.selection.items.some(({ key, revision, range }) => key.session === event.session_key &&
         ((key.kind === event.kind && key.id === event.id && (key.kind === "surface" || revision !== event.revision)) ||
-          (range.owner && event.kind === "evidence" && event.id === range.owner.message)))) changed = true;
+          ("owner" in range && range.owner && event.kind === "evidence" && event.id === range.owner.message)))) changed = true;
   });
   return { changed: () => changed, release };
 }

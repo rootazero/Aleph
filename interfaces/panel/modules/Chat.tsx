@@ -1,4 +1,4 @@
-import { canQuote, designPick, includesRange, isLineSelection, isSheetSelection, isWorkspaceSelection, workspaceFeedback, watchSelectionRevisions } from "./chat/workspaceSelection";
+import { canQuote, designPick, includesRange, currentSource, selectionView, sourceGrant, isSheetSelection, isWorkspaceSelection, workspaceFeedback, watchSelectionRevisions } from "./chat/workspaceSelection";
 import { receiptMessage, type ReceiptFields, MessageError, terminationReason, type MessageRef, type Translator } from "../i18n";
 import { TradePanel } from "./chat/TradePanel";
 import { readSheet, type CatalogSend, sheetAvailable } from "./chat/workbenchDraft";
@@ -114,6 +114,7 @@ type History = {
   plan_stamp?: unknown;
   messages: (HistoryResult & {
     role: string; run_id?: string; message_id?: string; timestamp?: string; author_agent_id?: string;
+    workspace_feedback?: { version?: number; items?: { component?: string }[] };
     content?: string; context_tokens?: number; context_window?: number; total_tokens?: number;
   })[];
   active_run?: string | null;
@@ -131,7 +132,8 @@ type History = {
     | { status: "resync_required" | "unavailable" };
 };
 
-type HistoryRead = { history: History; reviewGrant: string | null; grant: string | null };
+type SourceGrants = { document: string | null; trade: string | null };
+type HistoryRead = { history: History; sources: SourceGrants; reviewGrant: string | null; grant: string | null };
 
 type Occupancy = { used?: number; window: number };
 
@@ -139,7 +141,7 @@ type TextRow = {
   kind: "text"; key: string; role: string; text: string; streaming: boolean;
   author_agent_id?: string; assistant_run_id?: string; settled_run_id?: string;
   evidence?: CodeReference[];
-  workspace_feedback?: { ranges: number; cells: number };
+  workspace_feedback?: { ranges: number; cells: number; component?: undefined } | { ranges: number; component: "paragraph" | "chart" };
 };
 export type ToolRow = {
   kind: "tool";
@@ -399,6 +401,7 @@ export function Chat(props: {
   const rows = new Map<string, Signal<ChatRow>>();
   const loading = signal(sessionKey() !== null);
   const feedbackOwner = signal<string | null>(null);
+  const historySources = signal<SourceGrants | null>(null);
   const historyReady = signal(sessionKey() === null);
   const reservedTask = signal(!!taskId);
   const outcome = signal<SessionOutcome & { row: string | null } | null>(null);
@@ -1014,19 +1017,28 @@ export function Chat(props: {
     const key = sessionKey(), history = reviewHistory();
     return key && history && history.grant === reviewGrant(key) ? history.instance : undefined;
   }
-  function bindHistoryGrant(key: string, { history, grant, reviewGrant: review }: HistoryRead) {
+  function sourceGrants(key: string) {
+    return { document: sourceGrant(sdk, key, "document"), trade: sourceGrant(sdk, key, "trade") };
+  }
+  function bindHistoryGrant(key: string, { history, grant, reviewGrant: review, sources }: HistoryRead) {
     const current = historyGrant(key), catalog = reviewGrant(key);
-    model.bindFeedbackGrant(current ?? "");
+    const active = sourceGrants(key);
+    model.bindFeedbackGrant(JSON.stringify([current, active]));
     model.bindReviewGrant(catalog ?? "");
     const feedback = current && current === grant, evidence = catalog && catalog === review;
-    if (feedback && evidence) return history;
+    const allowed = (note: History["messages"][number]["workspace_feedback"]) => {
+      if (note?.version !== 3) return feedback;
+      const component = note.items?.[0]?.component;
+      const view = component === "paragraph" ? "document" : component === "chart" ? "trade" : null;
+      return view && sources[view] && sources[view] === active[view];
+    };
     return { ...history, messages: history.messages.map(message => ({ ...message,
-      ...(!feedback && { workspace_feedback: null }), ...(!evidence && { tool_call: null }),
+      ...(!allowed(message.workspace_feedback) && { workspace_feedback: null }), ...(!evidence && { tool_call: null }),
     })) };
   }
   const readLatestHistory = async (key: string, room: string | null, cursor: string | null) => {
     let reserved = false;
-    const grant = historyGrant(key), review = reviewGrant(key);
+    const grant = historyGrant(key), review = reviewGrant(key), sources = sourceGrants(key);
     const history = (await sdk.invoke("chat.history", {
       session_key: key, limit: HISTORY_LIMIT, scrollback: {}, context_progress: true,
       ...(room ? { room_project_id: room } : {}),
@@ -1041,7 +1053,7 @@ export function Chat(props: {
     })) as History;
     if (history?.session_key !== key || !Array.isArray(history.messages)) throw new MessageError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
     if (taskId && sdk.active() && !reserved) reservedTask.set(false);
-    return { history, grant, reviewGrant: review };
+    return { history, grant, reviewGrant: review, sources };
   };
 
   const workflowRevision = signal(0);
@@ -1178,6 +1190,7 @@ export function Chat(props: {
         recovering.set(false);
         // A session switch can finish activating the workbench during the history read.
         feedbackOwner.set(workbench.scope()?.session === key ? sheetOwner() : null);
+        historySources.set(read.sources);
         hidden = replace(snapshot, confirmation?.hidden);
         contextProgress.update((prior) => restoreContextProgress(prior, history.context_progress, key, progressAtRead));
         const terminal = liveRevision === revision ? readOutcome(history.outcome) : null;
@@ -1246,18 +1259,19 @@ export function Chat(props: {
     olderFailed.set(false);
     try {
       const room = roomProjectId();
-      const grant = historyGrant(key), review = reviewGrant(key);
+      const grant = historyGrant(key), review = reviewGrant(key), sources = sourceGrants(key);
       const history = (await sdk.invoke("chat.history", {
         session_key: key, limit: HISTORY_LIMIT, scrollback: { before },
         ...(room ? { room_project_id: room } : {}),
       })) as History;
       if (!current() || before !== scrolling().nextBefore) return;
       if (history?.session_key !== key || !Array.isArray(history.messages)) throw new MessageError(props.t, { key: "chat.panel.history_invalid", args: undefined });
-      const snapshot = model.prependHistory(bindHistoryGrant(key, { history, grant, reviewGrant: review }), before) as Snapshot | null;
+      const snapshot = model.prependHistory(bindHistoryGrant(key, { history, grant, reviewGrant: review, sources }), before) as Snapshot | null;
       if (!snapshot) throw new MessageError(props.t, { key: "chat.panel.history_mismatch", args: undefined });
       rememberAuthors(history.messages);
       batch(() => {
         feedbackOwner.set(workbench.scope()?.session === key ? sheetOwner() : null);
+        historySources.set(sources);
         replace(snapshot);
       });
       if (!snapshot.needsLatest) {
@@ -1981,8 +1995,21 @@ export function Chat(props: {
     return owner && instance && sdk.connection().workspace_selection_v2 === true && workbench.available("catalog") &&
       sessionReady() && !historyFailed() && !recovering() ? JSON.stringify([owner, sdk.catalogGrantGeneration(), instance]) : null;
   }
+  function sourceOwner(view: "document" | "trade", instance?: string) {
+    const chat = chatInstance(), owner = resultOwner();
+    if (!owner || !instance || chat?.instance !== instance || chat.key !== sessionKey() || !sessionReady() ||
+        historyFailed() || recovering() || !workbench.available(view)) return null;
+    const grant = sourceGrant(sdk, chat.key, view);
+    return grant && JSON.stringify([owner, grant, instance]);
+  }
   function feedbackGrant(files: DraftFile[]) {
-    return files.some(isLineSelection) ? lineOwner() : workbench.available("sheet") ? sheetOwner() : null;
+    const first = files[0];
+    if (!first || !("selection" in first)) return null;
+    const view = selectionView(first);
+    if (!view || files.some(file => selectionView(file) !== view)) return null;
+    if (view === "catalog") return lineOwner();
+    if (view === "sheet") return workbench.available(view) ? sheetOwner() : null;
+    return sourceOwner(view, first.selection.instance);
   }
   function designBinding(id: string, instance: string, revision: string) {
     const scope = workbench.scope();
@@ -2025,9 +2052,11 @@ export function Chat(props: {
   function returnSelection({ ref, summary, instance, note }: SelectionFeedback) {
     const lines = ref.key.kind === "surface", design = ref.key.kind === "design_draft";
     const files = attachments.files();
-    const loadedInstance = design ? workbench.loaded()?.designInstance : lines ? reviewInstance() : workbench.loaded()?.sheet?.instance();
-    const owner = lines ? lineOwner() : ref.key.kind === "sheet" ? sheetOwner() : resultOwner();
-    if (!owner || ref.key.session !== sessionKey() || visibleWorkspace() !== (lines ? "catalog" : ref.key.kind) || composing() || sending() ||
+    const source = ref.key.kind === "simulation" ? "trade" : ref.key.kind === "document" ? "document" : null;
+    const loaded = workbench.loaded();
+    const loadedInstance = design ? loaded?.designInstance : lines ? reviewInstance() : source === "trade" ? loaded?.recordInstance : loaded?.sheet?.instance();
+    const owner = source ? sourceOwner(source, instance) : lines ? lineOwner() : ref.key.kind === "sheet" ? sheetOwner() : resultOwner();
+    if (!owner || ref.key.session !== sessionKey() || visibleWorkspace() !== (source ?? (lines ? "catalog" : ref.key.kind)) || composing() || sending() ||
         (design ? files.length > 0 : files.some(isDesignSelection)) ||
         !sameResource(workbench.resource()?.key, ref.key) || ((lines || design || instance) && loadedInstance !== instance) ||
         !attachments.addSelection({ ref, instance, summary }, owner)) {
@@ -2035,7 +2064,7 @@ export function Chat(props: {
       return;
     }
     draft.set(appendFeedback(draft(), note));
-    if (lines || design || ref.key.kind === "sheet") workbench.returnToComposer();
+    if (source || lines || design || ref.key.kind === "sheet") workbench.returnToComposer();
     else workbench.close();
   }
 
@@ -2055,7 +2084,7 @@ export function Chat(props: {
     if (!("selection" in entry)) return true;
     const { ref, instance } = entry.selection;
     const { key, revision, selection } = ref;
-    if (key.session !== sessionKey() || entry.owner !== (key.kind === "surface" ? lineOwner() : key.kind === "sheet" ? sheetOwner() : resultOwner())) return false;
+    if (key.session !== sessionKey() || entry.owner !== (isWorkspaceSelection(entry) ? feedbackGrant([entry]) : resultOwner())) return false;
     try {
       if (key.kind === "surface" && "type" in selection && selection.type === "lines" && instance && instance === reviewInstance()) {
         const project = workbench.scope()?.project;
@@ -2069,6 +2098,9 @@ export function Chat(props: {
         const grid = result.document.body;
         return entry.owner === sheetOwner() && workbench.available("sheet") && result.session_instance === instance &&
           result.document.revision === revision && grid.kind === "sheet" && includesRange(grid, selection);
+      }
+      if ((key.kind === "document" || key.kind === "simulation") && instance) {
+        return await currentSource(sdk, ref, instance) && entry.owner === feedbackGrant([entry]);
       }
       if (key.kind === "design_draft") return currentDesign(entry.selection);
       if (key.kind === "canvas" && "shape_id" in selection && workbench.available("canvas")) {
@@ -2211,11 +2243,12 @@ export function Chat(props: {
       return "refused";
     }
     const selection = !canvasAttachments && submittedFiles.some(isWorkspaceSelection);
-    const lines = submittedFiles.some(isLineSelection);
+    const view = selection ? selectionView(submittedFiles[0]) : undefined;
+    const lines = view === "catalog";
     const owner = selection ? feedbackGrant(submittedFiles) : undefined;
     const feedback = selection && workspaceFeedback(submittedFiles, text, key, owner);
     if (selection && (text !== draft() || queueMode || taskId || text.trimStart().startsWith("/") ||
-        !submittedFiles.every(file => isWorkspaceSelection(file) && lines === isLineSelection(file)))) {
+        !view || submittedFiles.some(file => selectionView(file) !== view))) {
       notice.set({ key: lines ? "chat.panel.evidence_separate" : "workbench.panel.selection_separate", args: undefined });
       return "refused";
     }
@@ -2317,7 +2350,7 @@ export function Chat(props: {
             return "refused";
           }
           const chat = chatInstance();
-          if (feedback && !lines && (!chat?.sheetInstance || chat.grant !== historyGrant(chat.key))) {
+          if (feedback && view === "sheet" && (!chat?.sheetInstance || chat.grant !== historyGrant(chat.key))) {
             retainSheetInstance(feedback.selection.items[0].session_instance);
           }
         } else params.attachments = payload;
@@ -2899,8 +2932,14 @@ export function Chat(props: {
   // A virtualized list can contain authorized rows it has never mounted. Track row identities, not keys reused on refresh.
   const rendered: RenderedTranscript = {
     answers: new WeakSet(), prose: new WeakMap(),
-    feedbackVisible: () => {
+    feedbackVisible: component => {
       const key = sessionKey();
+      if (component) {
+        const view = component === "paragraph" ? "document" : "trade";
+        const grant = key && sourceGrant(sdk, key, view);
+        return !!grant && historySources()?.[view] === grant && workbench.scope()?.session === key &&
+          sessionReady() && !recovering() && !historyFailed() && workbench.available(view);
+      }
       return !!key && !!feedbackOwner() && feedbackOwner() === sheetOwner() && sessionReady() && !recovering() &&
         !historyFailed() && workbench.available("sheet") && sheetAvailable(sdk, key);
     },

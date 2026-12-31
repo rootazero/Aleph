@@ -272,6 +272,7 @@ export type ShellAccess = {
   workspaceGeneration?(): number;
   catalogGrantGeneration?(): number;
   sheetGrantGeneration?(): number;
+  sourceGrantGeneration?(source: "document" | "trade"): number;
   workspaceViews?(): readonly WorkspaceViewSpec[];
   chatForeground?(): boolean;
   hasBoundChatCommands?(): boolean;
@@ -398,6 +399,7 @@ export type PanelSdk = {
   workspaceGeneration(): number;
   catalogGrantGeneration(): number;
   sheetGrantGeneration(): number;
+  sourceGrantGeneration(source: "document" | "trade"): number;
   workspaceViews(): readonly WorkspaceViewSpec[];
   invoke(method: string, params?: Record<string, unknown>): Promise<unknown>;
   refreshSession(method: "sessions.list" | "thinking.get" | "chat.history", params?: Record<string, unknown>, needed?: () => boolean): SessionRefresh;
@@ -502,6 +504,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     workspaceGeneration: () => room?.roomGeneration ?? shell.workspaceGeneration?.() ?? 0,
     catalogGrantGeneration: () => shell.catalogGrantGeneration?.() ?? 0,
     sheetGrantGeneration: () => shell.sheetGrantGeneration?.() ?? 0,
+    sourceGrantGeneration: source => shell.sourceGrantGeneration?.(source) ?? 0,
     workspaceViews() {
       if (!current()) return [];
       const views = shell.workspaceViews?.() ?? [];
