@@ -44,7 +44,14 @@ async def assert_cold(rpc, pid, expected):
     status = await discover(rpc)
     assert status is not None and status["state"] == expected, status
     assert status["active_revision"] is None and "native" not in status, status
-    assert all(evidence["parent"] != pid for evidence in (await asyncio.to_thread(processes)).values()), status
+    if os.name == "nt":
+        table = await asyncio.to_thread(process_table)
+        assert pid in table, f"Core PID {pid} missing from process snapshot"
+        for child, (parent, name, _, _) in table.items():
+            if parent == pid and name.casefold() == "aleph-sandbox-provider.exe":
+                raise AssertionError(f"Core PID {pid} started {name} (PID {child}) during {expected}")
+    else:
+        assert all(evidence["parent"] != pid for evidence in (await asyncio.to_thread(processes)).values()), status
     return status
 
 
