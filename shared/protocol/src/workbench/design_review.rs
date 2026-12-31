@@ -33,27 +33,32 @@ workbench_object! {
     }
 }
 
-// Internally tagged enums also accept positional arrays unless decoded via Object.
+// Object rejects arrays. Decode the tag as a string because Serde's buffered
+// enum identifiers also accept numeric variant indices in nested objects.
 macro_rules! tagged_object {
-    ($name:ident, $tag:literal, $($variant:ident { $($field:ident: $ty:ty),* }),+ $(,)?) => {
+    ($name:ident, $tag:literal, $($variant:ident => $wire:literal { $($field:ident: $ty:ty),* }),+ $(,)?) => {
         #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-        #[serde(tag = $tag, rename_all = "snake_case", deny_unknown_fields)]
-        pub enum $name { $($variant { $($field:$ty),* }),+ }
+        #[serde(tag = $tag)]
+        pub enum $name { $(#[serde(rename = $wire)] $variant { $($field:$ty),* }),+ }
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
                 #[derive(Deserialize)]
-                #[serde(tag = $tag, rename_all = "snake_case", deny_unknown_fields)]
-                enum Fields { $($variant { $($field:$ty),* }),+ }
-                Ok(match Object::<Fields>::deserialize(d)?.0 {
-                    $(Fields::$variant { $($field),* } => Self::$variant { $($field),* }),+
-                })
+                #[serde(untagged, deny_unknown_fields)]
+                enum Fields {
+                    $($variant { #[serde(rename = $tag)] tag: String, $($field:$ty),* }),+
+                }
+                match Object::<Fields>::deserialize(d)?.0 {
+                    $(Fields::$variant { tag, $($field),* } if tag == $wire =>
+                        Ok(Self::$variant { $($field),* }),)+
+                    _ => Err(serde::de::Error::custom(concat!("invalid ", $tag))),
+                }
             }
         }
     };
 }
 tagged_object!(Anchor, "kind",
- Element { element_id: String },
- Position { x: u16, y: u16, width: u32, height: u32, element_id: Option<String> },
+ Element => "element" { element_id: String },
+ Position => "position" { x: u16, y: u16, width: u32, height: u32, element_id: Option<String> },
 );
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -128,20 +133,20 @@ workbench_object! {
 tagged_object!(
     Change,
     "op",
-    Decide {
+    Decide => "decide" {
         source: Source,
         decision: Decision
     },
-    Configure {
+    Configure => "configure" {
         source: Source,
         interaction: Interaction
     },
-    ClearInteraction { source: Source },
-    Annotate {
+    ClearInteraction => "clear_interaction" { source: Source },
+    Annotate => "annotate" {
         source: Source,
         annotation: Annotation
     },
-    Compose {
+    Compose => "compose" {
         appearance: Element,
         layout: Element,
         behavior: Source

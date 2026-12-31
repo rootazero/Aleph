@@ -314,3 +314,116 @@ fn one_canvas_two_revisions_do_not_share_elements() {
         .is_err());
     assert!(r.apply(change, &d).is_ok());
 }
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "outer")]
+enum Envelope<T> {
+    Item {
+        #[serde(rename = "item")]
+        _item: T,
+    },
+}
+
+fn check_raw<T: serde::de::DeserializeOwned>(raw: &str, valid: bool) {
+    assert_eq!(serde_json::from_str::<T>(raw).is_ok(), valid, "{raw}");
+    let wrapped = format!(r#"{{"item":{raw},"outer":"Item"}}"#);
+    assert_eq!(
+        serde_json::from_str::<Envelope<T>>(&wrapped).is_ok(),
+        valid,
+        "{wrapped}"
+    );
+}
+
+fn check_wire<T: serde::de::DeserializeOwned>(raw: &str, valid: bool) {
+    check_raw::<T>(raw, valid);
+    let value = serde_json::from_str::<serde_json::Value>(raw).unwrap();
+    assert_eq!(from_value::<T>(value.clone()).is_ok(), valid, "{raw}");
+    let wrapped = json!({"outer":"Item","item":value});
+    assert_eq!(from_value::<Envelope<T>>(wrapped).is_ok(), valid, "{raw}");
+}
+
+fn invalid_tags(index: usize) -> [serde_json::Value; 5] {
+    [
+        json!(index),
+        json!(index.to_string()),
+        json!("unknown"),
+        json!(null),
+        json!(true),
+    ]
+}
+
+#[test]
+fn strict_nested_anchor_kind() {
+    let source = r#"{"canvas_id":"a","revision":"1"}"#;
+    for (index, kind, fields) in [
+        (0, "element", r#""element_id":"box""#),
+        (1, "position", r#""y":0,"width":390,"x":5,"height":844"#),
+    ] {
+        let check = |anchor: &str, valid| {
+            let annotation = format!(r#"{{"text":"note","anchor":{anchor},"id":"pin"}}"#);
+            check_wire::<Change>(
+                &format!(r#"{{"annotation":{annotation},"source":{source},"op":"annotate"}}"#),
+                valid,
+            );
+            check_wire::<Review>(
+                &format!(
+                    r#"{{"sources":[{{"annotations":[{annotation}],"source":{source}}}],"revision":"1","review_id":"r"}}"#
+                ),
+                valid,
+            );
+        };
+        check(&format!(r#"{{{fields},"kind":"{kind}"}}"#), true);
+        for tag in invalid_tags(index) {
+            check(&format!(r#"{{"kind":{tag},{fields}}}"#), false);
+        }
+        check(&format!("{{{fields}}}"), false);
+        check(r#"["element","box"]"#, false);
+    }
+}
+
+#[test]
+fn strict_nested_change_op() {
+    for (index, change) in [
+        decide("a"),
+        configure(),
+        Change::ClearInteraction {
+            source: source("a"),
+        },
+        note(5),
+        compose(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut wire = to_value(change).unwrap();
+        check_wire::<Change>(&wire.to_string(), true);
+        for tag in invalid_tags(index) {
+            wire["op"] = tag;
+            check_wire::<Change>(&wire.to_string(), false);
+        }
+        wire.as_object_mut().unwrap().remove("op");
+        check_wire::<Change>(&wire.to_string(), false);
+    }
+    check_wire::<Change>(
+        r#"["clear_interaction",{"canvas_id":"a","revision":"1"}]"#,
+        false,
+    );
+}
+
+#[test]
+fn duplicate_review_tags_fail_before_value_conversion() {
+    let change = to_value(note(5)).unwrap();
+    let review = json!({"review_id":"r","revision":"1","sources":[{
+        "source":source("a"),"annotations":[change["annotation"]]
+    }]});
+    let duplicate = |wire: &serde_json::Value, key: &str, tag: &str| {
+        wire.to_string().replace(
+            &format!(r#""{key}":"#),
+            &format!(r#""{key}":"{tag}","{key}":"#),
+        )
+    };
+    check_raw::<Review>(&review.to_string(), true);
+    check_raw::<Review>(&duplicate(&review, "kind", "position"), false);
+    check_raw::<Change>(&duplicate(&change, "kind", "position"), false);
+    check_raw::<Change>(&duplicate(&change, "op", "annotate"), false);
+}
