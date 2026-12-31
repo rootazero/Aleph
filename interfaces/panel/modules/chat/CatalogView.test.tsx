@@ -1,3 +1,4 @@
+import { trendRange, trendValues } from "./GridTrend";
 import { expect, open, test } from "nsh/test";
 import { catalogDraft, visibleRows, type Surface } from "./CatalogView";
 
@@ -42,15 +43,17 @@ const declaration = {
   origin: "builtin", plugin_version: "1.0.0", asset_integrity: null, public_base: "./workspace/", source_revision: 1,
 };
 
-async function survey(width = 1320, manualClock = false, trade = false) {
+async function survey(width = 1320, manualClock = false, trade = false, sheet = false) {
   const reads: { presentation?: string }[] = [];
   const queries: Record<string, string>[] = [];
-  let gate: Promise<void> | undefined;
+  let gate: Promise<void> | undefined, queryOnly = false;
   const view = declaration;
+  const sheetView = { ...view, descriptor: { ...view.descriptor, key: { plugin_id: "aleph", tab_id: "sheet" }, icon: "sheet", label: "sheet",
+    entry: "./workspace/sheet", permissions: ["workbench.create", "workbench.apply"], view_id: "sheet", document_kind: "sheet", accepts: ["sheet"], capability: "sheet", context: ["session", "project"] } };
   const tradeView = { ...view, descriptor: { ...view.descriptor, key: { plugin_id: "aleph", tab_id: "trade" }, icon: "trade", label: "trade",
     entry: "./workspace/trade", permissions: ["workbench.trade"], view_id: "trade", document_kind: "simulation", accepts: ["simulation"], capability: "trade", context: ["session", "project"] } };
   const key = { session: "s", kind: "surface", id: "survey" };
-  const state = { revision: "1", instance: "one", unsupported: true, editable: false, error: 0 };
+  const state = { revision: "1", instance: "one", unsupported: true, editable: false, error: 0, cellsError: 0, grouped: false, wrongColumn: false, values: ["11", "999"] };
   const requests: string[] = [];
   const receipts: string[] = [];
   const ref = { id: "r", key: { kind: width === 1320 ? "simulation" as const : "sheet" as const, session: "s", id: "data" }, revision: "1", available: true };
@@ -74,7 +77,7 @@ async function survey(width = 1320, manualClock = false, trade = false) {
       "aleph.rpc": async ({ method, params }: { method: string; params: any }) => {
         const ok = (result: unknown) => ({ result });
         switch (method) {
-          case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: trade ? [view, tradeView] : [view], project_context: { project_id: null, generation: 0 } });
+          case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: trade ? [view, tradeView] : sheet ? [view, sheetView] : [view], project_context: { project_id: null, generation: 0 } });
           case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
           case "sessions.directory": return ok({ state: "default", revision: 0 });
           case "sessions.list": return ok({ sessions: [{ key: "s", label: "Catalog room", message_count: 1 }, { key: "other", label: "Other room", message_count: 1 }], count: 2 });
@@ -88,11 +91,21 @@ async function survey(width = 1320, manualClock = false, trade = false) {
               ? { kind: "unsupported_surface", catalog_version: 9, original_document: "{}" } : body };
             reads.push(params);
             if (params.query) queries.push(params.query);
+            if (params.key.kind === "sheet" && sheet) {
+              const axes = state.grouped ? { kind: "grouped_sheet", row_groups: [Array.from({ length: 4096 }, (_, i) => String(i)), ["last"]] }
+                : { kind: "sheet", rows: Array.from({ length: 51 }, (_, i) => "行-" + (51 - i)) };
+              const response = ok({ session_instance: state.instance, document: { key: ref.key, revision: ref.revision,
+                body: { ...axes, columns: [..."abcdefghi"].map(c => " " + c), cells: { "行-1": { " i": "wrong" } } } } });
+              if (gate && !queryOnly) await gate;
+              return response;
+            }
+            if (params.query?.kind === "cells" && state.cellsError) return { error: { code: state.cellsError, message: "workbench size limit exceeded" } };
+            const cells = params.query?.kind === "cells" && { ...params.query, column: state.wrongColumn ? " i!" : params.query.column, reference: ref.id, source_key: ref.key, values: state.values };
             const risk = params.query && { component: params.query.component, reference: ref.id, source_key: ref.key,
               source_revision: ref.revision, count: 2, downside: params.query.quantity === "3" ? "6" : params.query.quantity === "2" ? "4" : "999" };
             const sources = ref.available ? [{ ...ref, rows }] : [];
             if (body.references.includes(other)) sources.push({ ...other, rows });
-            const response = ok(params.presentation ? { session_instance: state.instance, document, can_edit: state.editable, risk, sources } : document);
+            const response = ok(params.presentation ? { session_instance: state.instance, document, can_edit: state.editable, risk, cells, sources } : document);
             if (gate) await gate;
             return state.error ? { error: { code: state.error, message: "read failed" } } : response;
           }
@@ -140,7 +153,7 @@ async function survey(width = 1320, manualClock = false, trade = false) {
     await enterChat();
     await app.press("label:Choose chat model");
     await app.press("label:Choose Fixture First");
-    if (width === 540) await app.waitUntil(() => app.accessibility("label:Choose chat model")?.description === "Fixture · First");
+    if (width <= 540) await app.waitUntil(() => app.accessibility("label:Choose chat model")?.description === "Fixture · First");
     else await app.waitFor("Fixture · First");
     await app.type("label:Message", "untouched draft");
     await app.press("label:Open workspace");
@@ -150,7 +163,7 @@ async function survey(width = 1320, manualClock = false, trade = false) {
   await directory();
   return { app, state, reads, queries, change, connection, enterChat, ref, other, sent, attempts, requests, receipts, edits,
     get body() { return body; }, set body(value: Surface) { body = value; }, set rows(value: string[][]) { rows = value; },
-    hold() { let release!: () => void; gate = new Promise<void>(resolve => { release = resolve; }); return release; } };
+    hold(onlyQueries = false) { queryOnly = onlyQueries; let release!: () => void; gate = new Promise<void>(resolve => { release = resolve; }); return release; } };
 }
 
 test("catalog refresh batch", async () => {
@@ -1073,4 +1086,121 @@ test("risk reauthorization requires a fresh selection after source revocation", 
   await app.type("label:模拟数量", "2");
   await app.waitFor("模拟损失 4 · 2 根行情");
   expect(queries[1].source_revision).toBe(ref.revision);
+});
+
+async function gridSurvey(role: "trend" | "chart", width = 540) {
+  const fixture = await survey(width, false, false, true);
+  const { app, ref, state, other } = fixture;
+  state.unsupported = false;
+  ref.revision = "9007199254740993";
+  if (width === 540) await app.setLocaleSettings({ languages: ["zh-CN"] });
+  fixture.rows = Array.from({ length: 50 }, (_, i) => [String(i+1),"","","","","","",String(8100+i)]);
+  fixture.body = { ...surface, catalog_version: 2, surface_kind: "dashboard", inputs: {}, references: [ref, other],
+    layout: [{ id: "subset" }, { id: "plot" }, { id: "otherPlot" }], components: [
+      { type: "embed", id: "subset", reference: "r", role: "grid" },
+      role === "trend" ? { type: "embed", id: "plot", reference: "r", role: "trend" } : { type: "chart", id: "plot", reference: "r" },
+      { type: "embed", id: "otherPlot", reference: other.id, role: "trend" },
+    ] };
+  await app.press("survey");
+  return fixture;
+}
+for (const role of ["trend", "chart"] as const) test("controller grid preview " + role, async () => {
+  const { app, queries, sent, edits, reads } = await gridSurvey(role);
+  await app.waitFor("预览最多 50 行、8 列，每格 128 字");
+  expect(queries.length + sent.length + edits.length).toBe(0);
+  expect(reads.length).toBe(1);
+  expect(app.shows("末列数值")).toBe(role === "chart");
+  expect(app.shows("50 · 8149")).toBe(role === "chart");
+  expect(app.shows("更新趋势")).toBe(role === "trend");
+});
+test("controller grid range uses authorized axes and cells only", async () => {
+  const { app, queries, sent, edits, reads, change, ref } = await gridSurvey("trend", 390);
+  await app.waitFor("Update trend");
+  await app.type("label:Trend range", "i50:i51");
+  await app.keyboard.press("Enter");
+  await app.waitFor("I51 · 999");
+  await app.press("History");
+  expect(app.shows("I50 · 11")).toBe(true);
+  expect(reads.length).toBe(3);
+  expect(queries).toEqual([{ kind: "cells", component: "plot", source_revision: ref.revision, rows: ["行-2", "行-1"], column: " i" }]);
+  expect(sent.length + edits.length).toBe(0);
+  ref.available = false;
+  await change("sheet", "data");
+  await app.waitUntil(() => !app.shows("I50 · 11") && !app.shows("Update trend"));
+});
+test("controller grid invalid ranges, limits and denied queries recover separately", async () => {
+  const { app, state, queries, reads } = await gridSurvey("trend");
+  await app.waitFor("更新趋势");
+  await app.press("更新趋势");
+  await app.waitFor("选区为空，请重新输入范围。");
+  expect(reads.length).toBe(1);
+  await app.type("label:趋势选区", "I51");
+  state.cellsError = -32602;
+  await app.press("更新趋势");
+  await app.waitFor("选区过大，请缩小范围后重试。");
+  state.cellsError = 0;
+  for (const [value, message] of [[" ", "存在空单元格，请选择有值的范围。"], ["bad", "请选择精度范围内的数值单元格。"], ["999", "I51 · 999"]]) {
+    state.values = [value];
+    await app.press("更新趋势");
+    await app.waitFor(message);
+  }
+  state.cellsError = -32009;
+  await app.press("更新趋势");
+  await app.waitFor("无法读取，请检查权限或重新连接");
+  expect(app.shows("选区过大，请缩小范围后重试。")).toBe(false);
+  expect(app.shows("I51 · 999")).toBe(false);
+  expect(app.shows("更新趋势")).toBe(false);
+  expect(queries.length).toBe(5);
+});
+test("controller grid invalidation drops late results and requires a new selection", async () => {
+  const { app, state, queries, hold, change } = await gridSurvey("trend");
+  await app.waitFor("更新趋势");
+  await app.type("label:趋势选区", "I51");
+  state.values = ["999"];
+  const release = hold(true);
+  await app.press("更新趋势");
+  await app.waitUntil(() => queries.length === 1);
+  const refresh = hold();
+  await change();
+  await app.waitUntil(() => !app.shows("更新趋势"));
+  refresh();
+  await app.waitFor("更新趋势");
+  release();
+  await app.wait(100);
+  expect(app.shows("I51 · 999")).toBe(false);
+  expect(queries.length).toBe(1);
+});
+test("controller grid rejects invalid ranges before querying and preserves coordinates", () => {
+  for (const text of ["A0", "I51:H51", "B12:B3", "rows", "A1:B2", "A1:A9007199254740993"]) expect(trendRange(text)).toBe("trend_invalid");
+  expect(trendRange("A1:A4097")).toBe("trend_limit");
+  const range = trendRange(" aa4:aa6 ");
+  expect(range).toEqual({ label: "AA", column: 26, first: 4, last: 6 });
+  if (typeof range !== "string") expect(trendValues(range, ["1", "9007199254740993", "3"])).toEqual({ issue: "trend_number" });
+});
+test("controller grid grouped axes and wrong response column", async () => {
+  const { app, state, queries } = await gridSurvey("trend");
+  state.grouped = true;
+  await app.waitFor("更新趋势");
+  await app.type("label:趋势选区", "I4096:I4097");
+  await app.press("更新趋势");
+  await app.waitFor("I4097 · 999");
+  expect(queries[0].rows).toEqual(["4095", "last"]);
+  state.wrongColumn = true;
+  await app.press("更新趋势");
+  await app.waitFor("无法读取，请检查权限或重新连接");
+  expect(app.shows("I4097 · 999")).toBe(false);
+});
+test("controller grid revocation during axis read prevents cells request", async () => {
+  const { app, queries, reads, hold, change, ref } = await gridSurvey("trend");
+  await app.waitFor("更新趋势");
+  await app.type("label:趋势选区", "I51");
+  const release = hold();
+  await app.press("更新趋势");
+  await app.waitUntil(() => reads.length === 2);
+  ref.available = false;
+  await change("sheet", "data");
+  await app.waitUntil(() => !app.shows("更新趋势"));
+  release();
+  await app.wait(100);
+  expect(queries.length).toBe(0);
 });

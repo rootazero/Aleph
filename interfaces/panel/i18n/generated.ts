@@ -1802,6 +1802,15 @@ export type Args = {
   "chat.panel.trade_zoom_in": undefined;
   "chat.panel.trade_zoom_out": undefined;
   "chat.panel.tray": undefined;
+  "chat.panel.trend_blank": undefined;
+  "chat.panel.trend_empty": undefined;
+  "chat.panel.trend_hint": undefined;
+  "chat.panel.trend_invalid": undefined;
+  "chat.panel.trend_limit": undefined;
+  "chat.panel.trend_number": undefined;
+  "chat.panel.trend_pending": undefined;
+  "chat.panel.trend_range": undefined;
+  "chat.panel.trend_update": undefined;
   "chat.panel.turn_preview_limit": undefined;
   "chat.panel.unconfirmed_turns": undefined;
   "chat.panel.use_default_mode": undefined;
@@ -17833,6 +17842,69 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Tray";
           case "zh-Hans": return "托盘";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.trend_blank":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Blank cell. Select a range with values.";
+          case "zh-Hans": return "存在空单元格，请选择有值的范围。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.trend_empty":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No cells selected. Enter a range to try again.";
+          case "zh-Hans": return "选区为空，请重新输入范围。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.trend_hint":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter one cell or a single column range, e.g. I51 or I50:I51.";
+          case "zh-Hans": return "输入单元格或单列连续范围，如 I51 或 I50:I51。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.trend_invalid":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Check the sheet bounds and enter a single column range.";
+          case "zh-Hans": return "请检查表格范围，选择同一列的连续行。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.trend_limit":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Selection too large. Select fewer rows and try again.";
+          case "zh-Hans": return "选区过大，请缩小范围后重试。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.trend_number":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Choose numeric cells within the supported precision.";
+          case "zh-Hans": return "请选择精度范围内的数值单元格。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.trend_pending":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reading selection…";
+          case "zh-Hans": return "正在读取选区…";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.trend_range":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Trend range";
+          case "zh-Hans": return "趋势选区";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.trend_update":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Update trend";
+          case "zh-Hans": return "更新趋势";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.turn_preview_limit":

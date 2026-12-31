@@ -1,3 +1,4 @@
+import { GridRange, SelectionTrend, type ReadCells, type Trend } from "./GridTrend";
 import { cleanup, computed, signal, Text, View, type JSX } from "nsh";
 import { SimulationChart, SimulationRisk, type ReadRisk, type RiskQuery } from "./SimulationComposition";
 import type { Translator } from "../../i18n";
@@ -8,6 +9,7 @@ import { canQuote, type Binding, type Range, type Selection } from "./workspaceS
 
 type CurrentSource = CatalogRead["sources"][number] & { binding?: Binding; range?: Range };
 export type CatalogControls = {
+  readCells?: ReadCells; sheetVersion?: string;
   readRisk?: ReadRisk; marketVersion?: string;
   interact?(): void; draft: ReturnType<typeof catalogDraft>; onReview(id: string): void; refresh(id: string, revision: string): void;
 };
@@ -126,6 +128,7 @@ function SourceView(props: { t: Translator; reference: Reference; source?: Curre
 export function WorkspaceComposition(props: CompositionProps): JSX.Element {
   const index = computed(() => indexComposition(props.surface, props.sources));
   type MarketSelection = Pick<RiskQuery, "symbol" | "start" | "end">;
+  const trends = signal(new Map<string, { grid: string; results: Map<string, Trend> }>());
   const windows = signal(new Map<string, MarketSelection>());
   const draft = () => props.controls?.draft;
   const layout = () => draft()?.layout() ?? props.surface.layout;
@@ -183,10 +186,28 @@ export function WorkspaceComposition(props: CompositionProps): JSX.Element {
             <SourceActions />
           </View>;
         }
+        if (c.type === "embed" && c.role === "trend") {
+          return <If when={p.item.source && props.controls?.readCells && props.surface.complete ? trends().get(c.reference)?.results.get(c.id) : undefined}
+            else={<Text class="text-muted-foreground">{props.t(p.item.source && props.controls?.readCells ? "chat.panel.trend_hint" : "chat.panel.catalog_hidden")}</Text>}>
+            {result => <SelectionTrend t={props.t} result={result()} />}
+          </If>;
+        }
+        const selectable = () => c.type === "embed" && c.role === "grid" && props.surface.complete && p.item.source &&
+          props.surface.components.some(t => t.type === "embed" && t.role === "trend" && t.reference === c.reference) ? props.controls?.readCells : undefined;
+        const publish = (results?: Map<string, Trend>) => {
+          trends.update(old => {
+            if (!results && old.get(c.reference)?.grid !== c.id) return old;
+            const next = new Map(old);
+            if (results) next.set(c.reference, { grid: c.id, results }); else next.delete(c.reference);
+            return next;
+          });
+        };
         return <View class="gap-1">
+          <If when={selectable()}>{read => <GridRange t={props.t} read={read()} reference={p.item.ref!} grid={c.id}
+            interact={props.controls?.interact} active={() => trends().get(c.reference)?.grid === c.id} publish={publish} />}</If>
           <If when={p.item.source || c.type !== "embed"}>
             <SourceView t={props.t} reference={p.item.ref!} source={p.item.source} readOnly={locked() || c.type === "embed"}
-              chart={c.type === "chart" || (c.type === "embed" && c.role === "trend")} refresh={props.controls?.refresh} />
+              chart={c.type === "chart"} refresh={props.controls?.refresh} />
           </If>
           <If when={!p.item.source && c.type === "embed"}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_hidden")}</Text></If>
           <SourceActions />
@@ -196,9 +217,11 @@ export function WorkspaceComposition(props: CompositionProps): JSX.Element {
   }
   function identity(item: Item) {
     const c = item.component;
+    const sheet = c.type === "embed" && (c.role === "grid" || c.role === "trend");
     const market = c.type === "embed" && (c.role === "price_chart" || c.role === "risk_table");
     return JSON.stringify([c.id, c.type, c.type === "embed" ? c.role : undefined,
       item.ref?.id, item.ref?.key, item.ref?.revision, item.source?.binding, props.readOnly,
+      sheet ? [props.controls?.sheetVersion, !!props.controls?.readCells, !!item.source, props.surface.complete] : undefined,
       market ? [props.controls?.marketVersion, !!item.source, props.surface.complete] : undefined]);
   }
   return <View class="gap-3">

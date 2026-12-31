@@ -1,3 +1,5 @@
+import { trendValues, type ReadCells, type Trend } from "./GridTrend";
+import { readSheet, sheetAvailable } from "./workbenchDraft";
 import { resolveMessage, type MessageRef, type Translator } from "../../i18n";
 import { batch, cleanup, Clipboard, effect, Scroll, signal, Text, View } from "nsh";
 import { covers, createReadQueue, isRevision, type Change } from "./workspaceReads";
@@ -252,6 +254,65 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
       risk.reference !== ref.id || !currentSource(ref, { key: risk.source_key, revision: risk.source_revision }) ||
       !Number.isSafeInteger(risk.count) || risk.count <= 0 || typeof risk.downside !== "string" || !/^\d+(\.\d+)?$/.test(risk.downside)) throw new InvalidProjection();
     return { count: risk.count, downside: risk.downside };
+  };
+  const sheetsAvailable = () => current() && sheetAvailable(sdk, session);
+  const readCells: ReadCells = async (ref, grid, range, active) => {
+    const read = state(), access = queryAccess();
+    const body = read?.document.body;
+    if (!read || body?.kind !== "surface" || ref.key.kind !== "sheet" || ref.key.session !== session ||
+        !isRevision(ref.revision) || ref.revision === "0" || !read.session_instance || access.pending) return "catalog_access";
+    const trends = body.components.filter(c => c.type === "embed" && c.role === "trend" && c.reference === ref.id);
+    function authorized(projection?: Projection | null) {
+      if (!projection || projection.session_instance !== read?.session_instance) return false;
+      const { document, sources } = projection;
+      const surface = document.body;
+      if (document.key.session !== session || document.key.kind !== key.kind || document.key.id !== key.id ||
+          document.revision !== read.document.revision || surface.kind !== "surface" || surface.catalog_version !== 2 || !surface.complete) return false;
+      const bound = (id: string, role: string) => surface.components.some(c => c.id === id && c.type === "embed" && c.role === role && c.reference === ref.id);
+      return bound(grid, "grid") && trends.length > 0 && trends.every(c => bound(c.id, "trend")) &&
+        surface.references.some(r => r.id === ref.id && r.available && currentSource(ref, r)) &&
+        !!currentSource(ref, sources.find(source => source.id === ref.id));
+    }
+    const valid = () => active() && queryAccess() === access && sheetsAvailable() && authorized(state());
+    if (!valid()) return "catalog_access";
+    let querying = false;
+    try {
+      const sheet = await readSheet(sdk, { ...ref.key, kind: "sheet" }, "editor");
+      if (!valid()) return "catalog_access";
+      const axes = sheet.document.body;
+      const axis = (ids: string[]) => Array.isArray(ids) && ids.every(id => typeof id === "string" && id.trim()) && new Set(ids).size === ids.length;
+      if (sheet.session_instance !== read.session_instance || sheet.document.revision !== ref.revision || axes.kind !== "sheet" ||
+          !axis(axes.rows) || !axis(axes.columns)) throw new InvalidProjection();
+      if (!axes.rows.length || !axes.columns.length) return "trend_empty";
+      if (range.last > axes.rows.length || range.column >= axes.columns.length) return "trend_invalid";
+      const rows = axes.rows.slice(range.first - 1, range.last), column = axes.columns[range.column];
+      const results = new Map<string, Trend>();
+      querying = true;
+      for (const { id: component } of trends) {
+        if (!valid()) return "catalog_access";
+        const query = { kind: "cells", component, source_revision: ref.revision, rows, column };
+        const response = await sdk.invokeOnConnection("workbench.get", { key, presentation: "editor", query }) as Projection & {
+          cells: typeof query & { reference: string; source_key: SourceKey; values: string[] };
+        };
+        if (!valid()) return "catalog_access";
+        const { cells } = response;
+        if (!authorized(response) || cells.component !== component || cells.reference !== ref.id ||
+            !currentSource(ref, { key: cells.source_key, revision: cells.source_revision }) || cells.column !== column ||
+            !Array.isArray(cells.rows) || cells.rows.length !== rows.length || !rows.every((id, i) => cells.rows[i] === id) ||
+            !Array.isArray(cells.values) || cells.values.length !== rows.length || !cells.values.every(v => typeof v === "string")) throw new InvalidProjection();
+        results.set(component, trendValues(range, cells.values));
+      }
+      return results;
+    } catch (error) {
+      if (!valid()) return "catalog_access";
+      if (querying && error instanceof RpcError && error.code === -32602 && error.message === "workbench size limit exceeded") return "trend_limit";
+      if (error instanceof InvalidProjection || (error instanceof RpcError && [-32008, -32009, -32601].includes(error.code))) {
+        if (memory?.owner === owner) memory.catalog = undefined;
+        queue.dispose(); queue = createReadQueue(refresh);
+        clear(); message.set({ key: "chat.panel.catalog_access", args: undefined });
+      }
+      return "catalog_access";
+    }
   };
   let reviewEpoch = 0;
   let seed = props.panel.catalog;
@@ -567,6 +628,8 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     <If when={draft()}>{d => <View class="gap-2">
       <If when={!writable()}><Text class="text-muted-foreground">{props.panel.t("chat.panel.sheet_editor_read_only")}</Text></If>
       <CatalogView marketVersion={JSON.stringify([state()!.session_instance, state()!.document.revision, tradeAvailable()])}
+        sheetVersion={JSON.stringify([state()!.session_instance, key, state()!.document.revision])}
+        readCells={sheetsAvailable() && !queryAccess().pending ? readCells : undefined}
         readRisk={tradeAvailable() && !queryAccess().pending ? readRisk : undefined} interact={props.panel.interact} t={props.panel.t} surface={state()!.document.body as Surface} draft={d()} sources={state()!.sources}
         readOnly={!writable() || pending() || conflict() || unknown() || sending()} onReview={id => void review(d(), id)}
         refresh={(id, revision) => { d().stage({ op: "refresh_reference", id, revision }); void save(); }} />
