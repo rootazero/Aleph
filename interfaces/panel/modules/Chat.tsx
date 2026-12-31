@@ -3526,9 +3526,11 @@ export function Chat(props: {
       void discoverResearch();
     }
   }));
-  const selectedEvidence = () => {
-    const ref = evidence();
-    if (!ref || !keys().includes(ref.message)) return null;
+  const resolveEvidence = (ref: EvidenceRef | null) => {
+    if (!ref) return null;
+    const visible = keys();
+    const index = visible.indexOf(ref.message);
+    if (index < 0 || index !== visible.lastIndexOf(ref.message)) return null;
     const row = rows.get(ref.message)?.();
     return row?.kind === "tool" ? evidenceRow(ref, sessionKey(), [row]) : null;
   };
@@ -3577,9 +3579,11 @@ export function Chat(props: {
     available: () => workbench.available("activity"),
     evidence(row) {
       const session = sessionKey();
-      if (!session || !row.run_id || !results.available()) return;
-      evidence.set({ type: "evidence", session, run: row.run_id, message: row.key, call: row.tool_call_id });
-      if (!selectedEvidence()) { inspectTool.set({ key: row.key }); return; }
+      const ref: EvidenceRef | null = session && results.available()
+        ? { type: "evidence", session, run: row.run_id, message: row.key, call: row.tool_call_id }
+        : null;
+      if (!resolveEvidence(ref)) { evidence.set(null); return; }
+      evidence.set(ref);
       workbench.directory("activity");
     },
   };
@@ -4085,7 +4089,7 @@ export function Chat(props: {
         activity: () =>
           <Scroll class="flex-1 min-h-0" scrollbar>
             <View class="gap-2 p-3">
-              <If when={selectedEvidence()}>{row => <View class="gap-2">
+              <If when={resolveEvidence(evidence())}>{row => <View class="gap-2">
                 <Text>{`${row().display_name} · ${toolStatus(row().status)}`}</Text>
                 <If when={row().has_diff}><Diff t={props.t} source={diff} callKey={() => row().key} /></If>
                 <PanelAction label={props.t("transcript.panel.expand_title", { title: row().display_name })}

@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import type { PanelSdk } from "../../shell/sdk";
-import { createHistoryResults, appendFeedback, evidenceRow, referenceState, toolObjects, type ResultRef } from "./workspaceReferences";
+import { createHistoryResults, appendFeedback, evidenceRow, referenceState, toolObjects, type EvidenceRef, type ResultRef } from "./workspaceReferences";
 
 const key = { session: "s", kind: "sheet" as const, id: "original" };
 test("historical result keeps provenance", () => {
@@ -19,15 +19,48 @@ test("historical result keeps provenance", () => {
 });
 
 test("workspace evidence requires the original message, run, session and unique call", () => {
-  const ref: ResultRef = { type: "evidence", session: "s", run: "run", message: "msg" };
+  const ref: ResultRef = { type: "evidence", session: "s", run: "run", message: "msg", call: "a" };
   const a = { key: "msg", run_id: "run", tool_call_id: "a" };
   const b = { ...a, tool_call_id: "b" };
   expect(referenceState(ref, null)).toBe("evidence");
-  expect(evidenceRow(ref, "s", [a, b])).toBe(null);
+  const missing = { type: "evidence", session: "s", run: "run", message: "msg" } as const;
+  expect(evidenceRow(missing as EvidenceRef, "s", [a, b])).toBe(null);
+  expect(evidenceRow(missing as EvidenceRef, "s", [a])).toBe(null);
+  expect(evidenceRow(ref, "s", [])).toBe(null);
+  expect(evidenceRow(ref, "s", [b])).toBe(null);
+  expect(evidenceRow(ref, "s", [a, { ...a }])).toBe(null);
   expect(evidenceRow({ ...ref, call: "b" }, "s", [a, b])).toBe(b);
   expect(evidenceRow(ref, "other", [a])).toBe(null);
   expect(evidenceRow(ref, "s", [{ ...a, run_id: "next" }])).toBe(null);
   expect(evidenceRow(ref, "s", [{ ...a, key: "new" }])).toBe(null);
+});
+
+const owner: EvidenceRef = { type: "evidence", session: "会话/s", run: "r-1:_0.", message: "消息/1", call: "c" };
+function matchEvidence(ref: EvidenceRef) {
+  const row = { key: ref.message, run_id: ref.run, tool_call_id: ref.call };
+  return evidenceRow(ref, ref.session, [row]);
+}
+for (const field of ["session", "run", "message", "call"] as const) {
+  test(`workspace evidence rejects malformed ${field} even when the row agrees`, () => {
+    for (const value of [undefined, null, false, 42, {}, ["a"], "", "  ", "id[redacted]", "***REDACTED***"]) {
+      expect(matchEvidence({ ...owner, [field]: value } as EvidenceRef)).toBe(null);
+    }
+  });
+}
+for (const field of ["run", "call"] as const) {
+  test(`workspace evidence validates the exact ${field} address`, () => {
+    expect(matchEvidence({ ...owner, [field]: "a".repeat(256) })?.key).toBe(owner.message);
+    for (const value of ["a".repeat(257), "a/b", "a ", "a\n", "工具"]) {
+      expect(matchEvidence({ ...owner, [field]: value })).toBe(null);
+    }
+  });
+}
+test("workspace evidence rejects malformed runtime inputs", () => {
+  const row = { key: owner.message, run_id: owner.run, tool_call_id: owner.call };
+  expect(evidenceRow(null as unknown as EvidenceRef, owner.session, [row])).toBe(null);
+  expect(evidenceRow({ ...owner, type: "object" } as unknown as EvidenceRef, owner.session, [row])).toBe(null);
+  expect(evidenceRow(owner, owner.session, [null as unknown as typeof row])).toBe(null);
+  expect(evidenceRow(owner, owner.session, {} as typeof row[])).toBe(null);
 });
 
 test("workspace selection keeps composer", () => {

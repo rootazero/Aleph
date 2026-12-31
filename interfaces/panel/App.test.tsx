@@ -27464,6 +27464,42 @@ test("workspace Context keeps the measured summary and cache through refresh", a
   expect(app.shows("text:Context occupancy unknown")).toBe(false);
 });
 
+for (const call_id of ["original", "[REDACTED]"]) test(`workspace evidence checks history ownership · ${call_id}`, async () => {
+  const tools = [toolStart, toolFinish].map(delta => ({ ...delta, tool_call_id: call_id }));
+  const app = await openChat(projectedChat(workspacePaths, {
+    "chat.history": () => ({ session_key: "s-1", active_run: null, messages: [
+      { role: "assistant", message_id: "answer", content: "Earlier answer", run_id: "r-1", timestamp: "t2" },
+    ] }),
+    "chat.transcript_details": () => ({ runs: [{ run_id: "r-1", tools, limited: false }], limited: false }),
+    "trace.tool_output": () => ({ tool_call_id: call_id, source: "inline", offset: 0, total_bytes: 7, text: "receipt", truncated: false }),
+  }), { width: 1300 });
+  await app.waitFor("View evidence");
+  await app.press("View evidence");
+  expect(rpcParams(app, "trace.tool_output")).toHaveLength(0);
+  if (call_id === "original") {
+    await app.waitFor("label:Expand Edit");
+    await app.press("label:Expand Edit");
+    await app.waitFor("receipt");
+    expect(rpcParams(app, "trace.tool_output")).toEqual([{ session_key: "s-1", run_id: "r-1", tool_call_id: call_id, offset: 0, limit: 20480 }]);
+  } else expect(app.shows("label:Expand Edit")).toBe(false);
+});
+
+test("workspace evidence clears the previous selection on an unowned live card", async () => {
+  const app = await openChat(projectedChat(workspacePaths, { "chat.history": workspaceRun().history }), { width: 1300 });
+  await app.host.send("aleph.event", toolEvent(toolStart, 1));
+  await app.host.send("aleph.event", toolEvent(toolFinish, 2));
+  await app.waitFor("View evidence");
+  await app.press("View evidence");
+  await app.waitFor("label:Expand Edit");
+  await app.host.send("aleph.event", toolEvent({ tool_call_id: "bad/call", change: { ...toolStart.change, display_name: "Write" } }, 3));
+  await app.host.send("aleph.event", toolEvent({ ...toolFinish, tool_call_id: "bad/call" }, 4));
+  await app.waitFor("View evidence >> nth=1");
+  await app.press("View evidence >> nth=1");
+  expect(app.shows("label:Expand Edit")).toBe(false);
+  expect(app.shows("label:Expand Write")).toBe(false);
+  expect(rpcParams(app, "trace.tool_output")).toHaveLength(0);
+});
+
 test("workspace evidence shows only the recorded diff from the original call", async () => {
   const app = await openChat(projectedChat(workspacePaths, { "chat.history": workspaceRun().history }), { width: 1300 });
   await app.host.send("aleph.event", toolEvent(toolStart, 1));

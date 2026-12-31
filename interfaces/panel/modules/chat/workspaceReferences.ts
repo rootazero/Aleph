@@ -6,7 +6,7 @@ import type { ResourceKey } from "./Workbench";
 import { isRevision } from "./workspaceReads";
 
 export type ResultRef = { type: "object"; key: ResourceKey; revision?: string } |
-  { type: "evidence"; session: string; run: string; message: string; call?: string };
+  { type: "evidence"; session: string; run: string; message: string; call: string };
 export type ObjectRef = Extract<ResultRef, { type: "object" }>;
 export type EvidenceRef = Extract<ResultRef, { type: "evidence" }>;
 export type Source = { key: string; run_id: string; tool_call_id: string };
@@ -31,18 +31,23 @@ export function appendFeedback(draft: string, note: string): string {
   return draft && note ? `${draft}\n${note}` : draft || note;
 }
 
-export function evidenceRow<T extends Source>(ref: EvidenceRef, session: string | null, rows: T[]): T | null {
-  if (!session || session !== ref.session || !ref.run || !ref.message) return null;
-  const candidates = rows.filter(row => row.run_id === ref.run && row.key === ref.message &&
-    (ref.call === undefined || row.tool_call_id === ref.call));
-  return candidates.length === 1 ? candidates[0] : null;
-}
-
-// Only successful Core trace payloads reach this decoder. Message text and display names are never inputs.
 function validId(id: unknown): id is string {
   return typeof id === "string" && !!id.trim() && !/\*\*\*REDACTED\*\*\*|\[REDACTED\]/i.test(id);
 }
 
+// Match the address syntax of safe_tool_address. Core owns secret masking and authorization.
+function validToolAddress(id: unknown): boolean {
+  return validId(id) && id.length <= 256 && !/[^A-Za-z0-9_:.-]/.test(id);
+}
+
+export function evidenceRow<T extends Source>(ref: EvidenceRef, session: string | null, rows: T[]): T | null {
+  if (ref?.type !== "evidence" || !validId(session) || session !== ref.session || !validId(ref.message) ||
+    !validToolAddress(ref.run) || !validToolAddress(ref.call) || !Array.isArray(rows)) return null;
+  const candidates = rows.filter(row => row?.run_id === ref.run && row.key === ref.message && row.tool_call_id === ref.call);
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
+// Only successful Core trace payloads reach this decoder. Message text and display names are never inputs.
 export function toolObjects(session: string, tool: string, output: unknown): ObjectRef[] {
   if (!session || (tool !== "canvas" && tool !== "workspace_document")) return [];
   if (typeof output === "string") {
