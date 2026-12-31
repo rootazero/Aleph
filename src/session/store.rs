@@ -690,6 +690,14 @@ pub trait SessionEventStore: Send + Sync + 'static {
 /// `MAX(seq)` in place.
 pub type RetireGeneration = u64;
 
+#[derive(Clone, Copy)]
+pub(crate) enum HistoryPin {
+    // A later append cannot change a stamped answer.
+    Retirement(RetireGeneration),
+    // A later delivery can invalidate the uniqueness of tool evidence.
+    Recovery(RecoveryCut),
+}
+
 pub type ToolPresentations = HashMap<(String, String), StoredToolPresentation>;
 
 pub enum StoredToolPresentation {
@@ -1259,16 +1267,24 @@ impl continuity::RecoverySource for SqliteEventStore {
 }
 
 impl SqliteEventStore {
-    /// Serialize a short synchronous effect with retirement on this same store.
+    /// Serialize a short synchronous effect with history changes on this store.
     /// Never wait for the event writer while holding a workbench transaction.
-    pub(crate) fn try_pin_retirement(
+    pub(crate) fn try_pin_history(
         &self,
         id: &SessionId,
-        generation: RetireGeneration,
+        expected: HistoryPin,
     ) -> Option<impl Sized + '_> {
         let key = session_id_to_string(id).ok()?;
         let conn = self.conn.try_lock().ok()?;
-        (observation::retire_generation(&conn, &key).ok()? == generation).then_some(conn)
+        let generation = observation::retire_generation(&conn, &key).ok()?;
+        let valid = match expected {
+            HistoryPin::Retirement(previous) => previous == generation,
+            HistoryPin::Recovery(cut) => {
+                cut.retirement_generation == generation
+                    && observation::head_seq(&conn, &key).ok()? == cut.head
+            }
+        };
+        valid.then_some(conn)
     }
 
     // A committed run marker, not a later lookup by display key, binds a live
@@ -7236,18 +7252,33 @@ mod tests {
             )
             .await
             .unwrap();
-        let generation = store
-            .load_recovery_events(&sid)
-            .await
-            .unwrap()
-            .cut
-            .unwrap()
-            .retirement_generation;
-        let pin = store.try_pin_retirement(&sid, generation).unwrap();
+        let cut = store.load_recovery_events(&sid).await.unwrap().cut.unwrap();
+        let sheet = HistoryPin::Retirement(cut.retirement_generation);
+        let evidence = HistoryPin::Recovery(cut);
+        let pin = store.try_pin_history(&sid, sheet).unwrap();
+        assert!(store.conn.try_lock().is_err());
+        assert!(store.try_pin_history(&sid, evidence).is_none());
+        drop(pin);
+        let pin = store.try_pin_history(&sid, evidence).unwrap();
         assert!(store.conn.try_lock().is_err());
         drop(pin);
-        assert_eq!(store.retire_from(&sid, 1).await.unwrap(), 1);
-        assert!(store.try_pin_retirement(&sid, generation).is_none());
+        store
+            .append(
+                &sid,
+                2,
+                &user_message(uuid::Uuid::new_v4(), "later", at),
+                at,
+            )
+            .await
+            .unwrap();
+        assert!(store.try_pin_history(&sid, sheet).is_some());
+        assert!(store.try_pin_history(&sid, evidence).is_none());
+        let fresh = store.load_recovery_events(&sid).await.unwrap().cut.unwrap();
+        let latest = HistoryPin::Recovery(fresh);
+        assert!(store.try_pin_history(&sid, latest).is_some());
+        assert_eq!(store.retire_from(&sid, 2).await.unwrap(), 1);
+        assert!(store.try_pin_history(&sid, sheet).is_none());
+        assert!(store.try_pin_history(&sid, latest).is_none());
     }
 
     #[tokio::test]

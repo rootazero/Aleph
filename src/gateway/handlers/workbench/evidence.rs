@@ -1,4 +1,5 @@
 use super::*;
+use crate::session::replay::RecoveryCut;
 use crate::workbench::evidence::{Owner, Plan};
 
 pub(super) struct Request {
@@ -60,20 +61,20 @@ pub(super) async fn resolve(
     load: impl std::future::Future<
         Output = Result<crate::session::store::RecoveryEvents, crate::session::SessionError>,
     >,
-) -> Result<(crate::workbench::evidence::Snapshot, u64), Error> {
+) -> Result<(crate::workbench::evidence::Snapshot, RecoveryCut), Error> {
     drop(guard);
     let snapshot = load
         .await
         .map_err(|_| Error::Unavailable("session history".into()))?;
     let keys = plan.keys();
     let cards = super::super::chat::history_evidence(session, &snapshot, &keys);
-    let generation = snapshot.cut.ok_or(Error::Denied)?.retirement_generation;
-    Ok((plan.resolve(generation, cards)?, generation))
+    let cut = snapshot.cut.ok_or(Error::Denied)?;
+    Ok((plan.resolve(cut.retirement_generation, cards)?, cut))
 }
 
 #[tokio::test]
-async fn evidence_releases_permit_before_history_and_requires_a_retirement_cut() {
-    use crate::session::{replay::RecoveryCut, store::RecoveryEvents};
+async fn evidence_releases_permit_before_history_and_preserves_the_recovery_cut() {
+    use crate::session::store::RecoveryEvents;
     let session = "agent:alice:main";
     let key = json!({"session":session,"kind":"surface","id":"review"});
     let get = json!({"key":key,"session_instance":"i","presentation":"editor","evidence":true});
@@ -110,6 +111,10 @@ async fn evidence_releases_permit_before_history_and_requires_a_retirement_cut()
             head: 7,
             retirement_generation: 4,
         }),
+        Some(RecoveryCut {
+            head: 8,
+            retirement_generation: 4,
+        }),
     ] {
         let (command, mut request) = Request::parse("workbench.create", params.clone()).unwrap();
         let plan = request.plan(&db, &access, &command).unwrap();
@@ -125,7 +130,7 @@ async fn evidence_releases_permit_before_history_and_requires_a_retirement_cut()
         .await;
         match cut {
             None => assert!(matches!(result, Err(Error::Denied))),
-            Some(_) => assert_eq!(result.unwrap().1, 4),
+            Some(expected) => assert_eq!(result.unwrap().1, expected),
         }
     }
 }

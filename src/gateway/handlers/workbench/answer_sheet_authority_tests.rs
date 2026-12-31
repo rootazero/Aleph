@@ -131,7 +131,10 @@ async fn answer_sheet_stop_or_rewind_after_resolution_denies_both_lists_create_a
                 .capture_workbench_session(&key, &instance)
                 .await
                 .unwrap(),
-            history: Some((log.clone(), snapshot.cut.unwrap().retirement_generation)),
+            history: Some((
+                log.clone(),
+                HistoryPin::Retirement(snapshot.cut.unwrap().retirement_generation),
+            )),
         };
         let authority_key = key.clone();
         let pin_attempted = Arc::new(AtomicBool::new(false));

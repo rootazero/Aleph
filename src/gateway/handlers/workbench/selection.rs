@@ -52,7 +52,7 @@ impl TurnCatalog {
         }
         let authority = AnswerSheetAuthority {
             session,
-            history: Some(history),
+            history: Some((history.0, HistoryPin::Retirement(history.1))),
         };
         let Ok(_live) = authority.try_pin(key, self.origin.user_id()) else {
             return false;

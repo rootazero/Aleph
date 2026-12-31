@@ -12,6 +12,7 @@ use crate::{
         visibility,
     },
     sandbox::shell_lifecycle::ShellEffectDenied,
+    session::store::HistoryPin,
     sync_primitives::Arc,
     workbench::{
         Access, Action, Command, DocumentCall, SourceAccess, Store, WorkbenchError as Error,
@@ -407,7 +408,7 @@ struct AnswerSheetAuthority {
     session: WorkbenchSession,
     history: Option<(
         Arc<dyn crate::session::store::SessionEventStore>,
-        crate::session::store::RetireGeneration,
+        HistoryPin,
     )>,
 }
 
@@ -416,10 +417,10 @@ impl AnswerSheetAuthority {
         let live = self.session.try_pin_for_panel(actor).ok_or(Error::Denied)?;
         // A reverse lookup without a link has no event-derived data to disclose.
         let cut = match &self.history {
-            Some((events, generation)) => Some(
+            Some((events, expected)) => Some(
                 events
                     .recovery_store()
-                    .and_then(|db| db.try_pin_retirement(key, *generation))
+                    .and_then(|db| db.try_pin_history(key, *expected))
                     .ok_or(Error::Denied)?,
             ),
             None => None,
@@ -1536,7 +1537,7 @@ async fn execute(
     }
     let (guard, evidence_authority) = if let Some(plan) = evidence_plan {
         let events = crate::session::store::global_session_event_store().ok_or(Error::Denied)?;
-        let (snapshot, generation) = evidence::resolve(
+        let (snapshot, cut) = evidence::resolve(
             guard,
             &access.session,
             plan,
@@ -1561,7 +1562,7 @@ async fn execute(
             guard,
             Some(AnswerSheetAuthority {
                 session: live,
-                history: Some((events, generation)),
+                history: Some((events, HistoryPin::Recovery(cut))),
             }),
         )
     } else {
@@ -1580,7 +1581,11 @@ async fn execute(
             let verified = sheet.verify(&source, &snapshot.events, &access);
             let generation = snapshot.cut.ok_or(Error::Denied)?.retirement_generation;
             drop(snapshot);
-            (lease.enter().await, verified, Some((events, generation)))
+            (
+                lease.enter().await,
+                verified,
+                Some((events, HistoryPin::Retirement(generation))),
+            )
         } else {
             (guard, Ok(None), None)
         };

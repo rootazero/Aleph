@@ -48,9 +48,36 @@ fn evidence_requires_owner_and_live_snapshot_even_on_edit_and_replay() {
     let keys = plan.keys();
     let proof = plan.resolve(1, vec![(&keys[0], card())]).unwrap();
     let mut store = store.with_evidence(proof);
-    store.create(&a, doc.clone(), "create").unwrap();
+    let stale = || Err::<(), _>(WorkbenchError::Denied);
+    for replay in [false, true] {
+        let before = store.db.total_changes();
+        assert!(matches!(
+            store.create_commit_checked(&a, doc.clone(), "create", stale),
+            Err(WorkbenchError::Denied)
+        ));
+        assert_eq!(store.db.total_changes(), before);
+        let commit = store
+            .create_commit_checked(&a, doc.clone(), "create", || Ok(()))
+            .unwrap();
+        assert_eq!(matches!(commit, Commit::Replay(_)), replay);
+    }
     let edit:Edit=serde_json::from_value(json!({"key":doc.key,"request_id":"edit","base_revision":"1","ops":[{"op":"set_input","id":"note","value":"ok"}]})).unwrap();
-    store.apply(&a, edit.clone()).unwrap();
+    for replay in [false, true] {
+        let before = store.db.total_changes();
+        assert!(matches!(
+            store.apply_commit_checked(&a, edit.clone(), stale),
+            Err(WorkbenchError::Denied)
+        ));
+        assert_eq!(store.db.total_changes(), before);
+        assert_eq!(
+            store.get(&a, &doc.key).unwrap().revision,
+            Revision(if replay { 2 } else { 1 })
+        );
+        let commit = store
+            .apply_commit_checked(&a, edit.clone(), || Ok(()))
+            .unwrap();
+        assert_eq!(matches!(commit, Commit::Replay(_)), replay);
+    }
     drop(store);
     let mut fresh = Store::open(dir.path().join("workbench.db"))
         .unwrap()
@@ -63,6 +90,7 @@ fn evidence_requires_owner_and_live_snapshot_even_on_edit_and_replay() {
         .query_row("SELECT binding FROM evidence_origins", [], |row| row.get(0))
         .unwrap();
     assert!(!stored.contains("diagnostics"));
+    assert!(!stored.contains("\"head\""));
     assert!(fresh.plan_evidence(&a, &doc.key, "other", None).is_err());
     let reopen = || fresh.plan_evidence(&a, &doc.key, "instance", None).unwrap();
     assert!(reopen().resolve(2, vec![(&keys[0], card())]).is_err());
