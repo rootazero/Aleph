@@ -31,6 +31,7 @@ use aleph_protocol::session_thread::{
     ChatHistoryScrollbackRequest, ChatHistoryScrollbackResponse, HistoryToolCall,
     HistoryToolStatus, ScrollbackStatus,
 };
+use aleph_protocol::workbench::catalog::{SourceKey, SourceKind};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -454,7 +455,7 @@ impl HistoryApproval {
 #[derive(Default)]
 struct HistoryCall<'a> {
     request: Option<(&'a str, &'a str)>,
-    result: Option<&'a ToolOutput>,
+    result: Option<(EventSeq, &'a ToolOutput)>,
     evidence: crate::session::tool_execution::ToolExecutionEvidence<'a>,
     approval: HistoryApproval,
     child: bool,
@@ -466,7 +467,7 @@ pub(super) struct HistoryToolSource<'a> {
     pub(super) run_id: &'a str,
     pub(super) call_id: &'a str,
     pub(super) name: &'a str,
-    pub(super) result: Option<&'a ToolOutput>,
+    pub(super) result: Option<(EventSeq, &'a ToolOutput)>,
     pub(super) state: crate::session::tool_execution::ToolExecutionState,
     delivery_missing: bool,
 }
@@ -517,7 +518,7 @@ pub(super) fn history_tool_sources<'a>(
                         ToolExecutionState::Settled(ToolExecutionSettlement::Succeeded)
                     );
                 if call.request.is_some() {
-                    call.result = Some(output);
+                    call.result = Some((record.seq, output));
                 }
             }
             SessionEvent::ToolError {
@@ -636,9 +637,13 @@ fn history_tool_calls(
                     HistoryToolStatus::Cancelled
                 }
             };
-            let duration_ms = call.result.map(|result| result.metadata.latency_ms);
-            let (presentation, presentation_omitted, code_check) = match call.code_evidence(&masker)
-            {
+            let duration_ms = call.result.map(|(_, result)| result.metadata.latency_ms);
+            let evidence = call.code_evidence(&masker);
+            let evidence_revision = evidence
+                .as_ref()
+                .filter(|body| body.is_available())
+                .and_then(|_| call.result.map(|(seq, _)| seq.to_string()));
+            let (presentation, presentation_omitted, code_check) = match evidence {
                 Some(HistoryCodeEvidence::Changes(body)) => (Some(body), false, None),
                 Some(HistoryCodeEvidence::Check(check)) => (None, false, Some(check)),
                 Some(HistoryCodeEvidence::PresentationOmitted) => (None, true, None),
@@ -646,7 +651,7 @@ fn history_tool_calls(
                     // Preserve legacy display cards even when they cannot serve as evidence.
                     let mut presentation = call
                         .result
-                        .and_then(|result| result.metadata.presentation.clone());
+                        .and_then(|(_, result)| result.metadata.presentation.clone());
                     let omitted = mask_and_bound_presentation(&masker, &mut presentation);
                     (presentation, omitted, None)
                 }
@@ -655,6 +660,7 @@ fn history_tool_calls(
                 seq,
                 HistoryToolCall {
                     request_row_id: call.request_row_id.filter(|_| !presentation_omitted),
+                    evidence_revision,
                     run_id: call.run_id.into(),
                     call_id: call.call_id.into(),
                     name: if safe_tool_address(call.name) {
@@ -671,6 +677,41 @@ fn history_tool_calls(
                     code_check,
                 },
             )
+        })
+        .collect()
+}
+
+/// Resolve a bounded selection from the caller's already authorized session snapshot.
+/// The canonical session, request row, run and call identify the owner. The caller
+/// must compare the returned delivery revision before using a saved reference.
+pub fn history_evidence<'a>(
+    canonical: &str,
+    snapshot: &crate::session::store::RecoveryEvents,
+    requests: &'a [SourceKey],
+) -> Vec<(&'a SourceKey, HistoryToolCall)> {
+    use crate::session::projection::{parse_source_seq, row_id};
+
+    if requests.len() > SCROLLBACK_MAX_ROWS {
+        return Vec::new();
+    }
+    let selected: HashMap<_, _> = requests
+        .iter()
+        .filter(|key| key.kind == SourceKind::Evidence && key.session == canonical)
+        .filter_map(|key| {
+            let seq = parse_source_seq(&key.id, canonical)?;
+            (key.id == row_id(canonical, seq)).then_some((seq, key))
+        })
+        .collect();
+    if selected.is_empty() {
+        return Vec::new();
+    }
+    let rows = selected.keys().copied().collect();
+    history_tool_calls(canonical, snapshot, &rows)
+        .into_iter()
+        .filter_map(|(seq, card)| {
+            card.evidence_revision.as_ref()?;
+            let key = *selected.get(&seq)?;
+            (card.request_row_id.as_ref() == Some(&key.id)).then_some((key, card))
         })
         .collect()
 }

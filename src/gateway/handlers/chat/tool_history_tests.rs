@@ -140,6 +140,7 @@ fn distinct_runs_keep_same_call_separate_and_real_failure_is_addressable() {
     );
     assert_eq!(page[&(FIRST + 5)].status, HistoryToolStatus::Failed);
     for i in [5, 11] {
+        assert!(page[&(FIRST + i)].evidence_revision.is_none());
         assert_eq!(
             page[&(FIRST + i)].request_row_id,
             Some(crate::session::projection::row_id(SESSION, FIRST + i - 4))
@@ -263,6 +264,7 @@ fn omitted_history_presentation_does_not_expose_a_request_anchor() {
     let call = &page[&(FIRST + 1)];
     assert!(call.delivery_missing);
     assert!(call.presentation.is_none());
+    assert!(call.evidence_revision.is_none());
     assert!(call.request_row_id.is_none());
 }
 
@@ -276,6 +278,7 @@ fn assert_history_pages(log: &RecoveryEvents, status: HistoryToolStatus, anchore
         let page = history_tool_calls(SESSION, log, &HashSet::from([seq]));
         let card = &page[&seq];
         assert_eq!(card.status, status);
+        assert!(card.evidence_revision.is_none());
         assert_eq!(card.request_row_id.is_some(), anchored, "row {seq}");
     }
 }
@@ -592,6 +595,7 @@ fn check_history_does_not_trust_unattested_objects() {
     }
     let page = history_tool_calls(SESSION, &snapshot(events), &HashSet::from([FIRST + 1]));
     assert!(page[&(FIRST + 1)].code_check.is_none());
+    assert!(page[&(FIRST + 1)].evidence_revision.is_none());
 }
 
 #[test]
@@ -661,6 +665,10 @@ fn check_history_binds_request_and_delivery_to_their_own_run() {
         assert_eq!(row.run_id, run);
         let wire = serde_json::to_value(row).unwrap();
         let summary = &wire["code_check"];
+        assert_eq!(
+            wire["evidence_revision"],
+            (FIRST + if run == "one" { 5 } else { 11 }).to_string()
+        );
         assert_eq!(summary["execution"]["process"]["status"], status);
         assert_eq!(summary["execution"]["output_truncated"], true);
         assert_eq!(summary["diagnostics"][0]["line"], 3);
@@ -709,6 +717,10 @@ fn check_history_requires_available_success_and_structured_delivery() {
         let page = history_tool_calls(SESSION, &log, &HashSet::from([FIRST + 1]));
         assert!(serde_json::to_value(&page[&(FIRST + 1)])
             .unwrap()
+            .get("evidence_revision")
+            .is_none());
+        assert!(serde_json::to_value(&page[&(FIRST + 1)])
+            .unwrap()
             .get("code_check")
             .is_none());
     }
@@ -727,6 +739,7 @@ fn check_history_bounds_diagnostics_and_keeps_legacy_execution_absent() {
     );
     let wire = serde_json::to_value(&page[&(FIRST + 1)]).unwrap();
     let summary = &wire["code_check"];
+    assert!(wire.get("evidence_revision").is_none());
     assert_eq!(summary["truncated"], true);
     assert!(summary.get("execution").is_none());
     let diagnostics = summary["diagnostics"].as_array().unwrap();
@@ -758,6 +771,10 @@ fn patch_evidence_reuses_masked_presentation_only_with_a_unique_anchor() {
     let rows = HashSet::from([FIRST + 1]);
     let page = history_tool_calls(SESSION, &log, &rows);
     let wire = serde_json::to_string(&page[&(FIRST + 1)]).unwrap();
+    assert_eq!(
+        serde_json::to_value(&page[&(FIRST + 1)]).unwrap()["evidence_revision"],
+        (FIRST + 5).to_string()
+    );
     assert_eq!(wire.matches("src/tool.rs").count(), 1);
     assert!(
         !wire.contains("abcdefgh") && !wire.contains("untrusted") && !wire.contains("code_check")
@@ -771,4 +788,75 @@ fn patch_evidence_reuses_masked_presentation_only_with_a_unique_anchor() {
             !gap
         );
     }
+    log.history_gap = false;
+    let SessionEvent::ToolResult { output, .. } = &mut log.events[5].event else {
+        unreachable!()
+    };
+    let Some(aleph_protocol::Presentation::FileChanges { changes }) =
+        &mut output.metadata.presentation
+    else {
+        unreachable!()
+    };
+    changes[0].hunks.clear();
+    changes[0].unavailable = Some(aleph_protocol::Unavailable::TooLarge);
+    let page = history_tool_calls(SESSION, &log, &rows);
+    let card = &page[&(FIRST + 1)];
+    assert!(card.presentation.is_some());
+    assert!(card.evidence_revision.is_none());
+}
+
+#[test]
+fn history_evidence_only_resolves_unique_canonical_requests_in_the_authorized_session() {
+    let mut events = check_events("one", check_result());
+    events.extend(check_events("two", check_result()));
+    let log = snapshot(events);
+    let request = |seq| SourceKey {
+        session: SESSION.into(),
+        kind: SourceKind::Evidence,
+        id: crate::session::projection::row_id(SESSION, seq),
+    };
+    let first = request(FIRST + 1);
+    let second = request(FIRST + 7);
+    let requests = [first.clone(), second.clone(), first.clone()];
+    let cards = history_evidence(SESSION, &log, &requests);
+    assert_eq!(cards.len(), 2);
+    for (key, run, delivery) in [(&first, "one", FIRST + 5), (&second, "two", FIRST + 11)] {
+        let (_, card) = cards.iter().find(|(source, _)| *source == key).unwrap();
+        assert_eq!(card.request_row_id.as_ref(), Some(&key.id));
+        assert_eq!(card.run_id, run);
+        assert_eq!(card.call_id, "call");
+        assert_eq!(card.evidence_revision, Some(delivery.to_string()));
+        assert!(card.code_check.is_some());
+    }
+    let invalid = [
+        request(FIRST + 5),
+        SourceKey {
+            session: "other".into(),
+            ..first.clone()
+        },
+        SourceKey {
+            kind: SourceKind::Sheet,
+            ..first.clone()
+        },
+        SourceKey {
+            id: format!("other:{}", FIRST + 1),
+            ..first.clone()
+        },
+        SourceKey {
+            id: format!("{SESSION}:0{}", FIRST + 1),
+            ..first.clone()
+        },
+        SourceKey {
+            id: format!("{SESSION}:+{}", FIRST + 1),
+            ..first.clone()
+        },
+    ];
+    for key in invalid {
+        assert!(history_evidence(SESSION, &log, &[key]).is_empty());
+    }
+    assert!(history_evidence(SESSION, &log, &[]).is_empty());
+    assert!(history_evidence(SESSION, &log, &vec![first; SCROLLBACK_MAX_ROWS + 1]).is_empty());
+    let mut gap = log;
+    gap.history_gap = true;
+    assert!(history_evidence(SESSION, &gap, &requests).is_empty());
 }

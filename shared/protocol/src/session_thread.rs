@@ -123,6 +123,9 @@ pub struct HistoryToolCall {
     /// Canonical request row shared by both pages of a uniquely resolved execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_row_id: Option<String>,
+    /// Decimal event sequence of the successful evidence delivery, independent of file versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_revision: Option<String>,
     pub run_id: String,
     pub call_id: String,
     pub name: String,
@@ -926,6 +929,7 @@ mod tests {
         });
         let call: super::HistoryToolCall = serde_json::from_value(legacy.clone()).unwrap();
         assert_eq!(call.request_row_id, None);
+        assert_eq!(call.evidence_revision, None);
         assert_eq!(call.code_check, None);
         assert_eq!(serde_json::to_value(call).unwrap(), legacy);
     }
@@ -933,7 +937,7 @@ mod tests {
     #[test]
     fn history_code_check_round_trips_process_facts_without_a_test_verdict() {
         let wire = serde_json::json!({
-            "run_id":"run", "call_id":"call", "request_row_id":"session:1",
+            "run_id":"run", "call_id":"call", "request_row_id":"session:1", "evidence_revision":"4",
             "name":"code_check", "status":"succeeded", "observed_through":5,
             "delivery_missing":false,
             "code_check":{
