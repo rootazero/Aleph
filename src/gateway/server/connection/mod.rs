@@ -971,11 +971,31 @@ fn design_review_handshake_on_both_transports() {
     assert!(!granted.contains(&WorkspaceDesignReviewV1));
     for desktop in [false, true] {
         for selection in [false, true] {
-            let current = v1_features(selection, desktop);
+            let current = mounted_v1_features(selection, false, desktop);
             assert!(!current.contains(&WorkspaceDesignReviewV1));
-            assert_eq!(current, mounted_v1_features(selection, false, desktop));
             let ready = mounted_v1_features(selection, true, desktop);
-            assert_eq!(negotiate_features(&requested, &ready), requested);
+            let mut offered = requested.to_vec();
+            offered.push(Unknown("workspace_design_review_v2".into()));
+            let (_, granted) = crate::gateway::handlers::system_hello::negotiate(
+                JsonRpcRequest::with_id(
+                    "system.hello",
+                    Some(serde_json::json!({
+                        "protocol":{"major":1,"minor":0},
+                        "client":{"name":"test","version":"1","platform":"macos","ui_runtime":"nsh"},
+                        "features":offered,
+                    })),
+                    serde_json::json!(1),
+                ),
+                "test".into(),
+                aleph_protocol::system_hello::HelloLimits {
+                    max_message_bytes: 1024,
+                    max_inflight_requests: 1,
+                },
+                None,
+                &ready,
+                false,
+            );
+            assert_eq!(granted, requested);
             assert_eq!(negotiate_features(&requested[1..], &ready), requested[1..]);
         }
     }
@@ -1011,7 +1031,7 @@ fn selection_hello_requires_live_methods_on_both_transports() {
                         max_inflight_requests: 1,
                     },
                     None,
-                    &v1_features(mounted, desktop),
+                    &mounted_v1_features(mounted, false, desktop),
                     false,
                 );
                 assert_eq!(
@@ -1131,14 +1151,6 @@ pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
     aleph_protocol::system_hello::Feature::WorkspaceTradeV1,
     aleph_protocol::system_hello::Feature::WorkspaceTradeTimeV1,
 ];
-
-fn v1_features(
-    selection_methods_mounted: bool,
-    desktop: bool,
-) -> Vec<aleph_protocol::system_hello::Feature> {
-    // Keep both transports closed until review operations enforce the grant.
-    mounted_v1_features(selection_methods_mounted, false, desktop)
-}
 
 fn mounted_v1_features(
     selection_methods_mounted: bool,

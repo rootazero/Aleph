@@ -1070,7 +1070,12 @@ async fn serve(
                 .security_store
                 .as_deref()
                 .and_then(|store| system_hello::subject_for(store, binding.user())),
-            &super::v1_features(gateway.middleware_chain.selection_methods_mounted(), false),
+            &super::mounted_v1_features(
+                gateway.middleware_chain.selection_methods_mounted(),
+                matches!(&binding, WebAuthority::Device(_))
+                    && gateway.middleware_chain.design_review_methods_mounted(),
+                false,
+            ),
             false,
         )
     } else {

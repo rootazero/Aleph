@@ -65,6 +65,7 @@ pub(super) async fn admit_event(
         false,
         false,
         false,
+        false,
         Default::default(),
     )
     .await
@@ -112,6 +113,7 @@ async fn admit_with_presentation(
     workspace_v1: bool,
     documents: bool,
     trade: bool,
+    design_review: bool,
     catalog: crate::workbench::CatalogAccess,
 ) -> EventVerdict {
     // Shared-token rotation closes remote network sessions. Desktop IPC
@@ -152,6 +154,38 @@ async fn admit_with_presentation(
     ) {
         Ok(value) => value,
         Err(()) => return EventVerdict::Skip,
+    };
+    let review = parsed.as_ref().and_then(|frame| {
+        let (topic, data) = extract_topic_and_data(frame);
+        let data = data?;
+        (topic == crate::gateway::event_emitter::workbench::TOPIC
+            && data["kind"] == "design_review")
+            .then_some((frame, data))
+    });
+    let review = if let Some((frame, data)) = review {
+        // Accept only a bare directory invalidation. Wrapped frames and extra
+        // fields must not smuggle review details through the shared topic.
+        if !design_review
+            || frame.get("topic").is_none()
+            || !frame["timestamp"].is_u64()
+            || frame.as_object().map(|o| o.len()) != Some(3)
+            || data.as_object().map(|o| o.len()) != Some(3)
+        {
+            return EventVerdict::Skip;
+        }
+        let Some(key) = data["session_key"]
+            .as_str()
+            .and_then(crate::gateway::router::SessionKey::from_key_string)
+            .filter(|key| key.is_interactive())
+        else {
+            return EventVerdict::Skip;
+        };
+        let Some(instance) = data["session_instance"].as_str() else {
+            return EventVerdict::Skip;
+        };
+        Some((key, instance.to_owned()))
+    } else {
+        None
     };
     let catalog_version = parsed
         .as_mut()
@@ -235,6 +269,34 @@ async fn admit_with_presentation(
                     && state.verified_user.is_some()
                     && state.verified_user == state.caller_user))
                 && match kind {
+                    Some("design_review") => {
+                        let verified = if desktop_ipc {
+                            Some(crate::gateway::security::store::OWNER_USER_ID)
+                        } else {
+                            state.verified_user.as_deref()
+                        };
+                        !state.first_message
+                            && !state.disconnected.is_cancelled()
+                            && state.verified_device_token_id.is_none()
+                            && state.device_id.as_deref() == session_device_id
+                            && if desktop_ipc {
+                                state.verified_user.is_none() && session_device_id.is_none()
+                            } else {
+                                session_device_id.is_some()
+                                    && aleph_protocol::system_hello::admits_design_review(remote)
+                                    && state
+                                        .remote_workspace
+                                        .lifetime
+                                        .as_ref()
+                                        .is_some_and(|grant| !grant.is_cancelled())
+                            }
+                            && crate::gateway::caller_identity::verified_caller_user(
+                                Some(&state.caller_role),
+                                state.caller_user.as_deref(),
+                                verified,
+                            )
+                            .is_some()
+                    }
                     Some("surface") => {
                         let access = if workspace_v1 {
                             catalog
@@ -441,6 +503,14 @@ async fn admit_with_presentation(
                 ),
             };
         if admits {
+            if let Some((key, instance)) = &review {
+                let Some(store) = ctx.session_store.as_ref() else {
+                    return EventVerdict::Skip;
+                };
+                if store.workbench_instance(key).await.ok().as_ref() != Some(instance) {
+                    return EventVerdict::Skip;
+                }
+            }
             if let Some(payload) = &answer {
                 let Some(key) =
                     crate::gateway::router::SessionKey::from_key_string(&payload.session_key)
@@ -624,7 +694,7 @@ async fn admit_with_presentation(
     debug!("Forwarding event to {}", conn_id);
     // Apply the projection (if any) and wrap the bare
     // TopicEvent form — see `event_wire_form`.
-    EventVerdict::Send(match parsed {
+    let wire = match parsed {
         Some(event_obj) => {
             let original = if deleted_ownership.is_some()
                 || receipt_user.is_some()
@@ -637,7 +707,13 @@ async fn admit_with_presentation(
             event_wire_form(event_obj, projected_payload, original)
         }
         None => event_json,
-    })
+    };
+    if review.is_some() {
+        // Both transports recheck the bound peer when dequeuing this variant.
+        EventVerdict::ChatPresentation(wire)
+    } else {
+        EventVerdict::Send(wire)
+    }
 }
 
 /// What a v1 endpoint does with one received bus frame.
@@ -672,6 +748,7 @@ pub(super) struct V1EventFeed {
     workspace: bool,
     documents: bool,
     trade: bool,
+    design_review: bool,
     catalog: crate::workbench::CatalogAccess,
     pub(super) receiver: broadcast::Receiver<String>,
     conn_id: String,
@@ -693,6 +770,7 @@ impl V1EventFeed {
         Self {
             workspace: features.contains(&Feature::WorkspaceV1),
             trade: features.contains(&Feature::WorkspaceTradeV1),
+            design_review: aleph_protocol::system_hello::admits_design_review(features),
             catalog: crate::gateway::panel_project_context::catalog_access(features),
             documents: features.contains(&Feature::WorkspaceDocumentV1),
             receiver: ctx.event_bus.subscribe(),
@@ -734,6 +812,7 @@ impl V1EventFeed {
             self.workspace,
             self.documents,
             self.trade,
+            self.design_review,
             self.catalog,
         )
         .await;
@@ -1231,6 +1310,7 @@ mod tests {
                 false,
                 false,
                 false,
+                false,
                 Default::default()
             )
             .await,
@@ -1438,6 +1518,154 @@ mod tests {
                 .unwrap()
                 .first_message = true;
             assert_eq!(feed.admit(&f.ctx, Ok(raw)).await, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn design_review_invalidation_requires_live_managed_feed_and_current_instance() {
+        use super::{V1Event, V1EventFeed};
+        use crate::gateway::{event_emitter::workbench, security::store::OWNER_USER_ID};
+        use aleph_protocol::system_hello::Feature::*;
+        for desktop in [false, true] {
+            let f = fixture(desktop);
+            let owner = if desktop { OWNER_USER_ID } else { "alice" };
+            let key = SessionKey::main("review-admission");
+            let create = || {
+                crate::scope::with_scope(
+                    Some(crate::scope::ScopeAttribution::personal(owner)),
+                    f.store.get_or_create(&key),
+                )
+            };
+            create().await.unwrap();
+            let instance = f.store.workbench_instance(&key).await.unwrap();
+            let features = [
+                LiveEvents,
+                WorkspaceV1,
+                WorkspaceCatalogV1,
+                WorkspaceCatalogV2,
+                WorkspaceDesignV1,
+                WorkspaceDesignReviewV1,
+            ];
+            let device = (!desktop).then(|| "device-alice".to_owned());
+            {
+                let mut table = f.ctx.connections.write().await;
+                let state = table.get_mut("alice").unwrap();
+                state.caller_user = Some(owner.into());
+                state.caller_role = "operator".into();
+                state.permissions = crate::gateway::event_scope::scope_for_role("operator");
+                state.verified_user = (!desktop).then(|| owner.to_owned());
+                state.device_id.clone_from(&device);
+                if !desktop {
+                    state.replace_remote_workspace(features.to_vec());
+                }
+            }
+            let subscribe = |granted: &[_]| {
+                let mut feed =
+                    V1EventFeed::subscribe(&f.ctx, "alice".into(), device.clone(), 65536, granted);
+                feed.desktop_ipc = desktop;
+                feed
+            };
+            let mut feed = subscribe(&features);
+            let event = workbench::design_review_event(&key.to_key_string(), &instance);
+            f.ctx.event_bus.publish_json(&event).unwrap();
+            let raw = feed.receiver.try_recv().unwrap();
+            assert_eq!(
+                admit_event(&f.ctx, "alice", device.as_deref(), raw.clone()).await,
+                EventVerdict::Skip
+            );
+            for missing in &features {
+                let granted: Vec<_> = features.iter().filter(|f| *f != missing).cloned().collect();
+                assert_eq!(
+                    subscribe(&granted).admit(&f.ctx, Ok(raw.clone())).await,
+                    None
+                );
+            }
+            let Some(V1Event::ChatPresentation(wire)) = feed.admit(&f.ctx, Ok(raw.clone())).await
+            else {
+                panic!("review invalidation must use the live-peer queue")
+            };
+            let frame: Value = serde_json::from_str(&wire).unwrap();
+            assert_eq!(frame["params"]["topic"], "workbench.changed");
+            assert_eq!(
+                frame["params"]["data"],
+                json!({"kind":"design_review", "session_key":key.to_key_string(), "session_instance":instance})
+            );
+            if !desktop {
+                use super::super::{
+                    dispatch::{CallerSnapshot, DispatchPeer},
+                    reply_writer::Writes,
+                };
+                let connections = &f.ctx.connections;
+                let start = CallerSnapshot::read(connections, "alice", false).await;
+                let peer = DispatchPeer::bound(connections.clone(), "alice".into(), start);
+                let (writes, mut replies) = Writes::queue(1);
+                let ack = writes.enqueue_chat_presentation(wire.clone()).unwrap();
+                connections
+                    .write()
+                    .await
+                    .get_mut("alice")
+                    .unwrap()
+                    .device_id = None;
+                assert_eq!(feed.admit(&f.ctx, Ok(raw.clone())).await, None);
+                let item = replies.recv().await.unwrap();
+                assert!(item
+                    .admit(&f.ctx, "alice", &peer, |_| unreachable!())
+                    .await
+                    .is_none());
+                assert!(ack.await.is_err());
+                connections
+                    .write()
+                    .await
+                    .get_mut("alice")
+                    .unwrap()
+                    .device_id
+                    .clone_from(&device);
+            }
+            assert_eq!(feed.admit(&f.ctx, Ok(wire)).await, None);
+            let mut extra = serde_json::to_value(&event).unwrap();
+            extra["data"]["review_id"] = json!("private");
+            assert_eq!(feed.admit(&f.ctx, Ok(extra.to_string())).await, None);
+            let task = SessionKey::task("review-admission", "cron", "job");
+            let automated = workbench::design_review_event(&task.to_key_string(), &instance);
+            assert_eq!(
+                feed.admit(&f.ctx, Ok(serde_json::to_string(&automated).unwrap()))
+                    .await,
+                None
+            );
+            f.ctx
+                .connections
+                .write()
+                .await
+                .get_mut("alice")
+                .unwrap()
+                .caller_user = Some("bob".into());
+            assert_eq!(feed.admit(&f.ctx, Ok(raw.clone())).await, None);
+            f.ctx
+                .connections
+                .write()
+                .await
+                .get_mut("alice")
+                .unwrap()
+                .caller_user = Some(owner.into());
+            f.store.delete_session(&key).await.unwrap();
+            create().await.unwrap();
+            assert_ne!(f.store.workbench_instance(&key).await.unwrap(), instance);
+            assert_eq!(feed.admit(&f.ctx, Ok(raw)).await, None);
+            let fresh = workbench::design_review_event(
+                &key.to_key_string(),
+                &f.store.workbench_instance(&key).await.unwrap(),
+            );
+            let fresh = serde_json::to_string(&fresh).unwrap();
+            assert!(feed.admit(&f.ctx, Ok(fresh.clone())).await.is_some());
+            f.ctx
+                .connections
+                .write()
+                .await
+                .get_mut("alice")
+                .unwrap()
+                .disconnected
+                .cancel();
+            assert_eq!(feed.admit(&f.ctx, Ok(fresh)).await, None);
         }
     }
 

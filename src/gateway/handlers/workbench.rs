@@ -1790,10 +1790,14 @@ async fn execute(
                     Ok::<_, Error>((peer, authority))
                 };
                 if let Some(PanelRequest::DesignReview { request, .. }) = &presentation {
-                    let (value, _written) = resolved_review.ok_or(Error::Denied)?.execute(
+                    let (value, written) = resolved_review.ok_or(Error::Denied)?.execute(
                         &mut documents, &access, request, current,
                     )?;
-                    // Only a freshly committed mutation may announce a review change.
+                    if written {
+                        crate::gateway::event_emitter::workbench::publish_design_review(
+                            &access.session, &request.instance,
+                        );
+                    }
                     return Ok(value);
                 }
                 if let Some(PanelRequest::AnswerSheet(sheet)) = &presentation {
