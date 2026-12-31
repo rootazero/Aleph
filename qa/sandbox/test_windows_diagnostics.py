@@ -193,6 +193,40 @@ function python {
         self.assertTrue((work / run).is_dir())
         self.phase('Policy', False, script=script, extra=extra)
 
+    def write_verification_fixtures(self):
+        for relative, name in [('tests/worktree_isolation.rs', 'aleph-h-t5-baseline-'),
+                               ('src/sandbox/worktree.rs', 'aleph-subagent-')]:
+            path = self.source / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('std::env::temp_dir().join(format!("' + name + '{}"))')
+
+    def test_python_verification_private_temp(self):
+        script = self.instrument("    if ($Phase -eq 'Prepare') {", r"""
+    New-PrivateRoot
+    function python {
+        $index = [array]::IndexOf($args, '--python-temp')
+        if ($index -lt 0) { throw 'missing python temp' }
+        $dir = [IO.DirectoryInfo]::new($args[$index + 1])
+        Assert-PrivateEntry $dir
+        if (!([IO.FileSystemAclExtensions]::GetAccessControl($dir)).AreAccessRulesProtected) { throw 'inheritance' }
+        try {
+            [IO.Directory]::Move($dir.FullName, $dir.FullName + '-moved')
+            throw 'unlocked'
+        } catch [IO.IOException] {}
+        [IO.File]::WriteAllText((Join-Path $repo 'observed'), $dir.FullName)
+        $global:LASTEXITCODE = [int]($VerifyGroup -eq 'All')
+    }
+""")
+        self.write_verification_fixtures()
+        for group in ('Python', 'All'):
+            self.root = self.root.with_name(group + '-' + 'x' * 32)
+            self.phase('Verify', group == 'Python', script=script, extra=['-VerifyGroup', group])
+            directory = Path((self.source / 'observed').read_text())
+            self.assertEqual(directory.parent, self.root.parent)
+            self.assertLessEqual(len(directory.name), 12)
+            self.assertFalse(directory.exists())
+            (self.source / 'observed').unlink()
+
     def test_verify_group_uses_unique_output(self):
         script = self.instrument('function Install-Binaries', r"""
 function python {
@@ -200,11 +234,7 @@ function python {
     $global:LASTEXITCODE = 0
 }
 """)
-        for relative, name in [('tests/worktree_isolation.rs', 'aleph-h-t5-baseline-'),
-                               ('src/sandbox/worktree.rs', 'aleph-subagent-')]:
-            path = self.source / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text('std::env::temp_dir().join(format!("' + name + '{}"))')
+        self.write_verification_fixtures()
         self.phase('Prepare', script=script)
         runs = [self.phase('Verify', script=script, extra=['-VerifyGroup', 'Full'])['run'] for _ in range(2)]
         self.assertNotEqual(*runs)
@@ -434,12 +464,16 @@ def policy(args):
             def fake(command, **options):
                 if command[1] == 'metadata':
                     options['stdout'].write(b'{}')
+                elif command[0] == 'python' and 'unittest' in command:
+                    for key in ('TMPDIR', 'TMP', 'TEMP'):
+                        self.assertEqual(options['env'][key], str(out / 'python'))
                 elif command[1] == 'test':
                     self.assertEqual(options['env']['TMP'], str(out / 'temp'))
                 return subprocess.CompletedProcess(command, 7 if 'windows_input' in command else 0)
 
             execute.side_effect = fake
-            self.assertEqual(verify.run('All', out, out / 'temp', None), 1)
+            status = verify.run('All', out, out / 'temp', None, python_temp=out / 'python')
+            self.assertEqual(status, 1)
             self.assertEqual(execute.call_count, 11)
             self.assertEqual((out / 'Input.exit').read_text(), '7')
             self.assertEqual((out / 'Full.exit').read_text(), '0')

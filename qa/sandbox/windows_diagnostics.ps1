@@ -71,7 +71,7 @@ function New-PrivateSecurity {
     $security
 }
 
-function New-PrivateRoot {
+function New-PrivateDirectory([string]$Root) {
     $parent = [IO.Directory]::GetParent($Root)
     Assert-PlainPath $parent.FullName
     $security = New-PrivateSecurity
@@ -87,6 +87,10 @@ function New-PrivateRoot {
     }
     Protect-Directory ([IO.DirectoryInfo]::new($Root))
     Assert-PrivateEntry ([IO.DirectoryInfo]::new($Root))
+}
+
+function New-PrivateRoot {
+    New-PrivateDirectory $Root
     Write-NewFile $marker ($utf8.GetBytes((Get-OwnerMarker)))
 }
 
@@ -370,8 +374,17 @@ function Invoke-Diagnostics {
         if ($Phase -eq 'Policy') { Write-NewFile (Join-Path $Root 'first-policy') ($utf8.GetBytes($receipt.run)) }
     }
     $oldTemp, $oldTmp, $oldTmpDir = $env:TEMP, $env:TMP, $env:TMPDIR
+    $pythonTemp = $null
     Push-Location $repo
     try {
+        if ($Phase -eq 'Verify' -and $VerifyGroup -in 'Python','All') {
+            # Keep absolute policy fixture paths within the approval summary budget.
+            $path = Join-Path $qa ([IO.Path]::GetRandomFileName())
+            New-PrivateDirectory $path
+            $pythonTemp = $path
+            $pythonLock = $locks[-1]
+            $arguments += @('--python-temp', $pythonTemp)
+        }
         $env:TEMP = $env:TMP = $env:TMPDIR = $work
         $PSNativeCommandUseErrorActionPreference = $false
         python -B -X utf8 @arguments *> (Join-Path $run 'phase.log')
@@ -384,6 +397,11 @@ function Invoke-Diagnostics {
     } finally {
         $env:TEMP, $env:TMP, $env:TMPDIR = $oldTemp, $oldTmp, $oldTmpDir
         Pop-Location
+        if ($pythonTemp) {
+            Assert-PrivateEntry ([IO.DirectoryInfo]::new($pythonTemp))
+            $pythonLock.Dispose()
+            [IO.Directory]::Delete($pythonTemp, $false)
+        }
     }
 }
 

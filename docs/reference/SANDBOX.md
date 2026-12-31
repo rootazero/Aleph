@@ -207,7 +207,7 @@ python -B qa/sandbox/shell_interaction.py inspect-policy --out $out
 | `-Phase Compare -WorkRoot $work -BaselineSource $baseline` | `$baseline` 为独立基线源码根（本轮 `09d51edef4`），须含不同的 `qa/sandbox/shell_interaction.py`。[矩阵](../../qa/sandbox/windows_matrix.py) 在同一安装交替两版 QA，五组常规、一组双并发，另加候选逆序。按样本核对，不用于比较两套产品二进制。 |
 | `-Phase Native` | 分别跑 `windows_diagnostics`、`windows_input`、`process`，保留各自 `.log`、`.exit`。`windows_input` 直达 init，核对 `ConstrainedLanguage`、私有临时目录和 EOF。另查真实 Provider Hello、配置、创建、退出码、双流和回收。 |
 | `-Phase Community -WorkRoot $work` | 先核对归档根与运行根的安装摘要，再逐份核对 Server、CLI、Provider 和对端摘要。可用 `-OriginalPeer` 指定原始 Rust 对端，否则现场编译。与[固定 C 夹具](../../qa/sandbox/community_process_windows.c) 分列属主、PE 导入、准入及[直登和插件](../../qa/sandbox/community_live.py)结果。 |
-| `-Phase Verify -VerifyGroup Input` | [分组](../../qa/sandbox/windows_verify.py) 默认 `All`，可选 `Input`、`Metadata`、`Audit`、`Providers`、`Core`、`Projection`、`Server`、`Cli`、`Reference`、`Python`、`Full`。单跑 `Audit` 用 `-MetadataPath` 指定本根内 Metadata 产物，`Full` 自行生成。先审查工作树夹具，相关临时目录在任务树 `.worktrees/`。 |
+| `-Phase Verify -VerifyGroup Input` | [分组](../../qa/sandbox/windows_verify.py) 默认 `All`，可选 `Input`、`Metadata`、`Audit`、`Providers`、`Core`、`Projection`、`Server`、`Cli`、`Reference`、`Python`、`Full`。单跑 `Audit` 用 `-MetadataPath` 指定本根内 Metadata 产物，`Full` 自行生成。先审查工作树夹具，Rust 测试使用任务树 `.worktrees/` 下的临时目录。`Python` 和 `All` 中的 Python 单元测试使用任务树 `target/qa/` 下独占的短路径私有目录，退出时删除空目录，避免深层运行目录使审批命令超长。 |
 | `-Phase Cleanup` | 先保存脱敏证据和 SHA-256 清单到任务树 `.superpowers/verification/`。此阶段删除经过标记与权限检查的整个 `-Root`，不清理外部工作根。前后核对进程树、包目录、映射、临时配置、缓存和文件。另行只回收能证明属于本轮的新增项，新进程复查，遇联接或归属不明停止。 |
 
 ### 生命周期与进程采样

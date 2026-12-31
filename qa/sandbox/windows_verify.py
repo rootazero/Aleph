@@ -39,7 +39,7 @@ def counts(text):
     return rows
 
 
-def run(group, out, temp, metadata):
+def run(group, out, temp, metadata, *, python_temp=None):
     results = {}
     metadata = metadata or out / 'metadata.json'
     for name, command in COMMANDS.items():
@@ -49,6 +49,8 @@ def run(group, out, temp, metadata):
         env = dict(os.environ, ALEPH_TASK9_METADATA_JSON=str(metadata))
         if command.startswith('cargo test'):
             env.update(TEMP=str(temp), TMP=str(temp), TMPDIR=str(temp))
+        elif name == 'Python' and python_temp is not None:
+            env.update(TEMP=str(python_temp), TMP=str(python_temp), TMPDIR=str(python_temp))
         log = prefix.with_suffix('.log')
         start = time.monotonic()
         code = None
@@ -77,8 +79,10 @@ if __name__ == '__main__':
     parser.add_argument('group', choices=['All', *COMMANDS])
     parser.add_argument('out', type=Path)
     parser.add_argument('temp', type=Path)
+    parser.add_argument('--python-temp', type=Path)
     parser.add_argument('--metadata', type=Path)
     options = parser.parse_args()
     if options.metadata and options.group != 'Audit':
         parser.error('external metadata is only valid for Audit')
-    raise SystemExit(run(options.group, options.out, options.temp, options.metadata))
+    raise SystemExit(run(options.group, options.out, options.temp, options.metadata,
+                         python_temp=options.python_temp))
