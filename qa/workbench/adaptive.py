@@ -148,13 +148,35 @@ def summarize_run(rows: list[dict], expected: int) -> dict:
 
 # Match the same declaration across revisions without changing the frozen scope.
 _SCOPE_RENAMES = {
-    ('interfaces/panel/modules/Chat.tsx', 'const selectedEvidence ='): 'const resolveEvidence =',
     ('interfaces/panel/modules/chat/CanvasLibrary.tsx', '            <If when={props.feedbackSession'):
         '            <If when={session || (props.feedbackSession && selectedShape())}>',
     ('interfaces/panel/modules/chat/SheetEditor.tsx',
      'open(key: ResourceKey): void; directory(): void; feedback?'):
         'open(key: ResourceKey): void; directory(): void; beginFeedback?',
 }
+
+
+def _chat_evidence_bounds(src):
+    # The renamed declaration and recentTools share the Chat component body.
+    signature = '  const resolveEvidence = (ref: EvidenceRef | null) => {'
+    candidates = []
+    pending = []
+    in_other_block = False
+    for i, line in enumerate(src):
+        if line.strip() and not line.startswith('  '):
+            pending.clear()
+            if line.startswith('export function Chat(') or line == '}':
+                in_other_block = False
+            elif line.endswith('{') and line != '}) {':
+                in_other_block = True
+        elif not in_other_block and line == signature:
+            pending.append(i)
+        elif line.startswith('  const recentTools ='):
+            candidates.extend((start, i) for start in pending)
+            pending.clear()
+    if len(candidates) != 1:
+        raise StopIteration
+    return candidates[0]
 
 
 def count_scope(root, scope):
@@ -187,9 +209,15 @@ def count_scope(root, scope):
             if bounds:
                 first, last = bounds
                 try:
-                    begin = next(i for i, s in enumerate(src) if matches(name, s, first))
-                    end = begin + 1 if first == last else next(
-                        i for i in range(begin + 1, len(src)) if matches(name, src[i], last))
+                    begin = next((i for i, s in enumerate(src) if matches(name, s, first)), None)
+                    if begin is not None:
+                        end = begin + 1 if first == last else next(
+                            i for i in range(begin + 1, len(src)) if matches(name, src[i], last))
+                    elif (name, first, last) == ('interfaces/panel/modules/Chat.tsx',
+                                                'const selectedEvidence =', 'const recentTools ='):
+                        begin, end = _chat_evidence_bounds(src)
+                    else:
+                        raise StopIteration
                 except StopIteration:
                     raise ValueError(f'范围符号缺失 {name} {bounds}') from None
             for i, line in enumerate(src[:end]):

@@ -119,11 +119,19 @@ class AdaptiveTests(unittest.TestCase):
             path = root / name
             path.parent.mkdir(parents=True)
             end = '  const recentTools = () => [];'
-            for symbol in ('selectedEvidence', 'resolveEvidence'):
-                path.write_text(f'other();\n  const {symbol} = () => {{\n    return null;\n  }};\n{end}')
+            old = '  const selectedEvidence = () => {\n    return null;\n  };\n'
+            renamed = '  const resolveEvidence = (ref: EvidenceRef | null) => {\n    return null;\n  };\n'
+            unrelated = 'function unrelated() {\n  const resolveEvidence = () => null;\n}\n'
+            same_signature = f'function unrelated() {{\n{renamed}}}\n'
+            for source in (old, renamed, unrelated + renamed, same_signature + renamed, unrelated + old):
+                path.write_text(f'other();\n{source}{end}')
                 self.assertEqual(count_scope(root, scope), {
                     'files': {name: 3}, 'legacy': 0, 'new': 3, 'total': 3})
-            for source in (end, 'const resolveEvidence = () => null;',
+            for source in (end, 'const resolveEvidence = () => null;', renamed,
+                           unrelated + end, same_signature + end, renamed + renamed + end,
+                           f'function unrelated() {{\n{renamed}{end}\n}}',
+                           renamed.replace('  const', '    const') + end,
+                           renamed.replace('resolveEvidence', 'resolveEvidenceLater') + end,
                            f'const resolveEvidenceLater = () => null;\n{end}',
                            f'// const resolveEvidence = () => null;\n{end}',
                            f'const other = resolveEvidence();\n{end}'):
@@ -131,7 +139,7 @@ class AdaptiveTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, '范围符号缺失'):
                     count_scope(root, scope)
             other = path.with_name('Other.tsx')
-            other.write_text(f'const resolveEvidence = () => null;\n{end}')
+            other.write_text(renamed + end)
             with self.assertRaisesRegex(ValueError, '范围符号缺失'):
                 count_scope(root, {'legacy': [], 'new': [[other.relative_to(root).as_posix(), *entry[1:]]]})
 
