@@ -1862,16 +1862,20 @@ test("design review toggle keeps hidden result notes with their element", async 
   expect(applies.length).toBe(1);
 });
 
-for (const mode of ["source", "combined", "annotation"]) {
-  const filter = mode !== "annotation";
+for (const mode of ["source", "combined", "annotation", "filtered annotation"]) {
+  const filter = mode === "source" || mode === "combined";
   const field = filter ? "label:Filter results" : "label:Annotation";
   const draft = filter ? "Mar" : "Draft";
   for (const outcome of ["same", "commit during read", "denied", "revision", "interaction"]) {
     test(`design review prototype composition ${mode} ${outcome}`, async () => {
-      const { app, notify, reads, state, release, collaborate, applies, writes, sends } = await reviewFixture(filter ? 390 : 1320, "prototype");
+      const { app, notify, reads, state, release, collaborate, applies, writes, sends } = await reviewFixture(mode === "annotation" ? 1320 : 390, "prototype");
       await app.waitFor("Find offers");
       await app.press(mode === "combined" ? "Combined design" : "Option 2");
-      if (!filter) {
+      if (mode === "filtered annotation") {
+        await app.type("label:Filter results", "Mar");
+        await app.waitUntil(() => !app.shows("April invoice") && app.shows("March invoice"));
+        await app.press("Annotate other");
+      } else if (!filter) {
         await app.press("Show results");
         await app.press("Annotate match");
       }
@@ -1906,12 +1910,20 @@ for (const mode of ["source", "combined", "annotation"]) {
         await app.waitFor("Option 2");
         expect(app.shows(outcome === "revision" ? "Review version · v2" : "Review version · v1")).toBe(true);
         expect(app.enabled("Option 1")).toBe(true);
-        if (filter) expect(app.value(field)).toBe("");
+        if (mode === "filtered annotation") {
+          // The same canvas revision still exposes the anchor, so its saved draft returns.
+          expect(app.value(field)).toBe("Draft");
+          expect(app.value("label:Filter results")).toBe("");
+        } else if (filter) expect(app.value(field)).toBe("");
         else expect(app.shows(field)).toBe(false);
       } else {
         await app.waitFor("Option 2");
         expect(reads.slice(before).map(read => !!read.source)).toEqual([false, false, true, true]);
         expect(app.enabled("Option 1")).toBe(committed);
+        if (mode === "filtered annotation") {
+          expect(app.value("label:Filter results")).toBe("");
+          expect(app.shows("April invoice")).toBe(true);
+        }
         const value = committed ? draft + "A" : draft;
         expect(app.value(field)).toBe(value);
         if (!committed) await app.compose(field, "");

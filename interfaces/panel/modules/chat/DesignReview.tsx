@@ -152,9 +152,13 @@ export function DesignReview(props: {
     model = undefined;
     page.set(null);
     preview.set(null);
+    const state = demo();
     if (!keepDemo) {
       demo.set(null);
       demoComposing.set(false);
+    } else if (noteComposing() && !demoComposing() && state?.action === "filter" && state.query) {
+      // Retain the editor and its anchor without carrying a completed filter into the next preview.
+      demo.set({ ...state, query: "" });
     }
     images.set(new Map());
     unavailable.set(false);
