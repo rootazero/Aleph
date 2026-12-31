@@ -395,6 +395,7 @@ export function CanvasEditor(props: {
     let conflicts = 0;
     try {
       while (batch && active()) {
+        const submitted: Batch = batch;
         try {
           if (props.readOnly) throw new Error("Design is read only");
           const reply = await props.sdk.invoke("canvas.apply", { ...batch, idempotency_key: newIdempotencyKey() }) as { revision?: number } | null;
@@ -426,6 +427,7 @@ export function CanvasEditor(props: {
           if (!batch) throw new Error("Could not rebase canvas edits");
         }
         publish();
+        if (design) reconcilePrompt(submitted);
       }
       if (design && active()) loaded.set(true);
       return active();
@@ -522,7 +524,7 @@ export function CanvasEditor(props: {
     const draft = generationDraft();
     const canvas = document()?.canvas;
     if (!design || !draft || !canvas) return;
-    if (batch && (canvas.revision !== batch.base_revision + 1 || draft.revision !== batch.base_revision)) return;
+    if (batch && (canvas.id !== batch.canvas_id || canvas.revision !== batch.base_revision + 1 || draft.revision !== batch.base_revision)) return;
     if (!batch && (draft.revision ?? saved?.base_revision) !== canvas.revision) return;
     const frame = canvas.shapes.find(shape => shape.type === "ai_image_frame" && shape.id === draft.frame);
     if (!frame) return;
@@ -578,7 +580,6 @@ export function CanvasEditor(props: {
       }
       publish();
       if (!await submit(batch) || !active()) return;
-      reconcilePrompt(batch);
       const message = model.generationMessage(frame.id);
       if (!message) return;
       const result = await props.send(message, attachments);

@@ -185,8 +185,8 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
   const feedback = mode === "feedback";
   const sends: Params[] = [];
   let instance = "one";
-  let settle!: (saved: boolean) => void;
-  const pending = new Promise<boolean>(resolve => { settle = resolve; });
+  let settle!: (saved: boolean | "lost") => void;
+  const pending = new Promise<boolean | "lost">(resolve => { settle = resolve; });
   let linked = mode !== "create" && mode !== "link";
   const links: Params[] = [];
   const previews: Params[] = [];
@@ -263,7 +263,8 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
             if (mode === "pending" && writes.length === 2) return pending.then(saved => {
               if (!saved) return { error: { code: -32000, message: "Not saved" } };
               canvas.shapes = [(params.ops as { shape: Params }[])[0].shape];
-              return ok({ revision: ++canvas.revision });
+              canvas.revision++;
+              return saved === "lost" ? { error: { code: -32000, message: "Lost reply" } } : ok({ revision: canvas.revision });
             });
             canvas.shapes = [(params.ops as {shape: Params}[])[0].shape];
             canvas.revision++;
@@ -792,6 +793,51 @@ for (const change of ["erase", "saved", "away", "later"] as const) test(`design 
   await openChatView(app, "cv-fixture · Design drafts");
   await app.waitFor("label:Selection note");
 });
+
+for (const scenario of ["restore", "different", "reject"] as const)
+  test(`design selection style prompt ${scenario}`, async () => {
+    const { app, writes, settle, sends } = await designFixture("pending", "Add image frame");
+    await app.waitFor("label:Selection note");
+    const saving = app.press("Blue");
+    try {
+      await app.waitUntil(() => writes.length === 2);
+      await app.type("label:Image prompt", "x");
+      if (scenario !== "different") await app.keyboard.press("Backspace");
+      expect(app.value("label:Image prompt")).toBe(scenario === "different" ? "x" : "");
+      expect(app.shows("label:Selection note")).toBe(false);
+    } finally { settle(scenario !== "reject"); await saving; }
+    if (scenario === "reject") await app.waitFor("Save unconfirmed. Check the latest version before editing.");
+    if (scenario === "restore") await app.waitFor("label:Selection note");
+    else expect(app.shows("label:Selection note")).toBe(false);
+    expect(app.value("label:Image prompt")).toBe(scenario === "different" ? "x" : "");
+    expect(writes.length).toBe(2);
+    expect(sends.length).toBe(0);
+  });
+
+for (const scenario of ["original", "later space"] as const)
+  test(`design selection lost generation prompt ${scenario}`, async () => {
+    const { app, writes, reads, settle, sends, canvas } = await designFixture("pending", "Add image frame");
+    await app.waitFor("label:Selection note");
+    await app.type("label:Image prompt", " x ");
+    const saving = app.press("Generate image");
+    try {
+      await app.waitUntil(() => writes.length === 2);
+      if (scenario === "later space") await app.type("label:Image prompt", " ");
+    } finally { settle("lost"); await saving; }
+    await app.waitFor("Save unconfirmed. Check the latest version before editing.");
+    expect(canvas.shapes[0].prompt).toBe("x");
+    expect(reads[reads.length - 1]).toBe(2);
+    expect(app.value("label:Image prompt")).toBe(scenario === "original" ? " x " : " x  ");
+    expect(app.shows("label:Selection note")).toBe(false);
+    await openChatView(app, "Canvas");
+    await openChatView(app, "cv-fixture · Design drafts");
+    await app.waitFor("label:Image prompt");
+    expect(app.value("label:Image prompt")).toBe(scenario === "original" ? "x" : " x  ");
+    if (scenario === "original") await app.waitFor("label:Selection note");
+    else expect(app.shows("label:Selection note")).toBe(false);
+    expect(writes.length).toBe(2);
+    expect(sends.length).toBe(0);
+  });
 
 for (const scenario of ["reject", "confirm", "trimmed away", "edited away", "later space"] as const)
   test(`design selection pending prompt ${scenario}`, async () => {
