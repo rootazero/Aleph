@@ -1,11 +1,11 @@
-use super::{load, Access, Action, Body, ResourceKind, Result, Store, WorkbenchError};
+use super::{evidence, load, Access, Action, Body, ResourceKind, Result, Store, WorkbenchError};
 use crate::workbench::office::axis;
-use aleph_protocol::workbench::selection::{Selection, SelectionItem};
+use aleph_protocol::workbench::selection::{Selection, SelectionItem, SelectionRange};
 use serde::ser::{SerializeSeq, Serializer};
 use WorkbenchError::{Denied, Invalid, TooLarge};
 
 const MAX_ITEMS: usize = 8;
-const MAX_CELLS: usize = 256;
+const MAX_UNITS: usize = 256;
 const MAX_BYTES: usize = 32 * 1024;
 
 // Escape markup inside the same byte budget as the rest of the model input.
@@ -40,9 +40,9 @@ fn check_axis(ids: &[String], available: &[String]) -> Result<()> {
 }
 
 #[derive(serde::Serialize)]
-struct SelectedCells<'a> {
+struct SelectedValues<'a, T> {
     source: &'a SelectionItem,
-    values: Vec<Vec<Option<&'a String>>>,
+    values: T,
 }
 
 impl Store {
@@ -63,29 +63,36 @@ impl Store {
 
     pub(crate) const MAX_SELECTION_BYTES: usize = MAX_BYTES;
 
-    // History validates the submitted coordinates without resolving today's cells.
+    // History validates the submitted coordinates without resolving current values.
     pub(crate) fn validate_selection_locators(
         session: &str,
         instance: &str,
         selection: &Selection,
     ) -> Result<()> {
-        if selection.version != 1
+        if !selection.valid_shape()
             || instance.trim().is_empty()
             || selection.items.is_empty()
             || selection.items.len() > MAX_ITEMS
         {
             return Err(Invalid);
         }
-        let mut remaining = MAX_CELLS;
+        let mut remaining = MAX_UNITS;
         for item in &selection.items {
-            if item.key.session != session
-                || item.key.kind != ResourceKind::Sheet
-                || item.session_instance != instance
-            {
+            if item.key.session != session || item.session_instance != instance {
                 return Err(Denied);
             }
-            let rows = &item.range.rows;
-            let columns = &item.range.columns;
+            let cells = match &item.range {
+                SelectionRange::Lines(lines) => {
+                    remaining = remaining
+                        .checked_sub((lines.end - lines.start + 1) as usize)
+                        .ok_or(TooLarge)?;
+                    continue;
+                }
+                SelectionRange::Cells(cells) if item.key.kind == ResourceKind::Sheet => cells,
+                _ => return Err(Denied),
+            };
+            let rows = &cells.rows;
+            let columns = &cells.columns;
             if item.key.id.trim().is_empty() || rows.is_empty() || columns.is_empty() {
                 return Err(Invalid);
             }
@@ -95,18 +102,38 @@ impl Store {
             axis(rows)?;
             axis(columns)?;
         }
+        if selection.version == 2 {
+            // History has no values to render, but locators still pay the escaped byte cost.
+            let mut bytes = vec![0; MAX_BYTES];
+            let mut serializer =
+                serde_json::Serializer::with_formatter(bytes.as_mut_slice(), SelectionFormatter);
+            serde::Serialize::serialize(selection, &mut serializer).map_err(|_| TooLarge)?;
+        }
         Ok(())
     }
 
-    // One read transaction for every locator. Only rendered cells leave this scope,
-    // never formula sources, styles or the surrounding sheet.
+    // A store without a resolved history snapshot cannot supply evidence lines.
     pub(crate) fn read_selection(
         &self,
         access: &Access,
         instance: &str,
         selection: &Selection,
     ) -> Result<String> {
-        if !self.source_access.sheets {
+        self.read_selection_with_evidence(access, instance, selection, self.evidence.as_slice())
+    }
+
+    // Resolve the whole group in one read transaction, with one snapshot per surface.
+    pub(crate) fn read_selection_with_evidence(
+        &self,
+        access: &Access,
+        instance: &str,
+        selection: &Selection,
+        snapshots: &[evidence::Snapshot],
+    ) -> Result<String> {
+        if (selection.version == 1 && !self.source_access.sheets)
+            || (selection.version == 2
+                && (snapshots.is_empty() || !self.catalog.is_some_and(|c| c.v2)))
+        {
             return Err(Denied);
         }
         Self::validate_selection_locators(&access.session, instance, selection)?;
@@ -128,8 +155,6 @@ impl Store {
             .map_err(|_| TooLarge)?;
         for item in &selection.items {
             let scope = access.authorize(Action::Read, &item.key)?;
-            let rows = &item.range.rows;
-            let columns = &item.range.columns;
             let doc = load(
                 &snapshot,
                 &scope,
@@ -140,6 +165,24 @@ impl Store {
             if doc.key != item.key || doc.revision != item.revision {
                 return Err(Denied);
             }
+            let cells = match &item.range {
+                SelectionRange::Lines(range) => {
+                    self.catalog.ok_or(Denied)?.check(&doc)?;
+                    let values = evidence::selected_lines(
+                        snapshots, &snapshot, &scope, &doc, instance, range,
+                    )?;
+                    output
+                        .serialize_element(&SelectedValues {
+                            source: item,
+                            values,
+                        })
+                        .map_err(|_| TooLarge)?;
+                    continue;
+                }
+                SelectionRange::Cells(cells) => cells,
+            };
+            let rows = &cells.rows;
+            let columns = &cells.columns;
             let Body::Sheet(grid) = doc.body else {
                 return Err(Invalid);
             };
@@ -155,7 +198,7 @@ impl Store {
                 })
                 .collect();
             output
-                .serialize_element(&SelectedCells {
+                .serialize_element(&SelectedValues {
                     source: item,
                     values,
                 })

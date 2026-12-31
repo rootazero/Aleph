@@ -102,3 +102,49 @@ fn selection_rejects_duplicate_keys_and_non_string_tags() {
         );
     }
 }
+
+#[test]
+fn selection_lines_strict_roundtrip() {
+    let item = json!({"key":{"session":"s","kind":"surface","id":"review"},"revision":"1","session_instance":"live","component":"diff",
+        "range":{"type":"lines","reference":"r","owner":{"session":"s","run":"run","message":"m","call":"c"},"path":"src/a.rs","side":"after","version":"a".repeat(64),"start":1,"end":2}});
+    let wire = json!({"version":2,"items":[item]});
+    let parsed: Selection = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), wire);
+    for (path, bad) in [
+        ("/key/kind", json!("sheet")),
+        ("/revision", json!("0")),
+        ("/component", json!("grid")),
+        ("/range/type", json!("cells")),
+        ("/range/start", json!(0)),
+        ("/range/end", json!(4294967296u64)),
+        ("/range/end", json!("2")),
+        ("/range/owner", json!(["s", "run", "m", "c"])),
+        ("/range/owner/session", json!("other")),
+        ("/range/owner/run", json!(" ")),
+        ("/range/side", json!({"after":null})),
+        ("/range/version", json!("abc")),
+        ("/range", json!([])),
+    ] {
+        let mut invalid = wire.clone();
+        *invalid["items"][0].pointer_mut(path).unwrap() = bad;
+        assert!(
+            serde_json::from_value::<Selection>(invalid).is_err(),
+            "{path}"
+        );
+    }
+    let duplicate = wire
+        .to_string()
+        .replace("\"start\":1", "\"start\":1,\"start\":2");
+    assert!(serde_json::from_str::<Selection>(&duplicate).is_err());
+    for path in ["/range", "/range/owner", ""] {
+        let mut invalid = wire.clone();
+        invalid["items"][0].pointer_mut(path).unwrap()["rows"] = Value::Null;
+        assert!(serde_json::from_value::<Selection>(invalid).is_err());
+    }
+    assert!(serde_json::from_value::<Selection>(json!({"version":1,"items":[item]})).is_err());
+    assert!(serde_json::from_value::<Selection>(
+        json!({"version":2,"items":[item,message()["selection"]["items"][0]]})
+    )
+    .is_err());
+    assert!(serde_json::from_value::<Selection>(json!({"version":2,"items":[]})).is_err());
+}

@@ -385,3 +385,174 @@ fn evidence_edits_must_reopen_with_mixed_sources_at_the_wire_limit() {
         json!(format!("\n{}", "y".repeat(padding)));
     assert_eq!(decoded, wire);
 }
+
+#[test]
+fn evidence_selection_resolves_only_bound_visible_lines() {
+    use aleph_protocol::workbench::selection::Selection;
+    let (_dir, store) = setup();
+    let store = store.with_catalog_access(CatalogAccess { v1: true, v2: true });
+    let mut doc = serde_json::to_value(draft()).unwrap();
+    doc["body"]["components"][0]["role"] = json!("diff");
+    let doc: Document = serde_json::from_value(doc).unwrap();
+    let mut file = card();
+    file.name = "file_edit".into();
+    file.code_check = None;
+    file.presentation = Some(
+        serde_json::from_value(json!({
+            "kind":"file_changes", "changes":[{
+                "kind":"modified","path":"src/a.rs","added":2,"removed":1,
+                "versions":{"before":"a".repeat(64),"after":"b".repeat(64)},
+                "hunks":[{"old_start":42,"new_start":46,"lines":[
+                    {"tag":"ctx","text":"private context"},{"tag":"del","text":"old"},
+                    {"tag":"add","text":"<new>"},{"tag":"add","text":"next"}
+                ]}]
+            }]
+        }))
+        .unwrap(),
+    );
+    let create = plan(&store, &doc);
+    let keys = create.keys();
+    let mut store = store.with_evidence(create.resolve(1, vec![(&keys[0], file.clone())]).unwrap());
+    store.create(&access(), doc.clone(), "create").unwrap();
+    let item = json!({"key":doc.key,"revision":"1","component":"diff","session_instance":"instance",
+        "range":{"type":"lines","reference":"r","owner":owner(),"path":"src/a.rs",
+        "side":"after","version":"b".repeat(64),"start":47,"end":48}});
+    let pick =
+        |items| serde_json::from_value::<Selection>(json!({"version":2,"items":items})).unwrap();
+    let selection = pick(json!([item]));
+    Store::validate_selection_locators("session", "instance", &selection).unwrap();
+    let read = |s: &Store, p: &Selection| s.read_selection(&access(), "instance", p);
+    assert!(read(&store, &selection).is_err());
+    let resolve = |s: &Store, f| {
+        s.plan_evidence(&access(), &doc.key, "instance", None)
+            .unwrap()
+            .resolve(1, vec![(&keys[0], f)])
+            .unwrap()
+    };
+    let snapshot = resolve(&store, file.clone());
+    let store = store.with_evidence(snapshot);
+    let before = store.db.total_changes();
+    let output = read(&store, &selection).unwrap();
+    assert!(output.contains(r"\u003cnew\u003e"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&output).unwrap(),
+        json!([{"source":item,"values":["<new>","next"]}])
+    );
+    let mut old = item.clone();
+    old["range"]["side"] = json!("before");
+    old["range"]["version"] = json!("a".repeat(64));
+    old["range"]["start"] = json!(43);
+    old["range"]["end"] = json!(43);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&read(&store, &pick(json!([old]))).unwrap())
+            .unwrap()[0]["values"],
+        json!(["old"])
+    );
+    for (path, value) in [
+        ("/revision", json!("2")),
+        ("/session_instance", json!("other")),
+        ("/range/owner/run", json!("forged")),
+        ("/range/reference", json!("other")),
+        ("/range/path", json!("elsewhere")),
+        ("/range/side", json!("before")),
+        ("/range/version", json!("c".repeat(64))),
+        ("/range/end", json!(49)),
+    ] {
+        let mut bad = item.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(read(&store, &pick(json!([item, bad]))).is_err(), "{path}");
+    }
+    assert_eq!(store.db.total_changes(), before);
+    let mut context = item.clone();
+    context["range"]["start"] = json!(46);
+    context["range"]["end"] = json!(46);
+    let scoped = read(&store, &pick(json!([context, old, item]))).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&scoped).unwrap()[0]["values"],
+        json!(["private context"])
+    );
+    let mut denied = access();
+    denied.actions.clear();
+    assert!(store
+        .read_selection(&denied, "instance", &selection)
+        .is_err());
+    assert!(store
+        .read_selection_with_evidence(&access(), "instance", &selection, &[])
+        .is_err());
+    let duplicate = [resolve(&store, file.clone()), resolve(&store, file.clone())];
+    assert!(store
+        .read_selection_with_evidence(&access(), "instance", &selection, &duplicate)
+        .is_err());
+    let mut excessive = item.clone();
+    excessive["range"]["end"] = json!(301);
+    let validate =
+        |pick: &Selection| Store::validate_selection_locators("session", "instance", pick);
+    assert!(validate(&pick(json!([excessive, old]))).is_ok());
+    assert!(matches!(
+        validate(&pick(json!([excessive, item]))),
+        Err(WorkbenchError::TooLarge)
+    ));
+    assert!(validate(&pick(json!(vec![&item; 9]))).is_err());
+    let mut oversized = item.clone();
+    oversized["range"]["path"] = json!("<".repeat(6000));
+    assert!(matches!(
+        validate(&pick(json!([oversized]))),
+        Err(WorkbenchError::TooLarge)
+    ));
+    for case in 0..7 {
+        let mut malformed = file.clone();
+        let Some(aleph_protocol::Presentation::FileChanges { changes }) =
+            &mut malformed.presentation
+        else {
+            panic!()
+        };
+        let change = &mut changes[0];
+        let mut group = selection.clone();
+        match case {
+            0 => change.unavailable = Some(aleph_protocol::Unavailable::Redacted),
+            1 => change.unavailable = Some(aleph_protocol::Unavailable::TooLarge),
+            2 => change.added += 1,
+            3 => change.hunks.push(change.hunks[0].clone()),
+            4 => {
+                let mut hunk = change.hunks[0].clone();
+                hunk.new_start = 50;
+                hunk.old_start = 45;
+                change.hunks.push(hunk);
+                change.added *= 2;
+                change.removed *= 2;
+                let mut gap = item.clone();
+                gap["range"]["end"] = json!(50);
+                group = pick(json!([item, gap]));
+            }
+            5 => change.hunks[0].lines[2].text = "<".repeat(6000),
+            _ => change.hunks[0].lines[2].text = "new\nextra".into(),
+        }
+        let proof = resolve(&store, malformed);
+        let result = store.read_selection_with_evidence(&access(), "instance", &group, &[proof]);
+        assert!(result.is_err(), "case {case}");
+        if case == 5 {
+            assert!(matches!(result, Err(WorkbenchError::TooLarge)))
+        }
+    }
+    let mut missing = file.clone();
+    missing.delivery_missing = true;
+    let snapshot = resolve(&store, missing);
+    assert!(store
+        .read_selection_with_evidence(&access(), "instance", &selection, &[snapshot])
+        .is_err());
+    // The client and current document now agree, but the history plan predates the edit.
+    let mut store = store;
+    let edit: Edit = serde_json::from_value(
+        json!({"key":doc.key,"request_id":"edit","base_revision":"1",
+        "ops":[{"op":"set_input","id":"note","value":"changed"}]}),
+    )
+    .unwrap();
+    store
+        .apply_commit_checked(&access(), edit, || Ok(()))
+        .unwrap();
+    let mut updated = selection;
+    updated.items[0].revision.0 = 2;
+    assert!(read(&store, &updated).is_err());
+    let fresh = resolve(&store, file);
+    assert!(read(&store.with_evidence(fresh), &updated).is_ok());
+}

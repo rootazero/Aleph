@@ -2,6 +2,13 @@ use super::*;
 use crate::workbench::tests::{access, document, setup};
 use serde_json::{json, Value};
 
+fn cells(item: &mut SelectionItem) -> &mut aleph_protocol::workbench::selection::CellRange {
+    let SelectionRange::Cells(range) = &mut item.range else {
+        panic!("expected grid")
+    };
+    range
+}
+
 fn selection() -> Selection {
     serde_json::from_value(json!({"version":1,"items":[{
         "key":{"session":"session","kind":"sheet","id":"sheet"},"revision":"1","session_instance":"live",
@@ -31,13 +38,13 @@ fn selection_read_is_atomic_and_scoped() {
             2 => item.key.session = "elsewhere".into(),
             3 => item.key.kind = ResourceKind::Document,
             4 => item.key.id = "other".into(),
-            5 => item.range.rows.clear(),
-            6 => item.range.columns.clear(),
-            7 => item.range.rows.push("r".into()),
-            8 => item.range.columns.push("c".into()),
-            9 => item.range.rows.push("r2".into()),
-            10 => item.range.columns.push("c2".into()),
-            _ => item.range.rows = vec![" ".into()],
+            5 => cells(&mut item).rows.clear(),
+            6 => cells(&mut item).columns.clear(),
+            7 => cells(&mut item).rows.push("r".into()),
+            8 => cells(&mut item).columns.push("c".into()),
+            9 => cells(&mut item).rows.push("r2".into()),
+            10 => cells(&mut item).columns.push("c2".into()),
+            _ => cells(&mut item).rows = vec![" ".into()],
         }
         bad.items.push(item);
         assert!(read(&bad).is_err(), "case {n}");
@@ -66,7 +73,7 @@ fn selection_only_exposes_static_rendered_values_in_requested_order() {
         "cells":{"r":{"a":"chosen"},"secret-row":{"c":"omit-me"}},"sources":{"r":{"c":{"formula":"=2+3"}}}})).unwrap();
     db.create(&access(), doc, "new").unwrap();
     let mut pick = selection();
-    pick.items[0].range.columns = vec!["a".into(), "b".into(), "c".into()];
+    cells(&mut pick.items[0]).columns = vec!["a".into(), "b".into(), "c".into()];
     assert!(Store::open_selection(&path, Default::default()).is_err());
     let db = Store::open_selection(
         &path,
@@ -100,7 +107,7 @@ fn selection_caps_total_serialized_utf8_including_escaped_labels_and_values() {
         .insert(label.clone(), [("c".into(), value.clone())].into());
     db.create(&access(), doc, "new").unwrap();
     let mut pick = selection();
-    pick.items[0].range.rows = vec![label];
+    cells(&mut pick.items[0]).rows = vec![label];
     let one = db.read_selection(&access(), "live", &pick).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&one).unwrap()[0]["values"][0][0],
@@ -133,13 +140,13 @@ fn selection_cell_count_is_cumulative() {
     let Body::Sheet(grid) = &mut doc.body else {
         unreachable!()
     };
-    grid.rows = (0..MAX_CELLS).map(|index| index.to_string()).collect();
+    grid.rows = (0..MAX_UNITS).map(|index| index.to_string()).collect();
     let mut pick = selection();
-    pick.items[0].range.rows = grid.rows.clone();
+    cells(&mut pick.items[0]).rows = grid.rows.clone();
     db.create(&access(), doc, "new").unwrap();
     assert!(db.read_selection(&access(), "live", &pick).is_ok());
     let mut extra = pick.items[0].clone();
-    extra.range.rows.truncate(1);
+    cells(&mut extra).rows.truncate(1);
     pick.items.push(extra);
     assert!(matches!(
         db.read_selection(&access(), "live", &pick),
@@ -162,7 +169,7 @@ fn selection_caps_markup_escaped_json_at_exact_byte_boundary() {
         .insert(label.into(), [("c".into(), value.clone())].into());
     db.create(&access(), doc, "new").unwrap();
     let mut pick = selection();
-    pick.items[0].range.rows = vec![label.into()];
+    cells(&mut pick.items[0]).rows = vec![label.into()];
     let expected = json!([{"source": pick.items[0], "values": [[value]]}]);
     let escaped = expected
         .to_string()
@@ -194,9 +201,9 @@ fn selection_rejects_expanded_markup_but_accepts_equal_size_chinese() {
         let Body::Sheet(grid) = &mut doc.body else {
             unreachable!()
         };
-        grid.rows = (0..MAX_CELLS).map(|i| format!("r{i}")).collect();
+        grid.rows = (0..MAX_UNITS).map(|i| format!("r{i}")).collect();
         let mut pick = selection();
-        pick.items[0].range.rows = grid.rows.clone();
+        cells(&mut pick.items[0]).rows = grid.rows.clone();
         grid.cells = grid
             .rows
             .iter()
@@ -211,7 +218,7 @@ fn selection_rejects_expanded_markup_but_accepts_equal_size_chinese() {
             assert!(output.len() <= MAX_BYTES);
             assert_eq!(
                 serde_json::from_str::<Value>(&output).unwrap()[0]["values"],
-                json!(vec![vec![value]; MAX_CELLS])
+                json!(vec![vec![value]; MAX_UNITS])
             );
         }
     }

@@ -24,13 +24,6 @@ fn tag<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Err
     T::deserialize(de::value::StringDeserializer::new(String::deserialize(d)?))
 }
 
-fn version<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
-    match u8::deserialize(d)? {
-        1 => Ok(1),
-        _ => Err(de::Error::custom("unsupported selection version")),
-    }
-}
-
 workbench_object! {
     pub struct WorkspaceFeedback {
         #[serde(rename="type", deserialize_with="tag")]
@@ -40,12 +33,73 @@ workbench_object! {
     }
 }
 
-workbench_object! {
-    pub struct Selection {
-        #[serde(deserialize_with="version")]
-        pub version: u8,
-        pub items: Vec<SelectionItem>,
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Selection {
+    pub version: u8,
+    pub items: Vec<SelectionItem>,
+}
+
+impl<'de> Deserialize<'de> for Selection {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            version: u8,
+            items: Vec<SelectionItem>,
+        }
+        let Object(Fields { version, items }) = Object::deserialize(d)?;
+        let selection = Self { version, items };
+        if !selection.valid_shape() {
+            return Err(de::Error::custom("invalid selection version or range"));
+        }
+        Ok(selection)
     }
+}
+
+impl Selection {
+    pub fn valid_shape(&self) -> bool {
+        match self.version {
+            1 => self.items.iter().all(|item| {
+                matches!(
+                    (&item.component, &item.range),
+                    (Component::Grid, SelectionRange::Cells(_))
+                )
+            }),
+            2 => {
+                !self.items.is_empty()
+                    && self.items.iter().all(|item| {
+                        let (Component::Diff, SelectionRange::Lines(lines)) =
+                            (&item.component, &item.range)
+                        else {
+                            return false;
+                        };
+                        item.key.kind == super::ResourceKind::Surface
+                            && item.revision.0 > 0
+                            && item.key.session == lines.owner.session
+                            && [
+                                &item.key.id,
+                                &item.session_instance,
+                                &lines.reference,
+                                &lines.path,
+                                &lines.owner.session,
+                                &lines.owner.run,
+                                &lines.owner.message,
+                                &lines.owner.call,
+                            ]
+                            .iter()
+                            .all(|s| !s.trim().is_empty())
+                            && lines.start > 0
+                            && lines.start <= lines.end
+                            && valid_file_version(&lines.version)
+                    })
+            }
+            _ => false,
+        }
+    }
+}
+
+pub fn valid_file_version(version: &str) -> bool {
+    version.len() == 64 && version.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f'))
 }
 
 workbench_object! {
@@ -56,16 +110,121 @@ workbench_object! {
         pub session_instance: String,
         #[serde(deserialize_with="tag")]
         pub component: Component,
-        pub range: CellRange,
+        pub range: SelectionRange,
     }
 }
 
 workbench_object! {
-    pub struct CellRange {
-        #[serde(rename="type", deserialize_with="tag")]
-        pub kind: RangeKind,
-        pub rows: Vec<String>,
-        pub columns: Vec<String>,
+    pub struct Owner {
+        pub session: String,
+        pub run: String,
+        pub message: String,
+        pub call: String,
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Before,
+    After,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SelectionRange {
+    Cells(CellRange),
+    Lines(LineRange),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct CellRange {
+    pub rows: Vec<String>,
+    pub columns: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct LineRange {
+    pub reference: String,
+    pub owner: Owner,
+    pub path: String,
+    pub side: Side,
+    pub version: String,
+    pub start: u32,
+    pub end: u32,
+}
+
+// Decode fields directly. Buffering arbitrary nested content for an internally
+// tagged enum would recurse before unknown fields and wrong types are rejected.
+impl<'de> Deserialize<'de> for SelectionRange {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+            d: D,
+        ) -> Result<Option<T>, D::Error> {
+            T::deserialize(d).map(Some)
+        }
+        fn side<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Side>, D::Error> {
+            tag(d).map(Some)
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            #[serde(rename = "type", deserialize_with = "tag")]
+            kind: RangeKind,
+            #[serde(default, deserialize_with = "present")]
+            rows: Option<Vec<String>>,
+            #[serde(default, deserialize_with = "present")]
+            columns: Option<Vec<String>>,
+            #[serde(default, deserialize_with = "present")]
+            reference: Option<String>,
+            #[serde(default, deserialize_with = "present")]
+            owner: Option<Owner>,
+            #[serde(default, deserialize_with = "present")]
+            path: Option<String>,
+            #[serde(default, deserialize_with = "side")]
+            side: Option<Side>,
+            #[serde(default, deserialize_with = "present")]
+            version: Option<String>,
+            #[serde(default, deserialize_with = "present")]
+            start: Option<u32>,
+            #[serde(default, deserialize_with = "present")]
+            end: Option<u32>,
+        }
+        match Object::<Fields>::deserialize(d)?.0 {
+            Fields {
+                kind: RangeKind::Cells,
+                rows: Some(rows),
+                columns: Some(columns),
+                reference: None,
+                owner: None,
+                path: None,
+                side: None,
+                version: None,
+                start: None,
+                end: None,
+            } => Ok(Self::Cells(CellRange { rows, columns })),
+            Fields {
+                kind: RangeKind::Lines,
+                rows: None,
+                columns: None,
+                reference: Some(reference),
+                owner: Some(owner),
+                path: Some(path),
+                side: Some(side),
+                version: Some(version),
+                start: Some(start),
+                end: Some(end),
+            } => Ok(Self::Lines(LineRange {
+                reference,
+                owner,
+                path,
+                side,
+                version,
+                start,
+                end,
+            })),
+            _ => Err(de::Error::custom("invalid selection range")),
+        }
     }
 }
 
@@ -79,12 +238,14 @@ pub enum FeedbackKind {
 #[serde(rename_all = "snake_case")]
 pub enum Component {
     Grid,
+    Diff,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RangeKind {
     Cells,
+    Lines,
 }
 
 #[cfg(test)]

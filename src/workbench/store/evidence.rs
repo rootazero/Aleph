@@ -9,14 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use WorkbenchError::Denied;
 
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Owner {
-    session: String,
-    run: String,
-    message: String,
-    call: String,
-}
+pub(crate) use aleph_protocol::workbench::selection::Owner;
+use aleph_protocol::workbench::selection::{valid_file_version, LineRange, Side};
 
 #[derive(Deserialize, Serialize, Eq, PartialEq)]
 struct Binding {
@@ -29,6 +23,7 @@ pub(crate) struct Plan {
     scope: String,
     key: ResourceKey,
     binding: Binding,
+    revision: Revision,
     references: Vec<Reference>,
     creating: bool,
 }
@@ -118,6 +113,7 @@ impl Store {
             scope,
             key: key.clone(),
             binding,
+            revision: doc.revision,
             references,
             creating,
         })
@@ -185,8 +181,6 @@ impl Plan {
 }
 
 fn intact_changes(changes: &[aleph_protocol::FileChange]) -> bool {
-    let valid_version =
-        |v: &str| v.len() == 64 && v.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     let mut paths = std::collections::HashSet::new();
     !changes.is_empty()
         && changes.iter().all(|change| {
@@ -196,7 +190,7 @@ fn intact_changes(changes: &[aleph_protocol::FileChange]) -> bool {
                 && change.unavailable.is_none()
                 && change.hunk_line_count() > 0
                 && change.versions.as_ref().is_some_and(|versions| {
-                    valid_version(&versions.before) && valid_version(&versions.after)
+                    valid_file_version(&versions.before) && valid_file_version(&versions.after)
                 })
         })
 }
@@ -319,4 +313,106 @@ pub(super) fn check(
         }
     }
     Ok(())
+}
+
+pub(super) fn selected_lines(
+    snapshots: &[Snapshot],
+    db: &Connection,
+    scope: &str,
+    doc: &Document,
+    instance: &str,
+    range: &LineRange,
+) -> Result<Vec<String>> {
+    let Body::Surface(surface) = &doc.body else {
+        return Err(Denied);
+    };
+    let mut matching = snapshots.iter().filter(|proof| proof.plan.key == doc.key);
+    let proof = matching.next().ok_or(Denied)?;
+    if matching.next().is_some()
+        || proof.plan.creating
+        || proof.instance() != instance
+        || proof.plan.revision != doc.revision
+    {
+        return Err(Denied);
+    }
+    crate::workbench::composition::validate_composition(surface)?;
+    check(Some(proof), surface, Some(db), scope, &doc.key, false)?;
+    let embeds = surface.components.iter().filter(|component| {
+        matches!(component, Component::Embed { reference, role: EmbedRole::Diff, .. }
+            if reference == &range.reference)
+    });
+    if embeds.count() != 1 {
+        return Err(Denied);
+    }
+    let index = proof
+        .plan
+        .references
+        .iter()
+        .position(|r| r.id == range.reference)
+        .ok_or(Denied)?;
+    if proof.plan.binding.owners[index] != range.owner {
+        return Err(Denied);
+    }
+    // Only project() can populate changes, after validating unique paths and intact versions.
+    let change = proof.sources[index]
+        .as_ref()
+        .and_then(|v| v.get("changes"))
+        .and_then(Value::as_array)
+        .and_then(|files| files.iter().find(|f| f["path"] == range.path))
+        .ok_or(Denied)?;
+    visible_lines(aleph_protocol::FileChange::deserialize(change)?, range)
+}
+
+fn visible_lines(change: aleph_protocol::FileChange, range: &LineRange) -> Result<Vec<String>> {
+    use aleph_protocol::LineTag::{Add, Del};
+    let versions = change.versions.as_ref().ok_or(Denied)?;
+    let version = match range.side {
+        Side::Before => &versions.before,
+        Side::After => &versions.after,
+    };
+    if version != &range.version
+        || change.hunk_line_count() > aleph_protocol::file_change::MAX_HUNK_LINES
+    {
+        return Err(Denied);
+    }
+    let mut values = Vec::new();
+    let (mut added, mut removed) = (0, 0);
+    let (mut old, mut new) = (1, 1);
+    for hunk in change.hunks {
+        if hunk.old_start < old || hunk.new_start < new {
+            return Err(Denied);
+        }
+        (old, new) = (hunk.old_start, hunk.new_start);
+        for line in hunk.lines {
+            let number = match range.side {
+                Side::Before if line.tag != Add => Some(old),
+                Side::After if line.tag != Del => Some(new),
+                _ => None,
+            };
+            if number.is_some_and(|n| (range.start..=range.end).contains(&n)) {
+                if line.text.contains('\n') {
+                    return Err(Denied);
+                }
+                values.push(line.text);
+            }
+            if line.tag == Add {
+                added += 1
+            } else {
+                old = old.checked_add(1).ok_or(Denied)?
+            }
+            if line.tag == Del {
+                removed += 1
+            } else {
+                new = new.checked_add(1).ok_or(Denied)?
+            }
+        }
+    }
+    // Strictly increasing side coordinates make this an exact coverage check.
+    if added != change.added
+        || removed != change.removed
+        || values.len() != (range.end - range.start + 1) as usize
+    {
+        return Err(Denied);
+    }
+    Ok(values)
 }

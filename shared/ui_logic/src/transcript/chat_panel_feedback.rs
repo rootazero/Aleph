@@ -1,5 +1,8 @@
 use super::Message;
-use aleph_protocol::workbench::{selection::Selection, ResourceKind};
+use aleph_protocol::workbench::{
+    selection::{Selection, SelectionRange},
+    ResourceKind,
+};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -40,7 +43,9 @@ fn summarize(raw: Value) -> Option<Feedback> {
         {
             return None;
         }
-        let range = &item.range;
+        let SelectionRange::Cells(range) = &item.range else {
+            return None;
+        };
         cells = cells.checked_add(range.rows.len().checked_mul(range.columns.len())?)?;
         if cells > 256 {
             return None;
