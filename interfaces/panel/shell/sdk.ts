@@ -152,6 +152,7 @@ export type ChatComposerState = {
   firstTurn?: { agent: string | null; mode: string | null; tier: string | null; directory?: string | null };
   revision?: number;
   attachmentRevision?: number;
+  textOwner?: string;
   failedFeedback?: FailedFeedback[];
   transferred?: boolean;
   transferFiles?: (files: unknown[]) => void;

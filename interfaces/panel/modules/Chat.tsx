@@ -18,7 +18,7 @@ import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { Workbench, createWorkbench } from "./chat/Workbench";
 import { WorkspaceToggle } from "../shell/WorkspacePane";
 import { sessions as worktreeSessions, type Snapshot as WorktreeSnapshot } from "./worktrees/selection";
-import { readAgentBinding, selectionDenied, type FeedbackRequest, type AgentBinding, AUTH_REQUIRED, AUTH_FAILED, HOST_UNAVAILABLE, PERMISSION_DENIED, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
+import { readAgentBinding, selectionDenied, type FeedbackRequest, type ChatComposerState, type AgentBinding, AUTH_REQUIRED, AUTH_FAILED, HOST_UNAVAILABLE, PERMISSION_DENIED, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import type { ComposerVoiceScope } from "./voiceTurn";
 import { readOutcome, ReplyStatus, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
 import { GrowingComposer } from "../ui/GrowingComposer";
@@ -479,7 +479,22 @@ export function Chat(props: {
   };
   const retryProvenance = signal<{ session: string; run: string; text: string; attachments: boolean; receipt?: string } | null>(null);
   const lastCommittedPrompt = signal<{ run: string; text: string } | null>(null);
-  const draft = props.projectRoom?.draft ?? signal("");
+  const draftText = props.projectRoom?.draft ?? signal("");
+  const draftOwner = signal<string | undefined>(undefined);
+  // Composer persistence keeps the original text while history is pending. All readers see only authorized text.
+  const draft: Signal<string> = Object.assign(
+    () => !draftOwner() || (historyReady() && draftOwner() === feedbackTextOwner()) ? draftText() : "",
+    {
+      set: (text: string) => batch(() => { draftOwner.set(undefined); draftText.set(text); }),
+      update: (change: (value: string) => string) => draft.set(change(draft())),
+    },
+  );
+  function restoreComposerText(state: ChatComposerState | null) {
+    batch(() => {
+      draftOwner.set(state?.textOwner);
+      draftText.set(state?.text ?? "");
+    });
+  }
   const dismissedCommandDraft = signal<string | null>(null);
   const attachmentLimit = { key: "chat_shell.attachment_limit", args: undefined } as const;
   const attachments = createDraftAttachments(sdk.active, undefined, () => sdk.chatAttachmentReservations?.(sessionKey()) ?? []);
@@ -512,8 +527,8 @@ export function Chat(props: {
   const draftTarget = signal<AgentBinding | null>(observedComposer?.binding ?? null);
   const rememberComposer = (key: string | null) => {
     sdk.rememberChatComposer(key, {
-      text: draft(), files: attachments.files(), selectedCommand,
-      binding: desktopHost && key && !projectConversation() && (draft() || attachments.files().length)
+      text: draftText(), textOwner: draftOwner(), files: attachments.files(), selectedCommand,
+      binding: desktopHost && key && !projectConversation() && (draftText() || attachments.files().length)
         ? draftTarget() ?? binding() : null,
       ...(key === null ? { firstTurn: { agent: newChatAgent(), mode: sessionMode(), tier: draftTier()?.value ?? null, directory: initialDirectory() } } : {}),
     });
@@ -523,7 +538,7 @@ export function Chat(props: {
     rememberComposer(key);
   };
   if (observedComposer) {
-    draft.set(observedComposer.text);
+    restoreComposerText(observedComposer);
     attachments.replace(observedComposer.files as DraftFile[]);
   }
   effect(() => {
@@ -535,7 +550,7 @@ export function Chat(props: {
     if (key === observedSession && retained && retained !== observedComposer) {
       batch(() => {
         selectedCommand = retained.selectedCommand ?? null;
-        draft.set(retained.text);
+        restoreComposerText(retained);
         const target = retained.binding;
         if (target) untracked(() => {
           if (historyReady()) reconcileDraftTarget(target, binding());
@@ -543,7 +558,13 @@ export function Chat(props: {
         });
         if (key === null) initialDirectory.set(retained.firstTurn?.directory ?? null);
         if (retained.transferred && retained.transferFiles) attachments.transfer(retained.transferFiles);
-        else attachments.restoreSubmitted(retained.files as DraftFile[]);
+        else {
+          const files = retained.files as DraftFile[];
+          for (const file of untracked(attachments.files)) {
+            if (isWorkspaceSelection(file) && !files.some(item => item.id === file.id)) attachments.remove(file.id);
+          }
+          attachments.restoreSubmitted(files);
+        }
       });
     }
     observedSession = key;
@@ -1559,7 +1580,7 @@ export function Chat(props: {
       lastCommittedPrompt.set(null);
       modeHelp.set(null);
       selectedCommand = retained?.selectedCommand ?? null;
-      draft.set(retained?.text ?? "");
+      restoreComposerText(retained);
       selectedModel.set(null);
       if (key === null) newChatAgent.set(retained?.firstTurn?.agent ?? (desktopHost ? "main" : null));
       sessionMode.set(restored?.mode ?? null);
@@ -2280,7 +2301,7 @@ export function Chat(props: {
           const retained = sdk.chatComposer(result.session_key);
           if (retained) {
             selectedCommand = retained.selectedCommand ?? null;
-            draft.set(retained.text);
+            restoreComposerText(retained);
             attachments.replace(retained.files as DraftFile[]);
           }
         }
