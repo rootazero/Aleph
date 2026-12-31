@@ -1,3 +1,4 @@
+import { signal, type Signal } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import type { EvidenceOwner } from "./workspaceReferences";
@@ -28,32 +29,46 @@ function evidenceSignature(refs: CodeReference[]) {
     JSON.stringify([owner.session, owner.run, owner.message, owner.call, revision, [...roles].sort()])).sort());
 }
 
-export type CodeReview = { signature: string; create: ReturnType<typeof request>; confirmed?: boolean; pending?: boolean };
+type ReviewRequest = { signature: string; create: ReturnType<typeof request>; confirmed?: boolean; pending?: boolean };
+export type CodeReview = { changed: Signal<string | null>; request?: ReviewRequest };
 
-export async function reviewKey(sdk: PanelSdk, session: string, instance: string, project: string, run: string,
-  refs: CodeReference[], label: string, current: () => boolean) {
+export function reviewSlot(sdk: PanelSdk, session: string, instance: string, project: string, run: string) {
   const { endpoint, subject } = sdk.connection();
   const slot = sdk.sheetMemory?.(session, JSON.stringify(["code-review", endpoint, subject, project, instance, run]));
   if (!slot) return;
   slot.view = "catalog";
-  // Keep the exact request across remounts and uncertain replies. Only Core confirms creation.
-  const retry = !!slot.codeReview;
+  return slot.codeReview ??= { changed: signal<string | null>(null) };
+}
+
+export async function reviewKey(sdk: PanelSdk, session: string, instance: string, slot: CodeReview,
+  refs: CodeReference[], label: string, confirmation: string | null, current: () => boolean) {
   const signature = evidenceSignature(refs);
-  const review: CodeReview = slot.codeReview ??= { signature, create: request(session, instance, refs, label) };
+  if (slot.changed() !== confirmation) return;
+  if (confirmation !== null) {
+    if (confirmation !== signature) {
+      slot.changed.set(signature);
+      return "changed";
+    }
+    slot.changed.set(null);
+  }
+  // Keep the exact request across remounts and uncertain replies. Only Core confirms creation.
+  const retry = !!slot.request;
+  const review: ReviewRequest = slot.request ??= { signature, create: request(session, instance, refs, label) };
   const { create } = review, { key } = create.document;
   if (review.pending) return;
   if (review.confirmed) return key;
   review.pending = true;
   try {
     const prior = retry ? await sdk.invokeOnConnection("workbench.receipt", { key, request_id: create.request_id }) : null;
-    if (!current() || slot.codeReview !== review) return;
+    if (!current() || slot.request !== review) return;
     if (prior === null && signature !== review.signature) {
-      slot.codeReview = undefined;
+      slot.request = undefined;
+      slot.changed.set(signature);
       return "changed";
     }
     const receipt = (prior === null ? await sdk.invokeOnConnection("workbench.create", create) : prior) as {
       key: CatalogKey; request_id: string; revision: string };
-    if (!current() || slot.codeReview !== review) return;
+    if (!current() || slot.request !== review) return;
     if (!receipt?.key || !sameResource(receipt.key, key) || receipt.request_id !== create.request_id ||
       !isRevision(receipt.revision) || receipt.revision === "0") throw new Error("Invalid review receipt");
     review.confirmed = true;

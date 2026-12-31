@@ -2,7 +2,7 @@ import { includesRange, isSheetSelection, sheetFeedback, watchSheetRevisions } f
 import { receiptMessage, type ReceiptFields, MessageError, terminationReason, type MessageRef, type Translator } from "../i18n";
 import { TradePanel } from "./chat/TradePanel";
 import { readSheet, type CatalogSend, sheetAvailable } from "./chat/workbenchDraft";
-import { reviewAllowed, reviewKey, type CodeReference } from "./chat/codeReview";
+import { reviewAllowed, reviewKey, reviewSlot, type CodeReference } from "./chat/codeReview";
 import { CatalogPanel, catalogMemory } from "./chat/CatalogView";
 import { matchesAnswer, type AnswerSheets } from "./chat/AnswerSheets";
 import { SheetPane } from "./chat/SheetEditor";
@@ -3593,7 +3593,6 @@ export function Chat(props: {
   });
   const creatingReviews = new Set<string>();
   const reviewFailure = signal<string | null>(null);
-  const changedReview = signal<string | null>(null);
   function reviewEntry(key: string) {
     const row = rows.get(key)?.(), session = sessionKey(), history = reviewHistory(), owner = resultOwner();
     if (row?.kind !== "text" || row.role !== "assistant" || !row.evidence?.length || !session || !history || !owner) return null;
@@ -3610,24 +3609,27 @@ export function Chat(props: {
     if (refs.some(r => r.owner.session !== session || r.owner.run !== run) ||
       refs.reduce((n, r) => n + r.roles.length, 0) > 255) return null;
     const id = JSON.stringify([owner, epoch, history.instance, run]);
-    return { failed: reviewFailure() === id, changed: changedReview() === id, async open() {
+    const project = workbench.scope()!.project;
+    const review = reviewSlot(sdk, session, history.instance, project, run);
+    if (!review) return null;
+    const confirmation = review.changed();
+    return { failed: reviewFailure() === id, changed: confirmation !== null, async open() {
       const revision = draftRevision, files = attachments.files();
       const current = () => {
         const latest = reviewTurns().get(run);
         return allowed() && revision === draftRevision && files === attachments.files() &&
           latest?.length === group.length && group.every((item, index) => latest[index] === item);
       };
-      if (!current() || creatingReviews.has(id)) return;
+      if (!current() || creatingReviews.has(id) || workbench.scope()?.project !== project ||
+        reviewSlot(sdk, session, history.instance, project, run) !== review) return;
       creatingReviews.add(id);
-      const project = workbench.scope()!.project, navigation = workbench.navigation(true);
+      const navigation = workbench.navigation(true);
       reviewFailure.set(null);
-      changedReview.set(null);
       try {
-        const target = await reviewKey(sdk, session, history.instance, project, run, refs, props.t("workbench.panel.review_notes"),
+        const target = await reviewKey(sdk, session, history.instance, review, refs, props.t("workbench.panel.review_notes"), confirmation,
           () => current() && navigation === workbench.navigation());
         if (!target || !current() || navigation !== workbench.navigation()) return;
         if (target === "changed") {
-          changedReview.set(id);
           reviewFailure.set(id);
           return;
         }

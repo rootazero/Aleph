@@ -2045,3 +2045,55 @@ fn history_evidence_grant_suspends_references_without_resetting_watermarks() {
     model.replace_history(evidence_snapshot(14, false), Value::Null);
     assert!(model.snapshot()["rows"][0]["evidence"].is_array());
 }
+
+#[test]
+fn history_evidence_overlap_restores_only_matching_fresh_bindings() {
+    for case in [
+        "older",
+        "stripped",
+        "other call",
+        "other run",
+        "conflict",
+        "fresh",
+        "newer",
+    ] {
+        let mut state = ChatState::default();
+        state.reset("s-1".into());
+        state.bind_review_grant("original".into());
+        let answer =
+            json!({"role":"assistant","message_id":"s-1:7","run_id":"one","content":"answer"});
+        let tail = evidence_page(
+            json!([evidence_tool("one", 4, 4, 14), answer]),
+            None,
+            Some("older"),
+        );
+        let first = state.replace_history(tail, Value::Null);
+        assert!(first["rows"][0]["evidence"].is_array());
+        state.bind_review_grant("new".into());
+        assert!(state.snapshot()["rows"][0]["evidence"].is_null());
+        let mut tool = evidence_tool("one", 4, 4, 14);
+        match case {
+            "older" => tool["tool_call"]["observed_through"] = 12.into(),
+            "newer" => tool["tool_call"]["observed_through"] = 15.into(),
+            "stripped" => tool["tool_call"] = Value::Null,
+            "other call" => tool["tool_call"]["call_id"] = "different".into(),
+            "other run" => tool["tool_call"]["run_id"] = "different".into(),
+            "conflict" => tool["tool_call"]["evidence_revision"] = "9".into(),
+            _ => (),
+        }
+        let older = evidence_page(
+            json!([{"role":"user","message_id":"s-1:1","run_id":"different","content":"earlier"},tool,
+            {"role":"assistant","message_id":"s-1:7","run_id":"one","content":"stale"}]),
+            Some("older"),
+            None,
+        );
+        let patch = state.prepend_history(older, "older".into());
+        assert_eq!(patch["rows"][1]["text"], "answer");
+        assert!(patch["rows"][0]["evidence"].is_null(), "{case}");
+        assert_eq!(
+            patch["rows"][1]["evidence"].is_array(),
+            matches!(case, "fresh" | "newer"),
+            "{case}"
+        );
+    }
+}

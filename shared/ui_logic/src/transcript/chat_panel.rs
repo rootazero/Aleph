@@ -119,6 +119,8 @@ struct Message {
     tool_call: Option<Box<Value>>,
     #[serde(skip)]
     evidence_call: Option<evidence::Call>,
+    #[serde(skip)]
+    evidence_suspended: bool,
     #[serde(default, deserialize_with = "feedback::optional")]
     workspace_feedback: Option<feedback::Feedback>,
     #[serde(default, deserialize_with = "answers::optional")]
@@ -771,7 +773,7 @@ impl ChatState {
         if self.review_grant != grant {
             self.evidence.suspend();
             for message in &mut self.committed {
-                message.evidence_call = None;
+                message.evidence_suspended = true;
             }
             self.review_grant = grant;
         }
@@ -1020,6 +1022,12 @@ impl ChatState {
             &mut history.messages,
         );
         if let Some(index) = overlap {
+            for (incoming, cached) in history.messages[index..]
+                .iter_mut()
+                .zip(&mut self.committed)
+            {
+                self.evidence.restore_overlap(incoming, cached);
+            }
             history.messages.truncate(index);
         }
         history.messages.append(&mut self.committed);

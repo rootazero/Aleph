@@ -123,6 +123,26 @@ impl Evidence {
         }
     }
 
+    // The page boundary already matched message IDs. Retain cached text and check
+    // the original call identity even when its grant has been suspended.
+    pub(super) fn restore_overlap(&self, incoming: &mut Message, cached: &mut Message) {
+        let Some(key) = incoming.evidence_call.as_ref() else {
+            return;
+        };
+        if cached.role == "tool"
+            && cached.run_id.as_ref().is_none_or(|run| run == &key.0)
+            && cached.evidence_call.as_ref().is_none_or(|old| old == key)
+            && self
+                .latest
+                .get(key)
+                .and_then(|o| o.reference.as_ref())
+                .is_some_and(|r| r.matches_row(cached))
+        {
+            cached.evidence_call = incoming.evidence_call.take();
+            cached.evidence_suspended = false;
+        }
+    }
+
     pub(super) fn rows(&self, messages: &[Message]) -> HashMap<usize, Vec<Reference>> {
         let mut rows = HashMap::<usize, Vec<Reference>>::new();
         if self.latest.is_empty() {
@@ -147,7 +167,7 @@ impl Evidence {
             let Some(key) = &m.evidence_call else {
                 continue;
             };
-            if !seen.insert(key) {
+            if m.evidence_suspended || !seen.insert(key) {
                 continue;
             }
             let Some(reference) = self.latest.get(key).and_then(|o| o.reference.as_ref()) else {

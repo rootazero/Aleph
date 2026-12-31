@@ -30399,3 +30399,46 @@ for (const mode of ["same", "added", "revision", "confirmed", "unknown"]) test(`
     expect(next.evidence).toHaveLength(2);
   }
 });
+
+for (const mode of ["same", "other turn", "changed again"] as const) test(`workspace evidence confirmation ${mode}`, async () => {
+  const a = reviewTurn(), b = reviewTurn("two", 12);
+  let revision = 3;
+  const app = await openChat(reviewChat([], {
+    "chat.history": () => {
+      const messages = [...a.messages.map(m => ({ ...m, content: m.role === "assistant" ? "version " + revision : m.content,
+        tool_call: m.tool_call ? { ...m.tool_call, observed_through: revision + 20, evidence_revision: String(revision) } : undefined })), ...b.messages];
+      return { session_key: "s-1", session_instance: "one", messages, total: messages.length };
+    },
+    "workbench.create": () => { throw new Error("lost"); },
+    "workbench.receipt": () => null,
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  const changed = "Create with updated evidence";
+  const refresh = async () => {
+    revision++;
+    await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+    await app.waitFor("version " + revision);
+  };
+  await app.press(reviewLabel + " >> nth=0");
+  await app.waitFor("Evidence unavailable. Check the original conversation.");
+  await refresh();
+  await app.press(reviewLabel + " >> nth=0");
+  await app.waitFor(changed);
+  expect(rpcCalls(app, "workbench.create")).toBe(1);
+  if (mode === "other turn") {
+    await app.press(reviewLabel);
+    await app.waitUntil(() => rpcCalls(app, "workbench.create") === 2);
+    expect((rpcParams(app, "workbench.create")[1] as ReviewCreate).evidence).toEqual([b.owner]);
+    await app.waitFor(changed);
+  } else if (mode === "changed again") {
+    await refresh();
+    await app.press(changed);
+    await app.waitFor(changed);
+    expect(rpcCalls(app, "workbench.create")).toBe(1);
+  }
+  const count = rpcCalls(app, "workbench.create");
+  await app.press(changed);
+  await app.waitUntil(() => rpcCalls(app, "workbench.create") === count + 1);
+  const next = rpcParams(app, "workbench.create")[count] as ReviewCreate;
+  expect(next.evidence).toEqual([a.owner]);
+  expect(next.document.body.references[0]).toMatchObject({ revision: String(revision) });
+});
