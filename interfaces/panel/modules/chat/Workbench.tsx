@@ -250,8 +250,9 @@ export function createWorkbench(ctx: Context) {
     }
     return current?.() ? { key: intent.key, current } : null;
   }
-  function clear(keepPicker = false) {
-    ++revision;
+  function clear({ keepPicker = false, replaced = false } = {}) {
+    // Retiring the visible instance leaves pending navigation to the Rust model.
+    if (!replaced) ++revision;
     cancelAnimationFrame(frame);
     replaceLeave(null);
     if (!keepPicker) pickerScope.set(null);
@@ -269,10 +270,10 @@ export function createWorkbench(ctx: Context) {
     if (continuity) continuity.workspace = undefined;
     restoring = undefined;
   }
-  function closeUnavailable(keepPicker = false) {
+  function closeUnavailable(options: { keepPicker?: boolean; replaced?: boolean } = {}) {
     newSession = undefined;
-    const wasOpen = current() !== null && !keepPicker;
-    clear(keepPicker);
+    const wasOpen = current() !== null && !options.keepPicker;
+    clear(options);
     contextSelected.set(false);
     if (wasOpen && sdk.active() && sdk.chatForeground() && !ctx.hidden() && !ctx.team() && !ctx.fullscreen()) ctx.focusComposer();
   }
@@ -459,10 +460,9 @@ export function createWorkbench(ctx: Context) {
       cache.design = {};
     }
     if (result.effect === "retain_instance") {
-      if (status === "denied") removeLocation(key);
       retainInstance(result.instance);
       const visible = resource()?.instance;
-      if (visible && visible !== result.instance) closeUnavailable();
+      if (visible && visible !== result.instance) closeUnavailable({ replaced: true });
       return;
     }
     const reopening = manual && !current() && sameResource(last(view)?.key, key);
@@ -474,7 +474,10 @@ export function createWorkbench(ctx: Context) {
     }
     if (restore) restoring = undefined;
     if (result.effect === "close" || result.effect === "explain") {
-      if (result.effect === "close") closeUnavailable();
+      if (result.effect === "close") {
+        const visible = resource()?.instance;
+        closeUnavailable({ replaced: !!identity && !!visible && visible !== identity });
+      }
       if (status === "denied") removeLocation(key);
       if (reopening) pick();
       if (!run) {
@@ -628,7 +631,7 @@ export function createWorkbench(ctx: Context) {
           continuity = undefined;
           restoring = undefined;
           // The shell temporarily projects no views while refreshing capabilities. Keep only the search in the same foreground scope.
-          closeUnavailable(connected && foreground && !changed && picking() && !workspace.length);
+          closeUnavailable({ keepPicker: connected && foreground && !changed && picking() && !workspace.length });
           remembered = [];
           suspended = null;
           if (connected) { scope = null; ctx.onReset(); }

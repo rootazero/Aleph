@@ -641,17 +641,10 @@ impl WorkbenchModel {
             if newer.is_none() {
                 self.confirmed_instance = Some((request, instance.clone()));
             }
-            let replacing = self.has_other_instance(scope, instance);
-            if replacing {
+            if self.has_other_instance(scope, instance) {
                 if let Some(p) = self.manual.as_mut().filter(|p| p.id <= request) {
                     p.require_confirmed_grant = true;
                 }
-            }
-            // Record the grant immediately, but let a newer offer confirm the visible instance.
-            if replacing && auto && self.automatic.values().any(|p| p.id > request) {
-                return keep();
-            }
-            if replacing {
                 let close = self.active.as_ref().is_some_and(|r| {
                     r.instance.is_some()
                         && (auto || r.key == *key || matches!(result, ReadResult::Replaced))
@@ -662,19 +655,6 @@ impl WorkbenchModel {
                 }
             }
         }
-        let mut retired = None;
-        if auto && matches!(result, ReadResult::Failed | ReadResult::Denied) {
-            if let Some((through, instance)) = &self.confirmed_instance {
-                if !self.automatic.values().any(|p| p.id > *through)
-                    && self.has_other_instance(scope, instance)
-                {
-                    retired = Some(RetainInstance {
-                        instance: instance.clone(),
-                    });
-                    self.retire_instance(scope, *through);
-                }
-            }
-        }
         let (revision, content) = match result {
             ReadResult::Replaced => {
                 return Explain {
@@ -682,9 +662,9 @@ impl WorkbenchModel {
                 }
             }
             ReadResult::Failed => {
-                return retired.unwrap_or(Explain {
+                return Explain {
                     reason: "read_failed",
-                })
+                }
             }
             ReadResult::Denied => {
                 self.saved.remove(&local);
@@ -694,10 +674,10 @@ impl WorkbenchModel {
                 self.manual.take_if(same_resource);
                 self.automatic.retain(|_, p| !same_resource(p));
                 self.proposals.retain(|r| r.key != *key);
-                if let Some(effect) = retired {
-                    return effect;
-                }
-                if self.directory.is_some() || self.active.as_ref().is_some_and(|a| a.key != *key) {
+                if self.directory.is_some()
+                    || self.active.as_ref().is_some_and(|a| a.key != *key)
+                    || (auto && self.active.is_none())
+                {
                     return Explain {
                         reason: "access_denied",
                     };
@@ -990,6 +970,31 @@ mod tests {
     }
 
     #[test]
+    fn workspace_confirmed_replacement_closes_immediately_and_newer_grant_can_open() {
+        let mut m = WorkbenchModel::default();
+        let s = scope("a", "r", 1);
+        activate(&mut m, &s);
+        let (a, b, c) = (key(&s, "a"), key(&s, "b"), key(&s, "c"));
+        let instance = |id: &str| Activity {
+            instance: Some(id.into()),
+            ..Default::default()
+        };
+        let open = begin(&mut m, &s, &a, false);
+        m.reduce(reply(&s, &a, open, 1, instance("two")));
+        let late = begin(&mut m, &s, &b, true);
+        let newer = begin(&mut m, &s, &c, true);
+        assert_eq!(m.reduce(reply(&s, &b, late, 2, instance("one"))), Close);
+        assert!(m.active.is_none());
+        assert!(!m.saved.contains_key(&s.local(&a)));
+        assert!(matches!(
+            m.reduce(reply(&s, &c, newer, 1, instance("two"))),
+            Show { .. }
+        ));
+        assert_eq!(m.active.as_ref().unwrap().key, c);
+        assert!(m.automatic.is_empty());
+    }
+
+    #[test]
     fn workspace_late_or_failed_reads_do_not_retire_the_current_instance() {
         let mut m = WorkbenchModel::default();
         let s = scope("a", "r", 1);
@@ -1003,11 +1008,11 @@ mod tests {
         m.reduce(reply(&s, &a, open, 1, instance("two")));
         let late = begin(&mut m, &s, &b, true);
         let newer = begin(&mut m, &s, &c, true);
-        assert_eq!(m.reduce(reply(&s, &b, late, 2, instance("one"))), keep());
         assert!(matches!(
             m.reduce(reply(&s, &c, newer, 1, instance("two"))),
             Hint { .. }
         ));
+        assert_eq!(m.reduce(reply(&s, &b, late, 2, instance("one"))), keep());
         let failed = begin(&mut m, &s, &b, false);
         m.reduce(Resolve {
             scope: s.clone(),
@@ -1048,7 +1053,15 @@ mod tests {
                     let offer = begin(&mut m, &s, &b, true);
                     let next = begin(&mut m, &s, &c, true);
                     let id = if changed { "two" } else { "one" };
-                    m.reduce(reply(&s, &b, offer, 1, instance(id)));
+                    let change = m.reduce(reply(&s, &b, offer, 1, instance(id)));
+                    if changed {
+                        assert_eq!(change, Close);
+                        assert!(m.active.is_none());
+                        assert!(m.saved.is_empty());
+                        assert!(m.proposals.is_empty());
+                    } else {
+                        assert_eq!(m.active.as_ref().unwrap().key, d);
+                    }
                     let open = || reply(&s, &a, manual, 1, instance("one"));
                     if manual_first {
                         assert_eq!(matches!(m.reduce(open()), Show { .. }), !changed);
@@ -1063,8 +1076,13 @@ mod tests {
                     if changed {
                         assert_eq!(
                             effect,
-                            RetainInstance {
-                                instance: "two".into()
+                            match result {
+                                ReadResult::Denied => Explain {
+                                    reason: "access_denied"
+                                },
+                                _ => Explain {
+                                    reason: "read_failed"
+                                },
                             }
                         );
                         assert!(!m.saved.contains_key(&s.local(&d)));
@@ -1287,9 +1305,12 @@ mod tests {
             Hint { .. }
         ));
         let pending = begin(&mut m, &s, &c, true);
+        let refresh = begin(&mut m, &s, &a, true);
         let next = begin(&mut m, &s, &b, true);
         assert_eq!(m.reduce(reply(&s, &b, next, 2, instance("two"))), Close);
         assert!(m.active.is_none() && m.proposals.is_empty() && m.saved.is_empty());
+        assert!(m.automatic.is_empty());
+        assert_eq!(m.reduce(reply(&s, &a, refresh, 2, instance("one"))), keep());
         assert_eq!(m.reduce(reply(&s, &c, pending, 1, instance("one"))), keep());
     }
 

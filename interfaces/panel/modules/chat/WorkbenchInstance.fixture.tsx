@@ -9,7 +9,7 @@ function Fixture() {
   const foreground = signal(true);
   const reads = signal(0);
   const snapshot = signal("");
-  const keys = ["A", "B", "C"].map(id => ({ session: "s", kind: "design_draft" as const, id }));
+  const keys = ["A", "B", "C", "D"].map(id => ({ session: "s", kind: "design_draft" as const, id }));
   const memory: { workspace?: { instance: string } } = {};
   let instance = "one";
   let delay = false;
@@ -17,6 +17,7 @@ function Fixture() {
   let fail = false;
   let delayOffers = false;
   let releaseB: (() => void) | undefined;
+  let releaseC: (() => void) | undefined;
   let rejectC: (() => void) | undefined;
   const sdk = {
     active: () => true, chatForeground: foreground, generation: 1, workspaceGeneration: () => 1,
@@ -32,7 +33,10 @@ function Fixture() {
       } else if (delayOffers) {
         await new Promise<void>((resolve, reject) => {
           if (id === "B") releaseB = resolve;
-          else rejectC = () => reject(new Error("Unavailable"));
+          else {
+            releaseC = resolve;
+            rejectC = () => reject(new Error("Unavailable"));
+          }
         });
       } else if (fail) throw new Error("Unavailable");
       return { canvas: { id, revision: 1 } };
@@ -44,6 +48,7 @@ function Fixture() {
     focusComposer() {}, openerVisible: idle, onShow() {}, onReset() {} });
   controller.activate();
   return <View>
+    <PanelAction label="Open D" onPress={() => controller.openResource(keys[3])} />
     <PanelAction label="Open A" onPress={() => controller.openResource(keys[0])} />
     <PanelAction label="Delay A" onPress={() => { delay = true; }} />
     <PanelAction label="Release A" onPress={() => release?.()} />
@@ -55,6 +60,7 @@ function Fixture() {
     <PanelAction label="Delay offers" onPress={() => { delayOffers = true; }} />
     <PanelAction label="Offer C" onPress={() => controller.offerResource(keys[2], "r")} />
     <PanelAction label="Release B" onPress={() => releaseB?.()} />
+    <PanelAction label="Release C" onPress={() => releaseC?.()} />
     <PanelAction label="Reject C" onPress={() => rejectC?.()} />
     <PanelAction label="Inspect" onPress={() => snapshot.set(`${controller.recent().length} recent ${memory.workspace?.instance ?? "none"}`)} />
     <Text>{snapshot()}</Text>
