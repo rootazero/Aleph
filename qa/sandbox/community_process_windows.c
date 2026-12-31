@@ -17,10 +17,13 @@ static void write_all(HANDLE file, const char *text) {
 }
 
 static void observe(const WCHAR *name, const char *text) {
-    HANDLE file = CreateFileW(name, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    // Each peer owns a fresh directory. Publish only after releasing the exclusive handle.
+    static const WCHAR staging[] = L"observation.tmp";
+    HANDLE file = CreateFileW(staging, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     check(file != INVALID_HANDLE_VALUE);
     write_all(file, text);
     check(CloseHandle(file));
+    check(MoveFileW(staging, name));
 }
 
 static void receive(void) {
