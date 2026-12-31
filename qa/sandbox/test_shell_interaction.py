@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -428,7 +429,7 @@ class ShellPolicyEvidenceTests(unittest.TestCase):
                 for origin in ("desktop_ipc", "gateway_panel")
                 for denied_by in (None, "global", "agent", "ingress")
                 for tier in (("plan", "ask", "auto", "full") if not denied_by else ("full",))]
-        result = check_shell_policy(rows, [0, 0])
+        result = check_shell_policy(rows, [0] * 8)
         self.assertEqual(result["desktop_network_listeners"], 0)
         self.assertEqual(result["denied_effects"], 0)
         self.assertEqual(result["prompts"], 2)
@@ -441,9 +442,9 @@ class ShellPolicyEvidenceTests(unittest.TestCase):
                 check_shell_policy(samples, listeners, gateway_only=True)
         with self.assertRaises(RuntimeError):
             check_shell_policy(web, [])
-        for samples, listeners in ((rows, []), (rows, [0, 1]), (rows[1:], [0]),
-                (rows[:-1] + [rows[-1] | {"effects": 1}], [0]),
-                (rows[:-1] + [rows[-1] | {"prompts": 1}], [0])):
+        for samples, listeners in ((rows, []), (rows, [0, 0]), (rows, [0] * 7 + [1]), (rows[1:], [0] * 8),
+                (rows[:-1] + [rows[-1] | {"effects": 1}], [0] * 8),
+                (rows[:-1] + [rows[-1] | {"prompts": 1}], [0] * 8)):
             with self.assertRaises(RuntimeError):
                 check_shell_policy(samples, listeners)
 
@@ -717,6 +718,33 @@ class ModelFixtureTests(unittest.IsolatedAsyncioTestCase):
                                         approve_fixture=True)
             self.assertEqual(events, [])
 
+    async def test_relative_policy_write_uses_main_workspace(self):
+        from types import SimpleNamespace
+        from gateway_shell_interaction import GitDialogueModel
+        from nsh_panel_gateway import shell_policy_turn
+        model = GitDialogueModel()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            workspace = root / 'home/.aleph/workspaces/main'
+            workspace.mkdir(parents=True)
+
+            async def call(method, params):
+                if method == 'chat.send':
+                    command = model.arguments['cmd']
+                    self.assertTrue(command.startswith('echo observed >> shell-qa-'))
+                    (folder / command.split()[-1]).write_text('observed\n')
+                    model.sent = True
+                    model.future.set_result({'content': '{"success":true}'})
+                    return dict(session_key='session', run_id='run')
+                return dict(active_run=False, messages=[dict(role='assistant', run_id='run')])
+
+            with patch('nsh_panel_gateway.os', SimpleNamespace(name='posix')):
+                folder = workspace
+                await shell_policy_turn(call, model, root, 'gateway_panel', 'auto', None)
+                folder = root
+                with self.assertRaisesRegex(RuntimeError, 'unexpected_prompt_or_effect'):
+                    await shell_policy_turn(call, model, root, 'gateway_panel', 'auto', None)
+
     async def test_policy_turn_counts_a_declined_prompt_and_independent_effects(self):
         from gateway_shell_interaction import GitDialogueModel
         from nsh_panel_gateway import shell_policy_turn
@@ -736,7 +764,8 @@ class ModelFixtureTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(marker.parent, root / "home/.aleph/workspaces/main")
                             marker.parent.mkdir(parents=True, exist_ok=True)
                         else:
-                            marker = root / command.split()[-1]
+                            marker = root / "home/.aleph/workspaces/main" / command.split()[-1]
+                            marker.parent.mkdir(parents=True, exist_ok=True)
                         marker.write_text("observed\n")
                         model.future.set_result({"content": json.dumps(tool_output())})
                     return {"session_key": "session", "run_id": "run"}
@@ -939,17 +968,17 @@ class PolicyDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                 model.sent = True
                 command = model.arguments['cmd']
                 name = Path(command.split("'", 2)[1]).name if os.name == 'nt' else command.split()[-1]
-                wrong = self.root / 'wrong' / name
+                wrong = self.root / location / name
                 wrong.parent.mkdir(exist_ok=True)
                 wrong.write_text('' if denial else 'observed\n')
                 model.future.set_result(dict(is_error=True, content='denied') if denial else {'content': '{"success":true}'})
                 return dict(session_key='private', run_id='private')
             return dict(active_run=False, messages=[dict(role='assistant', run_id='private')])
 
-        for denial in (None, 'agent'):
+        for location, denial in (('wrong', None), ('wrong', 'agent'), ('', None)):
             with self.assertRaisesRegex(RuntimeError, 'unexpected_prompt_or_effect'):
                 await shell_policy_turn(call, model, self.root, 'desktop_ipc', 'full', denial, journal=endpoint)
-        self.assertEqual(sum(r['stage'] == 'file_check' and r['state'] == 'failed' for r in self.events()), 2)
+        self.assertEqual(sum(r['stage'] == 'file_check' and r['state'] == 'failed' for r in self.events()), 3)
 
     async def test_parallel_errors_and_cleanup(self):
         async def worker(origin, error):
@@ -977,6 +1006,127 @@ class PolicyDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(evidence['cancellations'])
         self.assertEqual(evidence['cleanup'][0]['state'], 'failed')
         self.assertNotIn('private', str(evidence))
+
+
+@contextmanager
+def policy_peers(*, fault=None, content=None):
+    """Drive the real policy capture with local, deterministic transport peers."""
+    from contextlib import asynccontextmanager, nullcontext
+    from types import SimpleNamespace
+    import gateway_shell_interaction as gateway
+    from nsh_panel_gateway import SHELL_ORIGINS
+    model_class = gateway.GitDialogueModel
+    models = []
+
+    def model():
+        models.append(model_class())
+        return models[-1]
+
+    peers = {}
+
+    class Peer:
+        def __init__(self, root, endpoint):
+            self.root = root
+            self.model = models[-1]
+            self.origin = endpoint.context['origin']
+            self.denied = (*SHELL_ORIGINS, 'global', 'agent')[endpoint.context['group'] - 1]
+            self.action = 'allow'
+            self.revoked = False
+
+        def resolve(self, value):
+            future = self.model.future
+            future.get_loop().call_soon_threadsafe(future.set_result, value)
+
+        def write(self):
+            command = self.model.arguments['cmd']
+            marker = Path(command.split("'", 2)[1]) if os.name == 'nt' else self.root / 'home/.aleph/workspaces/main' / command.split()[-1]
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text('observed\n')
+            self.resolve({'content': content or '{"success":true}'})
+
+        def rpc(self, method, params):
+            model = self.model
+            if method == 'chat.send':
+                self.pending = False
+                model.schema, model.bash_description = {}, 'bash'
+                if model.arguments is None:
+                    self.resolve(None)
+                elif 'cmd' not in model.arguments:
+                    model.sent = True
+                    reason = ('Protected Shell action refused (UnverifiedPolicy)' if 'native_action' in model.arguments
+                              else 'invalid protected Bash request')
+                    self.resolve(dict(is_error=True, content=reason))
+                elif self.action == 'deny' or self.denied in (self.origin, 'global', 'agent'):
+                    self.resolve(None)
+                else:
+                    model.sent = True
+                    self.revoked = False
+                    if params['exec_tier'] == 'plan':
+                        self.resolve(dict(is_error=True, content='planning'))
+                    elif params['exec_tier'] == 'ask':
+                        self.pending = True
+                    else:
+                        self.write()
+                return dict(session_key='private', run_id='private')
+            if method == 'chat.history':
+                model.roundtrip_ns = 5000000 if model.sent else None
+                if fault == 'timeout' and model.arguments is None:
+                    raise TimeoutError('private')
+                return dict(active_run=False, messages=[dict(role='assistant', run_id='private')])
+            if method == 'exec.approvals.pending':
+                if not self.pending:
+                    return dict(pending=[])
+                return dict(pending=[dict(record=dict(session_key='private', id='private',
+                            command='bash: ' + model.arguments['cmd'], allowed_decisions=['allow-once', 'deny']))])
+            if method == 'exec.approval.resolve':
+                self.pending = False
+                if self.revoked and fault == 'stale':
+                    self.resolve(dict(is_error=True, content='private denied'))
+                elif params['decision'] == 'deny' or self.revoked:
+                    self.resolve(dict(is_error=True, content='Shell authority is unavailable or changed (policy)'))
+                else:
+                    self.write()
+                return dict(ok=True)
+            if method == 'config.update_tool_permissions':
+                self.action = params['panel_ingress'][self.origin]['overrides']['bash']
+                self.revoked |= self.action == 'deny'
+            elif method != 'config.get_tool_permissions':
+                raise AssertionError(method)
+            return {'panel_ingress': {name: {k: {'overrides': {'bash': self.action if name == self.origin else 'deny'}}
+                    for k in ('effective', 'configured')} for name in SHELL_ORIGINS}}
+
+        async def result(self, method, params=None):
+            if method == 'gateway.ticket.create':
+                return {'ticket': 'private'}
+            value = self.rpc(method, params)
+            await asyncio.sleep(0)
+            return value
+
+        async def call(self, method, params):
+            return {'result': {'authorized': True}}
+
+    @contextmanager
+    def desktop(server, root, config, env, *, journal, **kwargs):
+        for stage in ('host', 'pipe' if os.name == 'nt' else 'connect', 'handshake'):
+            with journal.phase(stage):
+                pass
+        yield Peer(root, journal).rpc, SimpleNamespace(pid=123, poll=lambda: None)
+
+    @asynccontextmanager
+    async def start(server, root, config, port, env, *, journal):
+        for stage in ('host', 'listen', 'handshake'):
+            with journal.phase(stage):
+                pass
+        peers[port] = Peer(root, journal)
+        yield peers[port], 123
+
+    async def connect(port):
+        return nullcontext(peers[port])
+
+    with patch.object(gateway, 'GitDialogueModel', model), patch.object(gateway, 'start_gateway', start), \
+            patch.object(gateway, 'connect_socket', connect), patch.object(probe, 'Gateway', lambda peer: peer), \
+            patch('nsh_desktop_ipc_smoke.shell_policy_desktop', desktop):
+        yield
 
 
 class PolicyRunTests(unittest.TestCase):
@@ -1098,127 +1248,57 @@ class PolicyRunTests(unittest.TestCase):
             else:
                 self.assertEqual(receipt['first_failure']['stage'], 'verify')
 
+    def test_transport_disconnects(self):
+        import io
+        from unittest.mock import AsyncMock
+        from nsh_s2_shell.desktop_ipc import read_packet
+        from websockets.exceptions import ConnectionClosedError
+        from websockets.frames import Close
+
+        for data in (b'', b'xx', b'\x00\x00\x00\x03x', 'send', 'receive'):
+            async def capture(*args, journal, **kwargs):
+                with journal.phase('connect'):
+                    if isinstance(data, bytes):
+                        read_packet(io.BytesIO(data).read, 'private')
+                    else:
+                        socket = AsyncMock()
+                        operation = socket.send if data == 'send' else socket.__aiter__
+                        operation.side_effect = ConnectionClosedError(Close(1011, 'private'), None)
+                        await probe.Gateway(socket).call('private')
+
+            with self.subTest(data=data):
+                status, receipt, _ = self.run_policy(capture)
+                self.assertEqual(status, 1)
+                self.assertEqual(receipt['first_failure']['code'], 'disconnected')
+
     def test_matrix_and_read_only_replay(self):
-        from contextlib import asynccontextmanager, contextmanager, nullcontext
-        from types import SimpleNamespace
-        import gateway_shell_interaction as gateway
         from nsh_panel_gateway import SHELL_ORIGINS
         from policy_evidence import inspect_policy
-        model_class = gateway.GitDialogueModel
-        models = []
-
-        def model():
-            models.append(model_class())
-            return models[-1]
-
-        class Peer:
-            def __init__(self, root, endpoint):
-                self.root = root
-                self.model = models[-1]
-                self.origin = endpoint.context['origin']
-                self.denied = (*SHELL_ORIGINS, 'global', 'agent')[endpoint.context['group'] - 1]
-                self.action = 'allow'
-                self.revoked = False
-
-            def resolve(self, value):
-                future = self.model.future
-                future.get_loop().call_soon_threadsafe(future.set_result, value)
-
-            def write(self):
-                command = self.model.arguments['cmd']
-                marker = Path(command.split("'", 2)[1]) if os.name == 'nt' else self.root / command.split()[-1]
-                marker.parent.mkdir(parents=True, exist_ok=True)
-                marker.write_text('observed\n')
-                self.resolve({'content': '{"success":true}'})
-
-            def rpc(self, method, params):
-                model = self.model
-                if method == 'chat.send':
-                    self.pending = False
-                    model.schema, model.bash_description = {}, 'bash'
-                    if model.arguments is None:
-                        self.resolve(None)
-                    elif 'cmd' not in model.arguments:
-                        model.sent = True
-                        reason = ('Protected Shell action refused (UnverifiedPolicy)' if 'native_action' in model.arguments
-                                  else 'invalid protected Bash request')
-                        self.resolve(dict(is_error=True, content=reason))
-                    elif self.action == 'deny' or self.denied in (self.origin, 'global', 'agent'):
-                        self.resolve(None)
-                    else:
-                        model.sent = True
-                        self.revoked = False
-                        if params['exec_tier'] == 'plan':
-                            self.resolve(dict(is_error=True, content='planning'))
-                        elif params['exec_tier'] == 'ask':
-                            self.pending = True
-                        else:
-                            self.write()
-                    return dict(session_key='private', run_id='private')
-                if method == 'chat.history':
-                    if fault == 'timeout' and model.arguments is None:
-                        raise TimeoutError('private')
-                    return dict(active_run=False, messages=[dict(role='assistant', run_id='private')])
-                if method == 'exec.approvals.pending':
-                    if not self.pending:
-                        return dict(pending=[])
-                    return dict(pending=[dict(record=dict(session_key='private', id='private',
-                                command='bash: ' + model.arguments['cmd'], allowed_decisions=['allow-once', 'deny']))])
-                if method == 'exec.approval.resolve':
-                    self.pending = False
-                    if self.revoked and fault == 'stale':
-                        self.resolve(dict(is_error=True, content='private denied'))
-                    elif params['decision'] == 'deny' or self.revoked:
-                        self.resolve(dict(is_error=True, content='Shell authority is unavailable or changed (policy)'))
-                    else:
-                        self.write()
-                    return dict(ok=True)
-                if method == 'config.update_tool_permissions':
-                    self.action = params['panel_ingress'][self.origin]['overrides']['bash']
-                    self.revoked |= self.action == 'deny'
-                elif method != 'config.get_tool_permissions':
-                    raise AssertionError(method)
-                return {'panel_ingress': {name: {k: {'overrides': {'bash': self.action if name == self.origin else 'deny'}}
-                        for k in ('effective', 'configured')} for name in SHELL_ORIGINS}}
-
-            async def result(self, method, params=None):
-                if method == 'gateway.ticket.create':
-                    return {'ticket': 'private'}
-                value = self.rpc(method, params)
-                await asyncio.sleep(0)
-                return value
-
-            async def call(self, method, params):
-                return {'result': {'authorized': True}}
-
-        @contextmanager
-        def desktop(server, root, config, env, *, journal, **kwargs):
-            yield Peer(root, journal).rpc, SimpleNamespace(pid=123, poll=lambda: None)
-
-        @asynccontextmanager
-        async def start(server, root, config, port, env, *, journal):
-            peers[port] = Peer(root, journal)
-            yield peers[port], 123
-
-        async def connect(port):
-            return nullcontext(peers[port])
-
+        malformed = ('{"success":false,"success":true}', '{"success":true,"x":NaN}',
+                     '{"success":true,"x":Infinity}')
+        large = json.dumps(dict(success=True, stdout='x' * 65536))
         actual = probe.capture_policy
         web = ('gateway_panel',)
-        for order, fault in ((None, None), (SHELL_ORIGINS[::-1], None), (web, None), (web, 'stale'), (web, 'timeout')):
-            peers = {}
+        for order, fault in ((None, None), (SHELL_ORIGINS[::-1], None), (web, None), (web, 'stale'), (web, 'timeout'),
+                             *((web, value) for value in (*malformed, large))):
             single = order == ('gateway_panel',)
 
             async def capture(*args, **kwargs):
                 kwargs['startup_order'] = order
                 await actual(*args, **kwargs)
 
-            with patch.object(gateway, 'GitDialogueModel', model), patch.object(gateway, 'start_gateway', start), \
-                    patch.object(gateway, 'connect_socket', connect), patch.object(probe, 'Gateway', lambda peer: peer), \
-                    patch('nsh_desktop_ipc_smoke.shell_policy_desktop', desktop), \
+            content = fault if fault in (*malformed, large) else None
+            with policy_peers(fault=fault, content=content), \
                     patch('nsh_desktop_ipc_smoke.desktop_network_listeners', return_value=0):
                 status, receipt, root = self.run_policy(capture, gateway_only=single)
-            if fault:
+            if fault in malformed:
+                self.assertEqual(status, 1)
+                self.assertIn(b'"tool":"invalid_json"', (root / 'policy.events.jsonl').read_bytes())
+                self.assertNotEqual(inspect_policy(root), 0)
+                continue
+            if fault == large:
+                self.assertIn(b'"tool":"oversized_content"', (root / 'policy.events.jsonl').read_bytes())
+            elif fault:
                 self.assertEqual(status, 1)
                 expected = 'shell_policy_stale_approval_reason' if fault == 'stale' else 'gateway_panel_turn_history_timeout'
                 self.assertEqual(receipt['failure'], expected)

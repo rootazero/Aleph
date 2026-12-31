@@ -39,7 +39,7 @@ def read_packet(read, method, limit=1_048_576):
     def exact(size, phase):
         part = read(size)
         if len(part) != size:
-            raise RuntimeError(f'Desktop IPC {method} {phase} expected={size} received={len(part)} '
+            raise ConnectionError(f'Desktop IPC {method} {phase} expected={size} received={len(part)} '
                                f'elapsed_ns={time.monotonic_ns() - started}')
         return part
 

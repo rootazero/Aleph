@@ -18,6 +18,8 @@ import time
 from datetime import date, timedelta
 from pathlib import Path
 
+from websockets.exceptions import ConnectionClosed
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "channels"))
 from webhook_provider_lifecycle import (  # noqa: E402
     HOST, Fixtures, Rpc, process_table, socket_port, websockets,
@@ -32,13 +34,16 @@ COMPANION = f"aleph-graph-provider{SUFFIX}"
 class Gateway(Rpc):
     async def call(self, method, params=None):
         sequence = next(self.ids)
-        await self.socket.send(json.dumps({"jsonrpc": "2.0", "id": sequence,
-                                           "method": method, "params": params or {}}))
-        async with asyncio.timeout(100):
-            async for raw in self.socket:
-                reply = json.loads(raw)
-                if reply.get("id") == sequence:
-                    return reply
+        try:
+            await self.socket.send(json.dumps({"jsonrpc": "2.0", "id": sequence,
+                                               "method": method, "params": params or {}}))
+            async with asyncio.timeout(100):
+                async for raw in self.socket:
+                    reply = json.loads(raw)
+                    if reply.get("id") == sequence:
+                        return reply
+        except ConnectionClosed:
+            raise ConnectionError('Gateway disconnected') from None
         raise RuntimeError(f"Gateway disconnected while handling {method}")
 
 

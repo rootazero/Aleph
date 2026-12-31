@@ -15,6 +15,7 @@ LOG = 'policy.events.jsonl'
 RECEIPT = 'policy.json'
 MAX_LINE = 4096
 ORIGINS = ('desktop_ipc', 'gateway_panel')
+TIERS = ('plan', 'ask', 'auto', 'full')
 DIGESTS = ('server_sha256', 'provider_sha256', 'provider_manifest_sha256')
 REFUSALS = ('github_login', 'install', 'unlock', 'unpublished_terminal')
 TOOLS = ('missing_block', 'invalid_block', 'tool_error', 'missing_content', 'invalid_content',
@@ -36,7 +37,7 @@ CODES.update(f'{origin}_{code}' for origin in ORIGINS for code in (
     'unbound_native_action_advertised', 'chat_send_receipt', 'chat_session_changed', 'git_canary_leaked',
     'turn_send_timeout', 'turn_tool_result_timeout', 'turn_model_timeout', 'turn_history_timeout',
     *(f'{name}_not_refused' for name in REFUSALS)))
-ENUMS = {'origin': ORIGINS, 'tier': ('plan', 'ask', 'auto', 'full'),
+ENUMS = {'origin': ORIGINS, 'tier': TIERS,
          'denied_by': ('global', 'agent', 'ingress', 'live', 'restored'),
          'scenario': ('policy', 'unbound', 'live', 'approval', 'restored')}
 IDS = ('group', 'instance', 'attempt', 'request')
@@ -54,7 +55,7 @@ def _reject_constant(_):
     raise ValueError('nonfinite_number')
 
 
-def _decode(data):
+def decode_json(data):
     return json.loads(data, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
 
 
@@ -74,7 +75,7 @@ def classify_tool(block: object) -> str:
     if len(content) > 65536 or len(content.encode('utf-8', 'replace')) > 65536:
         return 'oversized_content'
     try:
-        value = _decode(content)
+        value = decode_json(content)
     except (ValueError, RecursionError):
         return 'invalid_json'
     if type(value) is not dict:
@@ -224,6 +225,142 @@ def _key(row):
     return row['group'], row['origin'], row['attempt']
 
 
+def check_shell_policy(rows, listeners, *, gateway_only=False):
+    origins = ('gateway_panel',) if gateway_only else ORIGINS
+    expected = {(origin, layer, tier) for origin in origins
+                for layer in (None, 'global', 'agent', 'ingress')
+                for tier in (('full',) if layer else TIERS)}
+    if (listeners != ([] if gateway_only else [0] * 8) or len(rows) != len(expected)
+            or {(row['origin'], row['denied_by'], row['tier']) for row in rows} != expected):
+        raise RuntimeError('shell_policy_incomplete_or_listening')
+    denied_effects = 0
+    for row in rows:
+        allowed = not row['denied_by'] and row['tier'] in ('auto', 'full')
+        if not allowed:
+            denied_effects += row['effects']
+        if (row['effects'] != int(allowed)
+                or row['prompts'] != int(not row['denied_by'] and row['tier'] == 'ask')):
+            raise RuntimeError('shell_policy_unexpected_prompt_or_effect')
+    result = {'denied_effects': denied_effects, 'prompts': sum(row['prompts'] for row in rows),
+              'effects': sum(row['effects'] for row in rows)}
+    if not gateway_only:
+        result['desktop_network_listeners'] = max(listeners)
+    return result
+
+
+def check_policy_matrix(data):
+    """Validate legacy observations for either scope, including comparison baselines."""
+    scope = data['scope']
+    _require(scope in ('dual_transport', 'gateway_only'))
+    single = scope == 'gateway_only'
+    origins = ('gateway_panel',) if single else ORIGINS
+    rows, samples = data['turns'], data['desktop_tcp_samples']
+    totals = check_shell_policy(rows, samples, gateway_only=single)
+    _require(all(data[key] == value for key, value in totals.items()))
+    _require(not single or 'desktop_network_listeners' not in data)
+    for name in ('unbound_refusals', 'live_changes', 'approval_checks'):
+        _require(set(data[name]) == set(origins))
+    for origin in origins:
+        _require(data['unbound_refusals'][origin] == list(REFUSALS))
+        for key, tier, reasons in [('live_changes', 'full', ('live', None)),
+                                   ('approval_checks', 'ask', (None, 'restored'))]:
+            for row, reason in zip(data[key][origin], reasons, strict=True):
+                _require((row['origin'], row['tier'], row['denied_by']) == (origin, tier, reason)
+                         and row['effects'] == int(reason is None) and row['prompts'] == int(tier == 'ask')
+                         and row['tool_sent'] is (reason != 'live'))
+    return origins
+
+
+def _check_attempt(events, turn, scenario, *, initial=False):
+    stages = [event['stage'] for event in events]
+    observed = {event['stage']: event for event in events}
+    tool = observed['tool']
+    sent = tool['tool_sent']
+    prompts = turn['prompts'] if turn else 0
+    expected = ['request']
+    if scenario == 'restored':
+        expected.extend(['live_change'] * 2)
+    if prompts:
+        expected.append('approval_reply')
+    # A completed future skips polling entirely.
+    if prompts or 'approval_query' in stages:
+        query = observed['approval_query']
+        _require(query['count'] > 0 and query.get('prompts', 0) == prompts)
+        expected.append('approval_query')
+    if sent:
+        received = observed['tool_received']
+        _require(received['tool_sent'] and received['tool'] == tool['tool'])
+        expected.append('tool_received')
+    expected.extend(('tool', 'history'))
+    _require(observed['history']['count'] > 0)
+    if turn is None:
+        _require(sent is not initial and tool['tool'] == ('missing_block' if initial else 'tool_error'))
+    else:
+        check = observed['file_check']
+        _require(sent == turn['tool_sent'] == check['tool_sent'] and prompts == check['prompts']
+                 and turn['effects'] == check['effects'] and turn['slash_requested'] == (turn['denied_by'] == 'ingress'))
+        if turn['effects']:
+            # The full response passed strict business verification. Only its diagnostic copy is capped.
+            _require(sent and tool['tool'] in ('success', 'oversized_content'))
+        else:
+            _require((not prompts or sent) and tool['tool'] == ('tool_error' if sent else 'missing_block'))
+        expected.extend(('file_check', 'verify'))
+    _require(stages == [*expected, 'attempt'])
+
+
+def _check_business(data, attempts, completed):
+    origins = check_policy_matrix(data)
+    _require(data['native_consent'] == 'not_measured' and data['shortcut_dispatch'] == 'not_observed')
+    turns = {(r['origin'], r['denied_by'], r['tier']): r for r in data['turns']}
+    remaining = set(completed)
+
+    def take(key):
+        remaining.remove(key)
+        return completed[key]
+
+    run = take((None, None, None))
+    _require([r['stage'] for r in run] == ['prepare', *(['cleanup'] * 4), 'verify'])
+    for group, deny in enumerate((*ORIGINS, 'global', 'agent'), 1):
+        _require([r['stage'] for r in take((group, None, None))] == ['group'])
+        for origin in origins:
+            endpoint = take((group, origin, None))
+            stages = [r['stage'] for r in endpoint]
+            instance = endpoint[0]['instance']
+            _require(instance and all(r['instance'] == instance for r in endpoint))
+            expected = ['fixture', 'host']
+            if origin == 'desktop_ipc':
+                _require(stages[2] in ('pipe', 'connect'))
+                expected.extend([stages[2], 'handshake', 'listeners'])
+                _require([r['count'] for r in endpoint if r['stage'] == 'listeners'] == [0, 0])
+            else:
+                expected.extend(('listen', 'handshake', 'connect', 'pair'))
+            ready_index = len(expected) - 1
+            reason = ('ingress' if deny == origin else None) if deny in ORIGINS else deny
+            cases = [('policy', turns[origin, reason, tier]) for tier in (('full',) if reason else TIERS)]
+            if reason is None:
+                expected.extend(('unbound', 'live_change', 'live_change'))
+                cases.extend([('unbound', None)] * (1 + len(REFUSALS)))
+                cases.extend(('live', row) for row in data['live_changes'][origin])
+                cases.extend(zip(('approval', 'restored'), data['approval_checks'][origin], strict=True))
+            expected.append('exercise')
+            if origin == 'desktop_ipc':
+                expected.append('listeners')
+            _require(stages == [*expected, 'cleanup'])
+            previous = endpoint[ready_index]['seq']
+            exercise_end = next(r['seq'] for r in endpoint if r['stage'] == 'exercise')
+            for index, (scenario, turn) in enumerate(cases, 1):
+                key = group, origin, index
+                attempt = attempts[key]
+                _require(previous < attempt['start_seq'] < attempt['end_seq'] < exercise_end)
+                previous = attempt['end_seq']
+                _require(attempt['instance'] == instance and attempt['request'] == index
+                         and attempt['scenario'] == scenario and attempt['state'] == 'complete'
+                         and attempt['tier'] == (turn and turn['tier'])
+                         and attempt['denied_by'] == (turn and turn['denied_by']))
+                _check_attempt(take(key), turn, scenario, initial=index == len(TIERS) + 1)
+    _require(not remaining)
+
+
 class _Trace:
     """Apply identical correlation and lifecycle checks on write and replay."""
 
@@ -234,8 +371,7 @@ class _Trace:
         self.attempts = {}
         self.requests = {}
         self.last_attempt = {}
-        self.completed_requests = set()
-        self.run_cleaned = False
+        self.completed = {}
         self.error_counts = {}
         self.error_sources = set()
         self.pending = set()
@@ -335,17 +471,13 @@ class _Trace:
             self.first_install = row['first_install']
         if stage == 'attempt':
             if state == 'start':
-                self.run_cleaned = False
                 self.last_attempt[key[:2]] = ctx['attempt']
                 self.requests[ctx['group'], ctx['origin'], ctx['instance']] = ctx['request']
                 self.attempts[key] = dict(ctx, start_seq=row['seq'], state='start')
             else:
                 self.attempts[key].update(state=state, end_seq=row['seq'])
-                self.run_cleaned = False
-        if stage == 'request' and state == 'complete':
-            self.completed_requests.add(key)
-        if stage == 'cleanup' and state == 'complete' and not any(ctx.values()):
-            self.run_cleaned = True
+        if state == 'complete' and stage != 'run':
+            self.completed.setdefault(key, []).append(row)
         summary = dict(seq=row['seq'], stage=stage, state=state, group=row['group'],
                        origin=row['origin'], attempt=row['attempt'])
         if 'code' in row:
@@ -369,12 +501,15 @@ class _Trace:
         if self.terminal is None:
             self.digest.update(_encode(row))
 
-    def successful(self, scope):
-        origins = {'gateway_panel'} if scope == 'gateway_only' else set(ORIGINS)
-        return bool(self.build and scope and {key[1] for key in self.attempts} == origins
-                    and self.completed_requests == self.attempts.keys() and self.run_cleaned
-                    and not (self.pending or self.failures or self.cancellations)
-                    and all(item['state'] == 'complete' for item in self.cleanup))
+    def successful(self, receipt):
+        if (not self.build or self.pending or self.failures or self.cancellations
+                or any(item['state'] != 'complete' for item in self.cleanup)):
+            return False
+        try:
+            _check_business(receipt, self.attempts, self.completed)
+        except (KeyError, TypeError, ValueError, IndexError, RuntimeError):
+            return False
+        return True
 
     def diagnostics(self):
         return dict(diagnostic_version=VERSION, run=self.run, build=self.build, first_install=self.first_install,
@@ -526,7 +661,7 @@ class PolicyJournal(PolicyScope):
     def finish(self, evidence: dict) -> None:
         trace = self._trace
         receipt = dict(_legacy(evidence), **trace.diagnostics())
-        success = (evidence.get('status') == 'complete' and 'failure' not in evidence and trace.successful(receipt.get('scope'))
+        success = (evidence.get('status') == 'complete' and 'failure' not in evidence and trace.successful(receipt)
                    and _build(evidence.get('build')) == trace.build)
         receipt['status'] = 'complete' if success else 'failed'
         if not success:
@@ -561,14 +696,14 @@ class PolicyJournal(PolicyScope):
 def _check_receipt(trace, path):
     if not path.is_file():
         return 'missing_receipt'
-    receipt = _decode(path.read_bytes())
+    receipt = decode_json(path.read_bytes())
     _require(type(receipt) is dict and trace.terminal is not None)
     expected = dict(_legacy(receipt), **trace.diagnostics(), status=trace.terminal['state'])
     if expected['status'] == 'failed':
         _require(_enum(receipt['failure'], CODES))
         expected['failure'] = receipt['failure']
     else:
-        _require(trace.successful(expected.get('scope')))
+        _require(trace.successful(expected))
     _require(_encode(receipt) == _encode(expected)
              and trace.terminal['receipt_sha256'] == hashlib.sha256(_encode(receipt)).hexdigest())
     return expected['status']
@@ -586,7 +721,7 @@ def inspect_policy(out: Path) -> int:
                     if not line.endswith(b'\n'):
                         result = 'truncated'
                         break
-                    row = _decode(line)
+                    row = decode_json(line)
                     _require(type(row) is dict)
                     if row.get('version') != VERSION:
                         result = 'unknown_version'

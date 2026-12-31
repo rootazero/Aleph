@@ -35,7 +35,7 @@ def cleanup(journal, **context):
     journal.emit('cleanup', 'complete', **context)
 
 
-def successful(out):
+def request_only(out):
     journal = prepared(out)
     complete_attempt(journal, TURN)
     cleanup(journal)
@@ -147,9 +147,50 @@ journal.finish({'status': 'failed'})
         all_outputs = self.output.getvalue() + ''.join(p.read_text() for p in self.out.iterdir())
         self.assertNotIn(secret, all_outputs)
 
+    def test_complete_receipt_requires_matching_business_events(self):
+        import hashlib
+        from types import SimpleNamespace
+        from policy_evidence import _encode
+        from test_shell_interaction import policy_peers, probe
+
+        with policy_peers(), patch.object(probe, 'build_evidence', return_value=BUILD), \
+                patch('nsh_desktop_ipc_smoke.desktop_network_listeners', return_value=0):
+            self.assertEqual(probe.policy(SimpleNamespace(out=self.out, binary=Path(__file__), gateway_only=False)), 0)
+        original, receipt = self.log.read_bytes(), self.receipt.read_bytes()
+        for change in ('tool', 'history', 'file_check', 'listeners', 'approval_query', 'turns', 'live_changes',
+                       'unbound_refusals', 'approval_checks', 'desktop_tcp_samples', 'effects'):
+            with self.subTest(change=change):
+                rows = [json.loads(line) for line in original.splitlines()]
+                data = json.loads(receipt)
+                if change == 'turns':
+                    data[change][0]['tool_sent'] = not data[change][0]['tool_sent']
+                elif change in ('approval_checks', 'live_changes', 'unbound_refusals'):
+                    data[change]['desktop_ipc'].pop()
+                elif change == 'desktop_tcp_samples':
+                    data[change].pop()
+                elif change == 'effects':
+                    data[change] += 1
+                elif change == 'tool':
+                    for row in rows:
+                        if row.get('tool') == 'success':
+                            row['tool'] = 'invalid_json'
+                else:
+                    item = next(r for r in rows if r['stage'] == change and r['state'] == 'complete')
+                    item['effects' if change == 'file_check' else 'count'] = int(change in ('listeners', 'file_check'))
+                # Recompute both digests so the business checks must detect the inconsistency.
+                body = b''.join(map(_encode, rows[:-1]))
+                data['events_sha256'] = hashlib.sha256(body).hexdigest()
+                rows[-1]['receipt_sha256'] = hashlib.sha256(_encode(data)).hexdigest()
+                self.log.write_bytes(body + _encode(rows[-1]))
+                self.receipt.write_bytes(_encode(data))
+                self.assertNotEqual(inspect_policy(self.out), 0)
+
     def test_inspect_rejects_inconsistent_receipts(self):
         out = self.out
-        successful(out)
+        from test_shell_interaction import policy_peers, probe
+        from types import SimpleNamespace
+        with policy_peers(), patch.object(probe, 'build_evidence', return_value=BUILD):
+            self.assertEqual(probe.policy(SimpleNamespace(out=out, binary=Path(__file__), gateway_only=True)), 0)
         original = self.log.read_bytes()
         receipt = self.receipt.read_bytes()
         self.assertEqual(inspect_policy(out), 0)
@@ -203,6 +244,12 @@ journal.finish({'status': 'failed'})
         for block, expected in cases:
             self.assertEqual(classify_tool(block), expected)
 
+    def test_request_only_gateway_cannot_claim_success(self):
+        request_only(self.out)
+        self.assertEqual(json.loads(self.receipt.read_bytes())['failure'], 'incomplete')
+        self.assertNotEqual(inspect_policy(self.out), 0)
+        self.assertEqual(json.loads(self.output.getvalue())['result'], 'failed')
+
     def test_incomplete_dual_scope_cannot_claim_success(self):
         journal = prepared(self.out)
         complete_attempt(journal, TURN)
@@ -231,13 +278,14 @@ journal.finish({'status': 'failed'})
                         desktop_network_listeners=0)
         journal.finish(original.copy())
         receipt = json.loads(self.receipt.read_bytes())
+        original.update(status='failed', failure='incomplete')
         for key, value in original.items():
             self.assertEqual(receipt[key], value)
         self.assertEqual([item['temperature'] for item in receipt['attempts']], ['cold', 'cold', 'warm'])
-        self.assertEqual(inspect_policy(self.out), 0)
+        self.assertNotEqual(inspect_policy(self.out), 0)
 
     def test_invalid_line_does_not_change_last_complete_attempt(self):
-        successful(self.out)
+        request_only(self.out)
         lines = self.log.read_bytes().splitlines(keepends=True)
         lines[6] = json.dumps({**json.loads(lines[6]), 'extra': 'secret'}).encode() + b'\n'
         self.log.write_bytes(b''.join(lines))
@@ -257,7 +305,7 @@ journal.finish({'status': 'failed'})
         self.assertNotIn('secret', self.log.read_text() + self.receipt.read_text() + self.output.getvalue())
 
     def test_duplicate_json_fields_are_ambiguous(self):
-        successful(self.out)
+        request_only(self.out)
         original = self.log.read_bytes()
         self.log.write_bytes(original.replace(b'{', b'{"version":42,', 1))
         self.assertNotEqual(inspect_policy(self.out), 0)

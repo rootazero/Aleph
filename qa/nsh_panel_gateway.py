@@ -19,9 +19,9 @@ import uuid
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
-
-SHELL_ORIGINS = ('desktop_ipc', 'gateway_panel')
-SHELL_TIERS = ('plan', 'ask', 'auto', 'full')
+from sandbox.policy_evidence import (
+    ORIGINS as SHELL_ORIGINS, TIERS as SHELL_TIERS, check_shell_policy, decode_json,
+)
 
 
 def shell_policy_config(deny):
@@ -31,29 +31,6 @@ def shell_policy_config(deny):
     return '\n[sandbox]\nenabled = true\n' + ''.join(
         f'\n[{section}.overrides]\nbash = "{"deny" if name == deny else "allow"}"\n'
         for name, section in rules.items())
-
-
-def check_shell_policy(rows, listeners, *, gateway_only=False):
-    origins = ('gateway_panel',) if gateway_only else SHELL_ORIGINS
-    expected = {(origin, layer, tier) for origin in origins
-                for layer in (None, 'global', 'agent', 'ingress')
-                for tier in (('full',) if layer else SHELL_TIERS)}
-    if (bool(listeners) == gateway_only or any(n != 0 for n in listeners) or len(rows) != len(expected)
-            or {(row['origin'], row['denied_by'], row['tier']) for row in rows} != expected):
-        raise RuntimeError('shell_policy_incomplete_or_listening')
-    denied_effects = 0
-    for row in rows:
-        allowed = not row['denied_by'] and row['tier'] in ('auto', 'full')
-        if not allowed:
-            denied_effects += row['effects']
-        if (row['effects'] != int(allowed)
-                or row['prompts'] != int(not row['denied_by'] and row['tier'] == 'ask')):
-            raise RuntimeError('shell_policy_unexpected_prompt_or_effect')
-    result = {'denied_effects': denied_effects, 'prompts': sum(row['prompts'] for row in rows),
-              'effects': sum(row['effects'] for row in rows)}
-    if not gateway_only:
-        result['desktop_network_listeners'] = max(listeners)
-    return result
 
 
 async def set_live_ingress(call, origin, action):
@@ -99,10 +76,11 @@ async def shell_policy_turn(call, model, root, origin, tier, denied_by, *, appro
 
 
 async def _policy_turn(call, model, root, origin, tier, denied_by, approve_fixture, attempt):
+    workspace = root / 'home/.aleph/workspaces/main'
     if os.name == 'nt':
         # AppContainer can expose a different PowerShell drive from the process cwd.
         marker = secrets.token_urlsafe(9) + '.txt'
-        expected = root / 'home/.aleph/workspaces/main' / marker
+        expected = workspace / marker
         location = str(expected.absolute()).replace("'", "''")
         cmd = f"Add-Content -Value observed -LiteralPath '{location}'"
         # Match MAX_SUMMARY_CHARS in exec_approval/action.rs before arming the model.
@@ -110,7 +88,7 @@ async def _policy_turn(call, model, root, origin, tier, denied_by, approve_fixtu
             raise RuntimeError('shell_policy_command_too_long')
     else:
         marker = f'shell-qa-{uuid.uuid4().hex}.txt'
-        expected = root / marker
+        expected = workspace / marker
         cmd = f'echo observed >> {marker}'
     message, future = model.arm({'cmd': cmd})
     if denied_by == 'ingress':
@@ -213,7 +191,7 @@ def _verify_policy_result(block, sent, allowed, approve_fixture, prompts, denied
     if allowed:
         if not sent or not isinstance(block, dict) or block.get('is_error', False) is not False:
             raise RuntimeError('shell_policy_launch_failed')
-        value = json.loads(block['content'])
+        value = decode_json(block['content'])
         if not isinstance(value, dict) or value.get('success') is not True:
             raise RuntimeError('shell_policy_launch_failed')
     elif block is not None:

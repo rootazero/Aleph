@@ -203,6 +203,7 @@ function Get-Installation {
 
 function Invoke-Community {
     $installation = Get-Installation
+    $hashes = Confirm-Installation $installation
     $base, $server, $cli, $provider = $installation.base, $installation.server, $installation.cli, $installation.provider
     $receipt.run = "community-$([guid]::NewGuid().ToString('N'))"
     $receipt.peers = @()
@@ -266,7 +267,10 @@ function Invoke-Community {
                 Assert-PrivateEntry ([IO.FileInfo]::new($summary))
                 [IO.File]::Copy($summary, "$prefix.receipt.json")
                 $data = [IO.File]::ReadAllText($summary) | ConvertFrom-Json
-                $valid = $data.peer -ceq $result.sha256 -and $data.runs.Count -eq 4
+                $valid = $data.peer -is [string] -and $data.peer -ceq $result.sha256 -and $data.runs.Count -eq 4
+                foreach ($key in 'server', 'cli', 'provider') {
+                    $valid = $valid -and $data.$key -is [string] -and $data.$key -ceq $hashes[$key]
+                }
                 $result.admission = if (!$valid) { 'invalid_receipt' }
                     elseif ($result.live -eq 1 -and $data.core_import_refused) { 'core_unverified_pe_import' }
                     elseif ($result.live) { 'other_failure' }

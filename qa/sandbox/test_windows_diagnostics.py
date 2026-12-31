@@ -37,8 +37,10 @@ class WindowsDiagnosticsTests(unittest.TestCase):
         self.assertEqual(result.returncode == 0, success, result)
         self.assertEqual(self.outside_marker.read_bytes(), b'unchanged')
         self.assertNotIn(str(self.source).encode(), result.stdout + result.stderr)
-        if success:
-            return json.loads(result.stdout)
+        data = json.loads(result.stdout)
+        self.assertEqual(data['phase'], phase)
+        self.assertIs(data['ok'], success)
+        return data
 
     def test_private_install_and_cleanup(self):
         receipt = self.phase('Prepare')
@@ -129,6 +131,45 @@ function cargo {
                     changed = lines[:index] + [lines[index]] * count + lines[index + 1:]
                     probes.write_text('\n'.join(changed), encoding='utf-8')
                     self.phase('Native', success=False, script=script)
+
+    def test_community_verifies_installation_and_receipt_before_admission(self):
+        script = self.instrument('function Install-Binaries', r"""
+function rustc { [IO.File]::WriteAllText($peer, 'peer'); $global:LASTEXITCODE = 0 }
+function cl.exe { rustc }
+function dumpbin.exe { 'kernel32.dll'; $global:LASTEXITCODE = 0 }
+function python {
+    [void][IO.Directory]::CreateDirectory($peerWork)
+    $data = @{runs=@(1,2,3,4); peer=$result.sha256}
+    foreach ($key in 'server','cli','provider') {
+        $data[$key] = (Get-FileHash -LiteralPath $installation[$key]).Hash.ToLowerInvariant()
+    }
+    if ($env:QA_MISMATCH) { $data[$env:QA_MISMATCH] = '0' * 64 }
+    [IO.File]::WriteAllText($summary, ($data | ConvertTo-Json))
+    $global:LASTEXITCODE = 0
+}
+""")
+        self.phase('Prepare', script=script)
+        archive = self.root
+        self.root = archive.with_name('work')
+        self.phase('Prepare', script=script)
+        work, self.root = self.root, archive
+        extra = ['-WorkRoot', work]
+        for binary in ('aleph-server.exe', 'aleph.exe', 'aleph-sandbox-provider.exe'):
+            with self.subTest(binary=binary):
+                path = next(work.rglob(binary))
+                original = path.read_bytes()
+                path.write_bytes(b'mismatch')
+                try:
+                    self.phase('Community', False, script=script, extra=extra)
+                    self.assertFalse(list(archive.glob('community-*')))
+                finally:
+                    path.write_bytes(original)
+        from unittest.mock import patch
+        for key in ('', 'server', 'cli', 'provider', 'peer'):
+            with self.subTest(key=key), patch.dict(os.environ, QA_MISMATCH=key):
+                result = self.phase('Community', not key, script=script, extra=extra)
+                self.assertEqual([p['admission'] for p in result['peers']],
+                                 ['invalid_receipt' if key else 'accepted'] * 2)
 
     def test_policy_claim_and_installation_digest(self):
         script = self.instrument('function Install-Binaries', r"""
@@ -352,51 +393,34 @@ class MatrixTests(unittest.TestCase):
             (qa / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(SCRIPT.parents[1] / name, qa / name)
         source = qa / 'sandbox/fixture.py'
-        source.write_text(f'data = {self.fixture()!r}\nbuild = {build!r}\n' + r'''
-from types import SimpleNamespace
+        shutil.copyfile(SCRIPT.with_name('test_shell_interaction.py'), qa / 'sandbox/test_shell_interaction.py')
+        source.write_text(f'build = {build!r}\n' + r'''
 import nsh_desktop_ipc_smoke as desktop
 import nsh_panel_gateway as panel
 import shell_interaction as qa
-from shell_interaction import milliseconds, policy
+from shell_interaction import milliseconds
+from test_shell_interaction import policy_peers
 
 qa.build_evidence = lambda server: build
 desktop.desktop_network_listeners = lambda pid: 0
 
-async def call(method, params):
-    pass
-
-async def turn(rpc, model, root, origin, tier, reason, approve_fixture, attempt):
-    with attempt.phase('request'):
-        await rpc('chat.send', {})
-    await rpc('chat.history', {})
-
-async def capture(server, evidence, *, gateway_only, journal, startup_order):
-    assert startup_order == panel.SHELL_ORIGINS[::-1]
-    for i, origin in enumerate(startup_order):
-        for group, reason in enumerate((None, 'ingress', 'global', 'agent'), 1):
-            endpoint = journal.endpoint(group, origin, group * 2 + i)
-            for tier in (('full',) if reason else (*panel.SHELL_TIERS, 'full', 'full', 'ask', 'ask')):
-                model = SimpleNamespace(roundtrip_ns=5000000 if not reason else None)
-                await panel.shell_policy_turn(call, model, (group, i), origin, tier, reason, journal=endpoint)
-            desktop.desktop_network_listeners(0)
-    evidence.update(data)
-    with journal.phase('cleanup'):
-        pass
-
-qa.capture_policy = capture
-panel._policy_turn = turn
+def policy(args):
+    assert args.startup_order == panel.SHELL_ORIGINS[::-1]
+    with policy_peers():
+        return qa.policy(args)
 ''', encoding='utf-8')
         out = root / 'trial'
-        result = matrix.measure(source, source, out, out, 'reverse', 'candidate', build)
+        result = matrix.measure(source, source, out, QA, 'reverse', 'candidate', build)
         self.assertTrue(result['ok'], (result, (out / 'process.log').read_bytes()))
         self.assertGreater(result['qa_peak_bytes'], 0)
         self.assertEqual(len(result['turns']), 22)
         summary = matrix.summarize([dict(load='reverse', side='candidate', runs=[result], seconds=1)])
         stats = summary['reverse']['candidate']
         self.assertEqual(stats['cold']['response_ms']['n'], 8)
-        self.assertEqual(stats['warm']['tool_ms'], dict(n=14, p50=5., p95=5.))
+        # Two live denials never dispatch a tool.
+        self.assertEqual(stats['warm']['tool_ms'], dict(n=12, p50=5., p95=5.))
         first = (out / 'policy/policy.json').read_bytes()
-        self.assertFalse(matrix.measure(source, source, out, out, 'reverse', 'candidate', build)['ok'])
+        self.assertFalse(matrix.measure(source, source, out, QA, 'reverse', 'candidate', build)['ok'])
         self.assertEqual(first, (out / 'policy/policy.json').read_bytes())
 
     def test_failed_verify_command_does_not_skip_independent_groups(self):

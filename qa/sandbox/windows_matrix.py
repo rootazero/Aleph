@@ -16,31 +16,13 @@ from types import SimpleNamespace
 
 
 def check_matrix(data):
-    from policy_evidence import ORIGINS, REFUSALS
-    qa = str(Path(__file__).resolve().parents[1])
-    if qa not in sys.path:
-        sys.path.insert(0, qa)
-    import nsh_panel_gateway as panel
-
+    from policy_evidence import check_policy_matrix
     try:
-        rows, samples = data['turns'], data['desktop_tcp_samples']
-        if (data['scope'] != 'dual_transport' or data['status'] != 'complete' or samples != [0] * 8
+        if (data['scope'] != 'dual_transport' or data['status'] != 'complete'
                 or any(item['state'] != 'complete' for item in data.get('cleanup', []))):
             raise ValueError('incomplete')
-        totals = panel.check_shell_policy(rows, samples)
-        if any(data[key] != value for key, value in totals.items()):
-            raise ValueError('totals')
-        for origin in ORIGINS:
-            if data['unbound_refusals'][origin] != list(REFUSALS):
-                raise ValueError('unbound')
-            for key, tier, reasons in [('live_changes', 'full', ('live', None)),
-                                       ('approval_checks', 'ask', (None, 'restored'))]:
-                for row, reason in zip(data[key][origin], reasons, strict=True):
-                    if ((row['origin'], row['tier'], row['denied_by']) != (origin, tier, reason)
-                            or row['effects'] != int(reason is None) or row['prompts'] != int(tier == 'ask')
-                            or row['tool_sent'] is not (reason != 'live')):
-                        raise ValueError(key)
-        return rows, samples, totals['denied_effects']
+        check_policy_matrix(data)
+        return data['turns'], data['desktop_tcp_samples'], data['denied_effects']
     except (KeyError, TypeError, RuntimeError) as error:
         raise ValueError('invalid_matrix') from error
 

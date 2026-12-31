@@ -170,13 +170,13 @@ $inspectExit = $LASTEXITCODE
 
 [policy](../../qa/sandbox/shell_interaction.py) 默认并行运行本机 Desktop IPC 命名管道和独立的配对 Web Gateway，标准构建即可。`--gateway-only` 仅辅助定位。先核对 `scope=dual_transport`，再按组和入口核对 `turns`，每端 plan、ask、auto、full 及 global、agent、ingress 三种受限 full，共 14 回合。逐次核对 `desktop_tcp_samples` 的 8 次采样均为零，另查未绑定拒绝、`live_changes`、`approval_checks`、审批次数、真实落点和拒绝零写入。采样耗时与命令耗时分开。旧 macOS 首轮的 `shell_policy_launch_failed` 和已完成列表顺序无法确定失败端，受控故障只验证分类。
 
-Windows [审批夹具](../../qa/nsh_panel_gateway.py) 把转义后的绝对落点写进 `Add-Content`。`ask` 的完整命令超过 [200 字符](../../src/sandbox/exec_approval/action.rs)时，夹具在安排模型响应前报 `shell_policy_command_too_long`，不能据此认定产品拒绝审批。缩短私有临时根后换新输出目录。矩阵为两版 QA 在短 `-WorkRoot` 下逐样本创建临时目录并设置上述三个变量。
+两个平台均要求文件只落在当前私有夹具的 `home/.aleph/workspaces/main`。非 Windows 使用相对命令，夹具根的同名文件也会导致核验失败。Windows [审批夹具](../../qa/nsh_panel_gateway.py) 把转义后的绝对落点写进 `Add-Content`。`ask` 的完整命令超过 [200 字符](../../src/sandbox/exec_approval/action.rs)时，夹具在安排模型响应前报 `shell_policy_command_too_long`，不能据此认定产品拒绝审批。缩短私有临时根后换新输出目录。矩阵为两版 QA 在短 `-WorkRoot` 下逐样本创建临时目录并设置上述三个变量。
 
 按以下顺序读[证据](../../qa/sandbox/policy_evidence.py)。
 
-1. `inspect-policy` 只读，不重放。`result=complete` 且退出 0 表示成功终态、回执与事件一致，仍要核对入口范围。其余非零，保留采集退出码。摘要仅列 `result`、`complete_lines`、各端 `last`、`unfinished`。定位失败仍须直接读取 `policy.json` 的 `first_failure`（若有回执）。`missing_events` 包括只有历史 `policy.json` 的情况，仍可直接读旧字段。`truncated` 表示末行未写完，`invalid_event`、`sequence_gap`、`unknown_version` 或 `invalid_receipt` 要保留原件查证。强杀可能仅留下日志，最后开始的动作不能直接判作根因。
+1. `inspect-policy` 只读，不重放。`result=complete` 且退出 0 表示成功终态、回执与事件一致，仍要核对入口范围。每个入口须有 16 次尝试，含 7 个策略回合、未绑定检查的首次请求和 4 次拒绝、2 次动态变更、2 次审批。双通道共 32 次，桌面每组前后各采样一次。`gateway_only` 只核验网关，桌面采样为空。其余非零，保留采集退出码。摘要仅列 `result`、`complete_lines`、各端 `last`、`unfinished`。定位失败仍须直接读取 `policy.json` 的 `first_failure`（若有回执）。`missing_events` 包括只有历史 `policy.json` 的情况，仍可直接读旧字段。`truncated` 表示末行未写完，`invalid_event`、`sequence_gap`、`unknown_version` 或 `invalid_receipt` 要保留原件查证。强杀可能仅留下日志，最后开始的动作不能直接判作根因。
 2. `policy.events.jsonl` 每行最多 4096 字节。按 `version=1`、`run`、全局 `seq` 和单调 `elapsed_ns` 排序，在 `group` 内用 `origin`（`desktop_ipc`、`gateway_panel`）、`instance`、`attempt`、`request` 关联 `scenario`、`tier`、`denied_by`。未确定项可为空。`temperature` 按同实例请求首个 cold、后续 warm 区分。`first_install` 直接命令未指定时为空，矩阵首轮为真，不代表系统缓存已清空。`build_ref` 关联构建，准备早期可能没有摘要。
-3. `policy.json` 保留 `scope`、`status`、失败时的 `failure` 等兼容字段。`diagnostic_version=1` 新增 `build`、`attempts`、`events_sha256` 等。按 `first_failure` 找最早观察到的非清理失败，分读 `accompanying`、`cancellations`、`cleanup`，检查 `errors`、`error_count` 和 `truncated`。沿 `stage`、`state` 查准备、宿主、管道或监听、连接握手和配对、请求、审批、工具、历史、文件核验与清理。工具缺块 `missing_block`、`tool_error`、`invalid_json`、`missing_success`、`invalid_success` 和显式 `failure` 分开，只有布尔真表示工具成功。预期拒绝须结合场景判断。
+3. `policy.json` 保留 `scope`、`status`、失败时的 `failure` 等兼容字段。`diagnostic_version=1` 新增 `build`、`attempts`、`events_sha256` 等。按 `first_failure` 找最早观察到的非清理失败，分读 `accompanying`、`cancellations`、`cleanup`，检查 `errors`、`error_count` 和 `truncated`。沿 `stage`、`state` 查准备、宿主、管道或监听、连接握手和配对、请求、审批、工具、历史、文件核验与清理。工具缺块 `missing_block`、`tool_error`、`invalid_json`、`missing_success`、`invalid_success` 和显式 `failure` 分开，只有严格 JSON 对象的 `success` 为布尔真才表示工具成功。重复键、`NaN` 和 `Infinity` 都无法通过。诊断副本超过 65536 字节时记录 `oversized_content`，完整响应仍须通过业务核验。预期拒绝按场景核验未派发或工具报错、审批和零写入。
 
 输出目录必须为空或尚未创建。日志独占创建、逐行刷新，最终回执经同目录临时文件无覆盖发布。记录或发布失败、取消、清理异常均需复查，断电持久性无保证。保留首份文件和摘要，排除磁盘、路径或安装问题后换新目录重试。只归档脱敏字段，禁止带出原始日志、异常文本、命令、聊天、工具块、路径、令牌和环境。
 
@@ -206,7 +206,7 @@ python -B qa/sandbox/shell_interaction.py inspect-policy --out $out
 |---|---|
 | `-Phase Compare -WorkRoot $work -BaselineSource $baseline` | `$baseline` 为独立基线源码根（本轮 `09d51edef4`），须含不同的 `qa/sandbox/shell_interaction.py`。[矩阵](../../qa/sandbox/windows_matrix.py) 在同一安装交替两版 QA，五组常规、一组双并发，另加候选逆序。按样本核对，不用于比较两套产品二进制。 |
 | `-Phase Native` | 分别跑 `windows_diagnostics`、`windows_input`、`process`，保留各自 `.log`、`.exit`。`windows_input` 直达 init，核对 `ConstrainedLanguage`、私有临时目录和 EOF。另查真实 Provider Hello、配置、创建、退出码、双流和回收。 |
-| `-Phase Community -WorkRoot $work` | 可用 `-OriginalPeer` 指定原始 Rust 对端，否则现场编译。与[固定 C 夹具](../../qa/sandbox/community_process_windows.c) 分列属主、PE 导入、准入及[直登和插件](../../qa/sandbox/community_live.py)结果。 |
+| `-Phase Community -WorkRoot $work` | 先核对归档根与运行根的安装摘要，再逐份核对 Server、CLI、Provider 和对端摘要。可用 `-OriginalPeer` 指定原始 Rust 对端，否则现场编译。与[固定 C 夹具](../../qa/sandbox/community_process_windows.c) 分列属主、PE 导入、准入及[直登和插件](../../qa/sandbox/community_live.py)结果。 |
 | `-Phase Verify -VerifyGroup Input` | [分组](../../qa/sandbox/windows_verify.py) 默认 `All`，可选 `Input`、`Metadata`、`Audit`、`Providers`、`Core`、`Projection`、`Server`、`Cli`、`Reference`、`Python`、`Full`。单跑 `Audit` 用 `-MetadataPath` 指定本根内 Metadata 产物，`Full` 自行生成。先审查工作树夹具，相关临时目录在任务树 `.worktrees/`。 |
 | `-Phase Cleanup` | 先保存脱敏证据和 SHA-256 清单到任务树 `.superpowers/verification/`。此阶段删除经过标记与权限检查的整个 `-Root`，不清理外部工作根。前后核对进程树、包目录、映射、临时配置、缓存和文件。另行只回收能证明属于本轮的新增项，新进程复查，遇联接或归属不明停止。 |
 
