@@ -30,23 +30,37 @@ pub(super) type Call = (String, String);
 
 #[derive(Default)]
 pub(super) struct Evidence {
+    instance: Option<String>,
     latest: HashMap<Call, Observation>,
     pub(super) visible: Vec<(usize, String, bool)>,
 }
 
 struct Observation {
     head: u64,
-    fingerprint: u64,
+    // None marks a revoked snapshot, including conflicts at the same head.
+    fingerprint: Option<u64>,
     reference: Option<Reference>,
 }
 
 impl Evidence {
+    pub(super) fn suspend(&mut self) {
+        for observation in self.latest.values_mut() {
+            observation.reference = None;
+        }
+    }
+
     pub(super) fn observe(
         &mut self,
         session: &str,
         instance: Option<&str>,
         messages: &mut [Message],
     ) {
+        if instance.is_none() {
+            self.suspend();
+        } else if self.instance.as_deref() != instance {
+            self.latest.clear();
+            self.instance = instance.map(str::to_owned);
+        }
         for message in messages {
             let Some(raw) = message.tool_call.take() else {
                 continue;
@@ -78,15 +92,20 @@ impl Evidence {
             raw.hash(&mut hash);
             let fingerprint = hash.finish();
             if let Some(previous) = previous.filter(|p| p.head == head) {
-                if previous.fingerprint != fingerprint
+                if previous.fingerprint != Some(fingerprint)
                     || previous
                         .reference
                         .as_ref()
                         .is_some_and(|r| !r.matches_row(message))
                 {
+                    previous.fingerprint = None;
                     previous.reference = None;
+                    continue;
                 }
-                continue;
+                if previous.reference.is_some() {
+                    continue;
+                }
+                // Rebuild a suspended reference only from an identical fresh observation.
             }
             // Even an unreadable newer body retires the previous reference.
             let reference = serde_json::from_value::<HistoryToolCall>(*raw)
@@ -97,7 +116,7 @@ impl Evidence {
                 key,
                 Observation {
                     head,
-                    fingerprint,
+                    fingerprint: reference.as_ref().map(|_| fingerprint),
                     reference,
                 },
             );

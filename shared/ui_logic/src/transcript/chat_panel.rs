@@ -102,6 +102,7 @@ struct PendingSend {
 #[derive(Deserialize)]
 struct History {
     session_key: String,
+    canonical_session_key: Option<String>,
     #[serde(default, deserialize_with = "answers::optional")]
     session_instance: Option<String>,
     messages: Vec<Message>,
@@ -471,6 +472,7 @@ impl ChatState {
         };
         if session != self.session {
             self.revoke_evidence(&mut patch);
+            self.evidence = Default::default();
             self.answer_scope = AnswerScope::Unknown;
             self.plan.reset(session.clone(), self.plan_generation);
             self.session = session;
@@ -712,7 +714,7 @@ impl ChatState {
                     .push(message.text_row(key, settled, Vec::new(), None));
             }
         }
-        self.evidence = Default::default();
+        self.evidence.suspend();
     }
 
     pub fn interrupt(&mut self) -> Value {
@@ -792,9 +794,6 @@ impl ChatState {
             .filter(|message| message.role == "assistant")
             .filter_map(|message| message.run_id.as_deref())
             .collect();
-        if self.answer_scope.instance() != history.session_instance.as_deref() {
-            self.evidence = Default::default();
-        }
         let request_answer_history = self.bind_answer_history(&history, &assistant_runs);
         let mut confirmed = Vec::new();
         for run in std::mem::take(&mut self.sealed) {
@@ -876,7 +875,10 @@ impl ChatState {
                 .collect()
         };
         self.evidence.observe(
-            &self.session,
+            history
+                .canonical_session_key
+                .as_deref()
+                .unwrap_or(&self.session),
             self.answer_scope.instance(),
             &mut history.messages,
         );
@@ -998,7 +1000,10 @@ impl ChatState {
             }
         }
         self.evidence.observe(
-            &self.session,
+            history
+                .canonical_session_key
+                .as_deref()
+                .unwrap_or(&self.session),
             self.answer_scope.instance(),
             &mut history.messages,
         );

@@ -1948,3 +1948,84 @@ fn history_evidence_reanchors_split_pages_and_malformed_newer_card_revokes() {
         assert!(patch["rows"][0].get("evidence").is_none());
     }
 }
+
+fn evidence_snapshot(head: u64, missing: bool) -> Value {
+    let mut tool = evidence_tool("one", 4, 4, head);
+    tool["tool_call"]["delivery_missing"] = missing.into();
+    evidence_page(
+        json!([
+            {"role":"assistant","message_id":"s-1:3","content":"answer","run_id":"one"},tool
+        ]),
+        None,
+        None,
+    )
+}
+
+#[test]
+fn history_evidence_reconnect_keeps_revocations_until_newer_or_new_instance() {
+    for revoked in [12, 13] {
+        let mut model = ChatState::default();
+        model.reset("s-1".into());
+        let apply = |m: &mut ChatState, page| {
+            m.replace_history(page, Value::Null)["rows"][0]["evidence"].is_array()
+        };
+        assert!(apply(&mut model, evidence_snapshot(12, false)));
+        assert!(!apply(&mut model, evidence_snapshot(revoked, true)));
+        model.interrupt();
+        assert!(!apply(&mut model, evidence_snapshot(12, false)));
+        let mut absent = evidence_snapshot(14, false);
+        absent["session_instance"] = Value::Null;
+        assert!(!apply(&mut model, absent));
+        assert!(!apply(&mut model, evidence_snapshot(revoked, false)));
+        assert!(apply(&mut model, evidence_snapshot(14, false)));
+        assert!(!model.interrupt().to_string().contains("evidence"));
+        assert!(!apply(&mut model, evidence_snapshot(12, false)));
+        assert!(apply(&mut model, evidence_snapshot(14, false)));
+        let mut fresh = evidence_snapshot(12, false);
+        fresh["session_instance"] = "new".into();
+        assert!(apply(&mut model, fresh));
+    }
+}
+
+#[test]
+fn history_evidence_uses_gateway_canonical_session_only_for_its_own_rows() {
+    let key = "agent:Scrollback-Wire:main";
+    let canonical = "agent:scrollback-wire:main";
+    for row in [canonical, "agent:other:main", "agent:scrollback-wire:Main"] {
+        let mut model = ChatState::default();
+        model.reset(key.into());
+        let mut page = evidence_snapshot(12, false);
+        page["session_key"] = key.into();
+        page["canonical_session_key"] = canonical.into();
+        page["messages"][0]["message_id"] = format!("{canonical}:3").into();
+        page["messages"][1]["message_id"] = format!("{row}:4").into();
+        page["messages"][1]["tool_call"]["request_row_id"] = format!("{row}:4").into();
+        let mut other = page.clone();
+        other["session_key"] = "agent:other:main".into();
+        assert!(model.replace_history(other, Value::Null).is_null());
+        let patch = model.replace_history(page.clone(), Value::Null);
+        let answer = &patch["rows"][0];
+        assert_eq!(answer["text"], "answer");
+        if row == canonical {
+            assert_eq!(answer["evidence"][0]["owner"]["session"], canonical);
+            model.reset(key.into());
+            let mut tail = evidence_page(
+                json!([{"role":"user","message_id":format!("{canonical}:6"),"content":"next"}]),
+                None,
+                Some("older"),
+            );
+            tail["session_key"] = key.into();
+            tail["canonical_session_key"] = canonical.into();
+            model.replace_history(tail, Value::Null);
+            page["scrollback"]["requested_before"] = "older".into();
+            let older = model.prepend_history(page, "older".into());
+            assert_eq!(older["rows"][0]["evidence"], answer["evidence"]);
+            assert_eq!(
+                answer["evidence"][0]["owner"]["message"],
+                format!("{canonical}:4")
+            );
+        } else {
+            assert!(answer.get("evidence").is_none());
+        }
+    }
+}

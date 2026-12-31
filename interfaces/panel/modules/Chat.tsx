@@ -106,6 +106,7 @@ type History = {
   outcome?: SessionOutcome | null;
   outcome_without_reply?: boolean;
   session_key: string;
+  canonical_session_key?: string;
   plan?: unknown;
   plan_stamp?: unknown;
   messages: (HistoryResult & {

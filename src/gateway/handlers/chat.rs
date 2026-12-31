@@ -1806,6 +1806,7 @@ pub async fn handle_history(
                     .unwrap_or_default();
             let mut result = json!({
                     "session_key": params.session_key,
+                    "canonical_session_key": canonical,
                     "durable_tool_history": true,
                     "count": count,
                     // Rows in the whole session; `count` is how many of them
@@ -2515,6 +2516,8 @@ mod tests {
             json!({"status": "ready", "requested_before": next, "next_before": null})
         );
         assert_eq!(older["count"], 1);
+        assert_eq!(older["session_key"], "agent:Scrollback-Wire:main");
+        assert_eq!(older["canonical_session_key"], "agent:scrollback-wire:main");
         assert_eq!(older["messages"][0]["message_id"], "m-first");
 
         let legacy = history_response(
