@@ -154,6 +154,65 @@ python3 -B qa/sandbox/community_live.py --server "$SERVER" --cli "$CLI" --provid
 
 `gateway_startup.py` 只对 `--candidate` 断言冷态。要验证基线，另用新目录、新回执，省略 `--baseline` 并把 `--candidate` 改成 `"$BASE_SERVER"`。发布前还需在各目标系统核实平台证据，交叉编译不能代替原生运行。
 
+## Windows 首次双通道诊断
+
+### 首次采集与只读复查
+
+在任务树根用 Windows 原生 PowerShell 7、普通交互账户和仓库支持的 Python。先核实同版安装和摘要，`$server` 指向安装中的 `bin\aleph-server.exe`，`$qa` 是任务树 `target\qa` 下本轮私有证据目录。将本次进程的 `TEMP`、`TMP`、`TMPDIR` 指向另一个已授权的私有临时工作区。以下直接采集和下一节的 `Policy` 二选一，首次运行前不预热。
+
+```powershell
+$out = Join-Path $qa ('policy-' + [guid]::NewGuid().ToString('N'))
+python -B qa/sandbox/shell_interaction.py policy --binary $server --out $out
+$exit = $LASTEXITCODE
+python -B qa/sandbox/shell_interaction.py inspect-policy --out $out
+$inspectExit = $LASTEXITCODE
+```
+
+[policy](../../qa/sandbox/shell_interaction.py) 默认并行运行本机 Desktop IPC 命名管道和独立的配对 Web Gateway，标准构建即可。`--gateway-only` 仅辅助定位。先核对 `scope=dual_transport`，再按组和入口核对 `turns`，每端 plan、ask、auto、full 及 global、agent、ingress 三种受限 full，共 14 回合。逐次核对 `desktop_tcp_samples` 的 8 次采样均为零，另查未绑定拒绝、`live_changes`、`approval_checks`、审批次数、真实落点和拒绝零写入。采样耗时与命令耗时分开。旧 macOS 首轮的 `shell_policy_launch_failed` 和已完成列表顺序无法确定失败端，受控故障只验证分类。
+
+按以下顺序读[证据](../../qa/sandbox/policy_evidence.py)。
+
+1. `inspect-policy` 只读，不重放。`result=complete` 且退出 0 表示成功终态、回执与事件一致，仍要核对入口范围。其余非零，保留采集退出码。看 `complete_lines`、各端 `last`、`unfinished`。`missing_events` 包括只有历史 `policy.json` 的情况，仍可直接读旧字段。`truncated` 表示末行未写完，`invalid_event`、`sequence_gap`、`unknown_version` 或 `invalid_receipt` 要保留原件查证。强杀可能仅留下日志，最后开始的动作不能直接判作根因。
+2. `policy.events.jsonl` 每行最多 4096 字节。按 `version=1`、`run`、全局 `seq` 和单调 `elapsed_ns` 排序，在 `group` 内用 `origin`（`desktop_ipc`、`gateway_panel`）、`instance`、`attempt`、`request` 关联 `scenario`、`tier`、`denied_by`。未确定项可为空。`temperature` 按同实例请求首个 cold、后续 warm 区分。`first_install` 直接命令未指定时为空，矩阵首轮为真，不代表系统缓存已清空。`build_ref` 关联构建，准备早期可能没有摘要。
+3. `policy.json` 保留 `scope`、`status`、失败时的 `failure` 等兼容字段。`diagnostic_version=1` 新增 `build`、`attempts`、`events_sha256` 等。按 `first_failure` 找最早观察到的非清理失败，分读 `accompanying`、`cancellations`、`cleanup`，检查 `errors`、`error_count` 和 `truncated`。沿 `stage`、`state` 查准备、宿主、管道或监听、连接握手和配对、请求、审批、工具、历史、文件核验与清理。工具缺块 `missing_block`、`tool_error`、`invalid_json`、`missing_success`、`invalid_success` 和显式 `failure` 分开，只有布尔真表示工具成功。预期拒绝须结合场景判断。
+
+输出目录必须为空或尚未创建。日志独占创建、逐行刷新，最终回执经同目录临时文件无覆盖发布。记录或发布失败、取消、清理异常均需复查，断电持久性无保证。保留首份文件和摘要，排除磁盘、路径或安装问题后换新目录重试。只归档脱敏字段，禁止带出原始日志、异常文本、命令、聊天、工具块、路径、令牌和环境。
+
+### Windows 分阶段复跑
+
+使用 x64 MSVC 开发环境（含 `cl.exe`、`dumpbin`）、锁定的 Rust 工具链及离线依赖。先核对属主、继承权限和重解析点。仅在获授权的受信短路径放置隔离安装、运行和临时工作区，保持源码和归档在任务树。不得修改既有 ACL、系统策略或信任清单来通过检查。下例要求 `target\qa` 父目录已存在，`$work` 是已单独准备的当前用户独占目录，入口及子项仅允许属主访问。`Prepare` 只创建归档根及其安装副本，不会替你配置 `-WorkRoot`。
+
+```powershell
+$scriptPath = 'qa/sandbox/windows_diagnostics.ps1'
+$root = Join-Path $PWD ('target\qa\win-' + [guid]::NewGuid().ToString('N'))
+pwsh -NoProfile -File $scriptPath -Phase Prepare -Root $root
+if ($LASTEXITCODE) { throw 'Prepare' }
+if (!(Test-Path -LiteralPath $work -PathType Container) -or (Get-ChildItem -LiteralPath $work -Force -ErrorAction Stop)) { throw 'WorkRoot' }
+Copy-Item -LiteralPath (Join-Path $root 'bin') -Destination (Join-Path $work 'bin') -Recurse -ErrorAction Stop
+pwsh -NoProfile -File $scriptPath -Phase Policy -Root $root -WorkRoot $work
+$exit = $LASTEXITCODE
+$run = Get-Content -Raw -LiteralPath (Join-Path $root 'first-policy')
+$out = Join-Path $root $run '01-first-candidate-1' 'policy'
+python -B qa/sandbox/shell_interaction.py inspect-policy --out $out
+```
+
+[脚本](../../qa/sandbox/windows_diagnostics.ps1) 的 `-Root` 必须在任务树 `target\qa\` 下。`Prepare` 创建带 `.qa-owner` 的新私有根，默认离线构建，也可用 `-BinaryDir` 指定含 `aleph-server.exe`、`aleph.exe`、`aleph-sandbox-provider.exe` 的同版目录。复制前确认 `$work` 为空，复制后脚本比对两根的版本指针和文件。核对 `bin` 中 Server、CLI 及 `aleph-providers\sandbox\default-revision` 指向的 `dev-<Provider SHA-256>` 目录内 Provider、`manifest.json` 四份摘要与 Prepare 输出一致。清单平台 `windows-x86_64`，原生[私有协议](../../crates/aleph-sandbox-provider-ipc/src/lib.rs) 5。与社区协议和 QA 诊断版本分别核对。
+
+`Policy` 和 `Compare` 要求独立 `-WorkRoot`。两根按同一运行名分开存放证据与运行数据。归档根下查看 `<run>\installation.json`、`matrix.json`、各样本 `process.exit` 和 `policy\`。`first-policy` 独占登记，重采须新根，缺标记时先查阶段退出码和准备条件。其余阶段沿用 `pwsh -NoProfile -File $scriptPath -Root $root`，逐次记录退出码和 JSON 摘要。
+
+| 追加参数 | 检查与恢复 |
+|---|---|
+| `-Phase Compare -WorkRoot $work -BaselineSource $baseline` | `$baseline` 为独立基线源码根（本轮 `09d51edef4`），须含不同的 `qa/sandbox/shell_interaction.py`。[矩阵](../../qa/sandbox/windows_matrix.py) 在同一安装交替两版 QA，五组常规、一组双并发，另加候选逆序。按样本核对，不用于比较两套产品二进制。 |
+| `-Phase Native` | 分别跑 `windows_diagnostics`、`windows_input`、`process`，保留各自 `.log`、`.exit`。`windows_input` 直达 init，核对 `ConstrainedLanguage`、私有临时目录和 EOF。另查真实 Provider Hello、配置、创建、退出码、双流和回收。 |
+| `-Phase Community -WorkRoot $work` | 可用 `-OriginalPeer` 指定原始 Rust 对端，否则现场编译。与[固定 C 夹具](../../qa/sandbox/community_process_windows.c) 分列属主、PE 导入、准入及[直登和插件](../../qa/sandbox/community_live.py)结果。 |
+| `-Phase Verify -VerifyGroup Input` | [分组](../../qa/sandbox/windows_verify.py) 默认 `All`，可选 `Input`、`Metadata`、`Audit`、`Providers`、`Core`、`Projection`、`Server`、`Cli`、`Reference`、`Python`、`Full`。单跑 `Audit` 用 `-MetadataPath` 指定本根内 Metadata 产物，`Full` 自行生成。先审查工作树夹具，相关临时目录在任务树 `.worktrees/`。 |
+| `-Phase Cleanup` | 先保存脱敏证据和 SHA-256 清单到任务树 `.superpowers/verification/`。此阶段删除经过标记与权限检查的整个 `-Root`，不清理外部工作根。前后核对进程树、包目录、映射、临时配置、缓存和文件。另行只回收能证明属于本轮的新增项，新进程复查，遇联接或归属不明停止。 |
+
+### 原生回收与社区准入
+
+- 旧虚拟机 PowerShell 空输出、`0xC0000142` 仍未确诊，不能据此指定 DLL。已定位的独立问题是强制退出可能跳过 init 的 AppContainer 配置回收。[Windows 驱动](../../crates/aleph-sandbox-provider/src/sandbox/platforms/windows/driver.rs) 保留 init 进程句柄，[InitProfileGuard](../../crates/aleph-sandbox-provider/src/sandbox/windows_init/imp/app_container.rs) 先确认进程退出，再按 PID、创建时间和本次 nonce 绑定身份，核对映射 `DisplayName` 后才删除。映射已消失可收束，仍存在但缺少标记或不匹配时记录警告 `unverified init profile ownership`，保留现场，不按名称批量删除。Job Object 归零、管道 EOF 和配置回收分别核验。
+- 社区 `entry has an untrusted owner` 与 `unverified PE import` 分别检查[文件归属](../../src/security/windows_trust.rs)和[导入限制](../../src/sandbox/community/executable.rs)。原始 Rust 对端若引入 `api-ms-win-core-synch-l1-2-0.dll`，核对 Core 的实际拒绝回执。`negative_import_ok` 只证明负例，不能抵销原始兼容失败。仅导入 `KERNEL32.dll` 的 QA 对端不能证明已部署容器或虚拟机。换用可信合规构建后按[本机管理](#社区沙箱管理)重新验证授权。默认原生，仅确认无绑定才走原生，失效绑定拒绝。遵循[社区命令计时](#社区命令计时)，只有真实人工等待可暂停，首写前复核授权、工作目录和策略根。
+
 ## Shell safety / Shell 安全
 
 受保护操作只能使用当前工具定义列出的固定目标。策略、沙箱、入口复验、一次性审批和受控输入仍然生效。命令输出、终端提示和历史记录均不能产生原生授权。缺少执行器时保留进度，提示连接、登记或选择可信设备，继续独立工作。不得索取口令、要求用户执行提权命令或粘贴回调。无明确截止时间的等待最多 24 小时，原生尝试最多 180 秒，更短的期限优先。
@@ -245,7 +304,7 @@ python qa/sandbox/shell_interaction.py compare --base "$BASE_SERVER" --candidate
 
 Use `--streaming` only with isolated synthetic data. Add `--candidate-read-ms 3500` to bound the candidate’s initial reads. Strict comparisons reject stderr. The separate Windows diagnostic takes the same two binary paths and streaming options with a fresh JSON file for `--out`. It aligns the working directory on both sides and counts exact drive initialization messages separately.
 
-Windows 诊断追加 `--streaming --cancel-only` 可单测取消请求到同一作业确认回收的时间。两侧均预热 5 次、测量 30 次，顺序交替。若两版均支持等待式读取，追加 `--base-read-ms 3500 --candidate-read-ms 3500` 可对齐等待时间。`--record-failures` 会保留失败样本并跑完计划，出现失败仍以非零状态退出且不生成完整分布。Gateway 的 Git 输入比较会计入单次审批往返，候选版漏掉审批直接失败。协商到 Git 终端时，`gateway` 验收还会核对空轮询、分块写入、重放拒绝和中断后的子进程退出。
+Windows 等待诊断使用独立的 [windows_shell_wait.py](../../qa/sandbox/windows_shell_wait.py)，给 `python -B qa/sandbox/windows_shell_wait.py --base "$BASE_SERVER" --candidate "$CANDIDATE_SERVER" --out "$NEW_DIR"` 追加 `--streaming --cancel-only` 可单测取消请求到同一作业确认回收的时间。两侧均预热 5 次、测量 30 次，顺序交替。若两版均支持等待式读取，追加 `--base-read-ms 3500 --candidate-read-ms 3500` 可对齐等待时间。`--record-failures` 会保留失败样本并跑完计划，出现失败仍以非零状态退出且不生成完整分布。Gateway 的 Git 输入比较会计入单次审批往返，候选版漏掉审批直接失败。协商到 Git 终端时，`gateway` 验收还会核对空轮询、分块写入、重放拒绝和中断后的子进程退出。
 
 Use `--streaming --cancel-only` with the Windows diagnostic to time cancellation through confirmed cleanup of the same job. The runner alternates builds for five warm-ups and thirty measurements per side. When both builds support bounded reads, add `--base-read-ms 3500 --candidate-read-ms 3500` for equal wait windows. With `--record-failures`, the runner finishes the schedule, retains failed trials and exits nonzero without a complete distribution if any trial failed. Git input timing includes approval round trips. Missing one-shot approval fails the candidate. When the Git terminal is advertised, the `gateway` probe also checks empty polls, split writes, refusal of replayed input and child exit after interruption.
 
