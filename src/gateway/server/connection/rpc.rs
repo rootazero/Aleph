@@ -31,6 +31,7 @@ pub(super) struct RpcPlan {
     note_mutation: Option<NoteMutationReplay>,
     payload_fingerprint: Option<[u8; 32]>,
     chat_recovery: bool,
+    selection_v3: Option<aleph_protocol::workbench::selection::Component>,
 }
 
 struct NoteMutationReplay {
@@ -195,6 +196,7 @@ pub(super) fn prepare(
         None
     };
     // Unwrap only for hashing. Older gateways must still reject the wire message as a new turn.
+    let mut selection_v3 = None;
     let original = if let (Some(params), Some(message)) = (chat, structured_message) {
         let invalid = || {
             Box::new(JsonRpcResponse::error(
@@ -213,10 +215,22 @@ pub(super) fn prepare(
             )
         } else {
             let recovery = fields.get("workspace_feedback_recovery");
-            aleph_protocol::workbench::selection::WorkspaceFeedback::deserialize(
+            let feedback = aleph_protocol::workbench::selection::WorkspaceFeedback::deserialize(
                 recovery.unwrap_or(message),
             )
             .map_err(|_| invalid())?;
+            if feedback.selection.version == 3 {
+                // The protocol enforces a nonempty, single-component batch.
+                selection_v3 = Some(
+                    feedback
+                        .selection
+                        .items
+                        .into_iter()
+                        .next()
+                        .ok_or_else(invalid)?
+                        .component,
+                );
+            }
             recovery
         };
         if recovery.is_some() && fields.len() != 1 {
@@ -252,6 +266,7 @@ pub(super) fn prepare(
         note_mutation,
         payload_fingerprint,
         chat_recovery: original.is_some(),
+        selection_v3,
     })
 }
 
@@ -331,6 +346,15 @@ impl RpcExecutor {
         peer: &DispatchPeer,
         start: &CallerSnapshot,
     ) -> String {
+        // Replays bypass the handler, so check the receiving connection before joining a slot.
+        if let Some(component) = &plan.selection_v3 {
+            if !peer
+                .admits_selection_v3(start, &self.middleware, component)
+                .await
+            {
+                return dispatch::viewer_denied_response(req.id.clone());
+            }
+        }
         let rotation = req.method == "gateway.token.rotate";
         // Selection re-applies a process-local assignment even if the same key
         // was used before an intervening switch.

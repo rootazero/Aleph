@@ -1666,7 +1666,7 @@ pub async fn handle_history(
                                     &canonical,
                                     &catalog.instance,
                                     access.project.is_some(),
-                                    |version| catalog.origin.admits_selection(version),
+                                    |pick| catalog.origin.admits_selection_source(pick),
                                 );
                                 if !feedback.is_empty() {
                                     feedback_page =

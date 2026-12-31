@@ -1561,6 +1561,89 @@ async fn workspace_feedback_requires_a_stable_key_and_strict_message() {
     .is_ok());
 }
 
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn workspace_feedback_v3_rechecks_source_before_receipt_replay() {
+    use crate::gateway::security::store::OWNER_USER_ID;
+    use aleph_protocol::system_hello::Feature::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let store = Arc::new(SecurityStore::in_memory().unwrap());
+    let mut state = ConnectionState::new("127.0.0.1".parse().unwrap(), false);
+    state.first_message = false;
+    state.caller_role = dispatch::active_local_owner(&store).unwrap().into();
+    state.caller_user = Some(OWNER_USER_ID.into());
+    let peer = DispatchPeer::desktop(
+        Arc::new(RwLock::new(HashMap::from([("ipc".into(), state)]))),
+        "ipc".into(),
+        store,
+        tokio_util::sync::CancellationToken::new(),
+        true,
+    );
+    let base = vec![
+        WorkspaceV1,
+        WorkspaceCatalogV1,
+        WorkspaceCatalogV2,
+        LiveEvents,
+        ChatTranscript,
+    ];
+    let connection = |extra: Vec<_>| peer.clone().with_features([base.clone(), extra].concat());
+    let authorized = connection(vec![
+        WorkspaceSelectionV3,
+        WorkspaceTradeV1,
+        WorkspaceTradeTimeV1,
+    ]);
+    let hits = Arc::new(AtomicUsize::new(0));
+    let observed = hits.clone();
+    let mut handlers = HandlerRegistry::new();
+    handlers.register_engine_chat_send(move |req| {
+        let count = observed.fetch_add(1, Ordering::SeqCst) + 1;
+        async move { JsonRpcResponse::success(req.id, json!({"count":count})) }
+    });
+    for method in ["chat.history", "workbench.list", "workbench.get"] {
+        handlers.register(method, |req| async move {
+            JsonRpcResponse::success(req.id, json!({}))
+        });
+    }
+    let gateway = executor(handlers, Arc::new(RateLimiter::new(Default::default())));
+    let message = json!({"type":"workspace_feedback","text":"explain","selection":{"version":3,"items":[{
+        "key":{"session":"session","kind":"simulation","id":"sim"},"revision":"1",
+        "session_instance":"i","component":"chart","range":{"type":"time","symbol":"AAA","start":"0","end":"0"}
+    }]}});
+    let request = |body: &Value| {
+        JsonRpcRequest::with_id(
+            "chat.send",
+            Some(json!({"message":body,"idempotency_key":"v3","session_key":"session"})),
+            json!(1),
+        )
+    };
+    let recovery = json!({"workspace_feedback_recovery":message});
+    for body in [&message, &message, &recovery] {
+        assert_eq!(
+            invoke(&gateway, &authorized, request(body)).await["result"]["count"],
+            1
+        );
+    }
+    for extra in [
+        vec![WorkspaceTradeV1, WorkspaceTradeTimeV1],
+        vec![WorkspaceSelectionV3, WorkspaceDocumentV1, WorkspaceTradeV1],
+    ] {
+        let limited = connection(extra);
+        for body in [&message, &recovery] {
+            assert!(invoke(&gateway, &limited, request(body))
+                .await
+                .get("error")
+                .is_some());
+        }
+    }
+    let mut changed = message.clone();
+    changed["selection"]["items"][0]["range"]["symbol"] = json!("BBB");
+    assert_eq!(
+        invoke(&gateway, &authorized, request(&changed)).await["error"]["code"],
+        INVALID_PARAMS
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn workspace_feedback_recovery_never_dispatches_or_reuses_other_chat_payloads() {
     let mut handlers = HandlerRegistry::new();

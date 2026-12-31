@@ -10,7 +10,9 @@ fn history_feedback(
     instance: &str,
     shared: bool,
 ) -> Vec<(usize, Selection)> {
-    super::history_feedback(events, page, owner, session, instance, shared, |v| v == 1)
+    super::history_feedback(events, page, owner, session, instance, shared, |pick| {
+        pick.version == 1
+    })
 }
 
 fn marker() -> Value {
@@ -211,12 +213,77 @@ fn history_feedback_filters_mixed_versions_before_disclosure() {
         (vec![], vec![]),
     ] {
         let picked = super::history_feedback(&events, &page, "alice", "s", "i", false, |v| {
-            versions.contains(&v)
+            versions.contains(&v.version)
         });
         assert_eq!(picked.iter().map(|p| p.0).collect::<Vec<_>>(), expected);
         for (index, selection) in picked {
             let original = if index == 0 { marker() } else { lines.clone() };
             assert_eq!(json!(selection), original["selection"]);
+        }
+    }
+}
+
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn history_feedback_checks_each_v3_source_on_a_mixed_page() {
+    use crate::gateway::server::connection::dispatch::workbench_test_origin_with_features;
+    use aleph_protocol::system_hello::Feature::*;
+    let paragraph = json!({"type":"workspace_feedback","selection":{"version":3,"items":[{
+        "key":{"session":"s","kind":"document","id":"doc"},"revision":"1",
+        "session_instance":"i","component":"paragraph","range":{"type":"paragraph","block":"chosen"}
+    }]}});
+    let chart = json!({"type":"workspace_feedback","selection":{"version":3,"items":[{
+        "key":{"session":"s","kind":"simulation","id":"sim"},"revision":"1",
+        "session_instance":"i","component":"chart","range":{"type":"time","symbol":"AAA","start":"0","end":"0"}
+    }]}});
+    let markers = [marker(), paragraph, chart];
+    let events = markers
+        .iter()
+        .enumerate()
+        .map(|(i, m)| event(i as u64 + 1, vec![m.clone()], None))
+        .collect::<Vec<_>>();
+    let page = [row(1, None), row(2, None), row(3, None)];
+    for (extra, expected) in [
+        (
+            vec![WorkspaceDocumentV1, WorkspaceTradeV1, WorkspaceTradeTimeV1],
+            vec![0],
+        ),
+        (vec![WorkspaceSelectionV3, WorkspaceTradeV1], vec![0]),
+        (
+            vec![WorkspaceSelectionV3, WorkspaceDocumentV1, WorkspaceTradeV1],
+            vec![1, 0],
+        ),
+        (vec![WorkspaceSelectionV3, WorkspaceTradeTimeV1], vec![0]),
+        (
+            vec![WorkspaceSelectionV3, WorkspaceTradeV1, WorkspaceTradeTimeV1],
+            vec![2, 0],
+        ),
+        (
+            vec![
+                WorkspaceSelectionV3,
+                WorkspaceDocumentV1,
+                WorkspaceTradeV1,
+                WorkspaceTradeTimeV1,
+            ],
+            vec![2, 1, 0],
+        ),
+    ] {
+        let mut features = vec![
+            WorkspaceV1,
+            WorkspaceCatalogV1,
+            WorkspaceCatalogV2,
+            LiveEvents,
+            ChatTranscript,
+            WorkspaceSheetV1,
+        ];
+        features.extend(extra);
+        let origin = workbench_test_origin_with_features("mixed-page", features).await;
+        let picks = super::history_feedback(&events, &page, "alice", "s", "i", false, |pick| {
+            origin.admits_selection_source(pick)
+        });
+        assert_eq!(picks.iter().map(|p| p.0).collect::<Vec<_>>(), expected);
+        for (index, selection) in picks {
+            assert_eq!(json!(selection), markers[index]["selection"]);
         }
     }
 }

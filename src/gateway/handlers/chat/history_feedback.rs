@@ -16,7 +16,7 @@ pub(super) fn history_feedback(
     session: &str,
     instance: &str,
     shared: bool,
-    admits: impl Fn(u8) -> bool,
+    admits: impl Fn(&Selection) -> bool,
 ) -> Vec<(usize, Selection)> {
     let mut rows = HashMap::new();
     for (index, row) in page.iter().enumerate() {
@@ -87,7 +87,7 @@ pub(super) fn history_feedback(
         let Ok(selection) = Selection::deserialize(raw) else {
             continue;
         };
-        if !admits(selection.version)
+        if !admits(&selection)
             || Store::validate_selection_locators(session, instance, &selection).is_err()
             || selection.items.iter().any(|item| item.revision.0 == 0)
         {

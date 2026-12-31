@@ -250,8 +250,31 @@ impl PanelShellOrigin {
                     .workspace
                     .features
                     .contains(&Feature::WorkspaceSelectionV2),
+                3 => {
+                    use aleph_protocol::{
+                        system_hello::admits_selection_v3, workbench::selection::Component,
+                    };
+                    admits_selection_v3(&self.workspace.features, &Component::Paragraph)
+                        || admits_selection_v3(&self.workspace.features, &Component::Chart)
+                }
                 _ => false,
             }
+    }
+
+    pub(in crate::gateway) fn admits_selection_source(
+        &self,
+        selection: &aleph_protocol::workbench::selection::Selection,
+    ) -> bool {
+        if selection.version != 3 {
+            return self.admits_selection(selection.version);
+        }
+        selection.valid_shape()
+            && selection.items.iter().all(|item| {
+                aleph_protocol::system_hello::admits_selection_v3(
+                    &self.workspace.features,
+                    &item.component,
+                )
+            })
     }
 
     pub(crate) fn source_access(&self) -> crate::workbench::SourceAccess {
@@ -937,6 +960,23 @@ impl DispatchPeer {
         }
     }
 
+    pub(super) async fn admits_selection_v3(
+        &self,
+        start: &CallerSnapshot,
+        mc: &MiddlewareChain,
+        component: &aleph_protocol::workbench::selection::Component,
+    ) -> bool {
+        self.chat_origin(start, mc)
+            .await
+            .and_then(PanelShellOrigin::into_catalog_origin)
+            .is_some_and(|origin| {
+                aleph_protocol::system_hello::admits_selection_v3(
+                    &origin.workspace.features,
+                    component,
+                )
+            })
+    }
+
     async fn chat_origin(
         &self,
         start: &CallerSnapshot,
@@ -946,7 +986,11 @@ impl DispatchPeer {
         // The immutable handler registry belongs to this transport, not the handshake.
         if !mc.selection_methods_mounted() {
             origin.workspace.features.retain(|feature| {
-                *feature != aleph_protocol::system_hello::Feature::WorkspaceSelectionV2
+                use aleph_protocol::system_hello::Feature;
+                !matches!(
+                    feature,
+                    Feature::WorkspaceSelectionV2 | Feature::WorkspaceSelectionV3
+                )
             });
         }
         Some(origin)

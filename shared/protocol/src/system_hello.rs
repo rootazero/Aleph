@@ -66,6 +66,7 @@ pub enum Feature {
     WorkspaceCatalogV1,
     WorkspaceCatalogV2,
     WorkspaceSelectionV2,
+    WorkspaceSelectionV3,
     WorkspaceTradeV1,
     /// Simulation reads encode bar and fill timestamps as decimal u64 strings.
     WorkspaceTradeTimeV1,
@@ -90,6 +91,7 @@ impl Serialize for Feature {
             Feature::WorkspaceCatalogV1 => s.serialize_str("workspace_catalog_v1"),
             Feature::WorkspaceCatalogV2 => s.serialize_str("workspace_catalog_v2"),
             Feature::WorkspaceSelectionV2 => s.serialize_str("workspace_selection_v2"),
+            Feature::WorkspaceSelectionV3 => s.serialize_str("workspace_selection_v3"),
             Feature::WorkspaceTradeV1 => s.serialize_str("workspace_trade_v1"),
             Feature::WorkspaceTradeTimeV1 => s.serialize_str("workspace_trade_time_v1"),
             Feature::WorkspaceTray => s.serialize_str("workspace_tray"),
@@ -116,6 +118,7 @@ impl<'de> Deserialize<'de> for Feature {
             "workspace_catalog_v1" => Feature::WorkspaceCatalogV1,
             "workspace_catalog_v2" => Feature::WorkspaceCatalogV2,
             "workspace_selection_v2" => Feature::WorkspaceSelectionV2,
+            "workspace_selection_v3" => Feature::WorkspaceSelectionV3,
             "workspace_trade_v1" => Feature::WorkspaceTradeV1,
             "workspace_trade_time_v1" => Feature::WorkspaceTradeTimeV1,
             "workspace_tray" => Feature::WorkspaceTray,
@@ -144,6 +147,7 @@ impl Feature {
                 | Feature::WorkspaceCatalogV1
                 | Feature::WorkspaceCatalogV2
                 | Feature::WorkspaceSelectionV2
+                | Feature::WorkspaceSelectionV3
                 | Feature::WorkspaceTradeV1
                 | Feature::WorkspaceTradeTimeV1
         )
@@ -202,6 +206,32 @@ pub fn admits_design_review(features: &[Feature]) -> bool {
     .all(|feature| features.contains(feature))
 }
 
+/// A v3 grant only covers the sources negotiated by this connection.
+pub fn admits_selection_v3(
+    features: &[Feature],
+    component: &crate::workbench::selection::Component,
+) -> bool {
+    use crate::workbench::selection::Component;
+    use Feature::*;
+    [
+        WorkspaceV1,
+        WorkspaceCatalogV1,
+        WorkspaceCatalogV2,
+        LiveEvents,
+        ChatTranscript,
+        WorkspaceSelectionV3,
+    ]
+    .iter()
+    .all(|feature| features.contains(feature))
+        && match component {
+            Component::Paragraph => features.contains(&WorkspaceDocumentV1),
+            Component::Chart => {
+                features.contains(&WorkspaceTradeV1) && features.contains(&WorkspaceTradeTimeV1)
+            }
+            _ => false,
+        }
+}
+
 /// Select distinct implemented features in the client's preference order.
 pub fn negotiate_features(requested: &[Feature], implemented: &[Feature]) -> Vec<Feature> {
     let mut negotiated = Vec::new();
@@ -221,6 +251,12 @@ pub fn negotiate_features(requested: &[Feature], implemented: &[Feature]) -> Vec
         || !negotiated.contains(&Feature::ChatTranscript)
     {
         negotiated.retain(|feature| *feature != Feature::WorkspaceSelectionV2);
+    }
+    use crate::workbench::selection::Component;
+    if !admits_selection_v3(&negotiated, &Component::Paragraph)
+        && !admits_selection_v3(&negotiated, &Component::Chart)
+    {
+        negotiated.retain(|feature| *feature != Feature::WorkspaceSelectionV3);
     }
     if !admits_design_review(&negotiated) {
         negotiated.retain(|feature| *feature != Feature::WorkspaceDesignReviewV1);
@@ -271,6 +307,87 @@ mod tests {
         let mut repeated = all.to_vec();
         repeated.extend([Unknown("workspace_design_review_v2".into()), review]);
         assert_eq!(negotiate_features(&repeated, &repeated), all);
+    }
+
+    #[test]
+    fn workspace_selection_v3_requires_history_and_one_complete_source() {
+        use Feature::*;
+        let v3: Feature = serde_json::from_str(r#""workspace_selection_v3""#).unwrap();
+        for source in [
+            vec![WorkspaceDocumentV1],
+            vec![WorkspaceTradeV1, WorkspaceTradeTimeV1],
+        ] {
+            let mut all = vec![
+                WorkspaceV1,
+                WorkspaceCatalogV1,
+                WorkspaceCatalogV2,
+                LiveEvents,
+                ChatTranscript,
+                v3.clone(),
+            ];
+            all.extend(source);
+            assert_eq!(negotiate_features(&all, &all), all);
+            for i in 0..all.len() {
+                let mut missing = all.clone();
+                missing.remove(i);
+                assert!(!negotiate_features(&missing, &all).contains(&v3));
+                assert!(!negotiate_features(&all, &missing).contains(&v3));
+            }
+            all.extend([
+                WorkspaceDocumentV1,
+                WorkspaceTradeV1,
+                WorkspaceTradeTimeV1,
+                v3.clone(),
+            ]);
+            assert_eq!(
+                negotiate_features(&all, &all)
+                    .iter()
+                    .filter(|f| **f == v3)
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(&v3).unwrap(),
+            r#""workspace_selection_v3""#
+        );
+    }
+
+    #[test]
+    fn workspace_selection_v3_does_not_share_grants_between_sources() {
+        use crate::workbench::selection::Component;
+        use Feature::*;
+        for mask in 0..8 {
+            let mut features = vec![
+                WorkspaceV1,
+                WorkspaceCatalogV1,
+                WorkspaceCatalogV2,
+                LiveEvents,
+                ChatTranscript,
+                WorkspaceSelectionV3,
+            ];
+            for (bit, feature) in [
+                (1, WorkspaceDocumentV1),
+                (2, WorkspaceTradeV1),
+                (4, WorkspaceTradeTimeV1),
+            ] {
+                if mask & bit != 0 {
+                    features.push(feature);
+                }
+            }
+            let granted = negotiate_features(&features, &features);
+            assert_eq!(negotiate_features(&granted, &features), granted);
+            assert_eq!(
+                admits_selection_v3(&granted, &Component::Paragraph),
+                mask & 1 != 0
+            );
+            assert_eq!(
+                admits_selection_v3(&granted, &Component::Chart),
+                mask & 6 == 6
+            );
+            assert!(!admits_selection_v3(&granted, &Component::Grid));
+            assert!(!admits_selection_v3(&granted, &Component::Diff));
+        }
     }
 
     #[test]

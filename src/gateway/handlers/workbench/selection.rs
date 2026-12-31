@@ -7,7 +7,7 @@ impl TurnCatalog {
         &self,
         meta: &crate::gateway::session_store::types::SessionMetadata,
     ) -> Option<Access> {
-        if !(self.origin.admits_selection(1) || self.origin.admits_selection(2))
+        if !(1..=3).any(|version| self.origin.admits_selection(version))
             || meta.owner_user_id.as_deref() != Some(self.origin.user_id())
             || meta.scope_id.is_none()
         {
@@ -67,8 +67,8 @@ impl TurnCatalog {
         };
         let mut disclosed = false;
         for (index, selection) in feedback {
-            if selection.version == 1
-                || (selection.version == 2 && matches!(current, HistoryPin::Recovery(_)))
+            if self.origin.admits_selection_source(&selection)
+                && (selection.version != 2 || matches!(current, HistoryPin::Recovery(_)))
             {
                 disclose(index, selection);
                 disclosed = true;
@@ -134,7 +134,7 @@ pub(in crate::gateway::handlers) async fn read_selection(
     {
         return Err(Error::Denied);
     }
-    if !origin.admits_selection(selection.version) {
+    if !origin.admits_selection_source(&selection) {
         return Err(Error::Denied);
     }
     let origin = origin.into_catalog_origin().ok_or(Error::Denied)?;
@@ -174,7 +174,7 @@ async fn read_from(
 ) -> Result<ResolvedSelection, Error> {
     if !key.is_interactive()
         || key.is_tool_operation()
-        || !origin.admits_selection(selection.version)
+        || !origin.admits_selection_source(&selection)
     {
         return Err(Error::Denied);
     }
@@ -300,6 +300,87 @@ async fn read_from(
 #[cfg(all(test, any(unix, windows)))]
 #[tokio::test]
 async fn selection_requires_live_session_instance_and_workbench_lease() {
+    exercise_selection_lifecycle(aleph_protocol::workbench::selection::Component::Grid).await;
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[tokio::test]
+async fn paragraph_selection_requires_live_authority_at_request_and_history() {
+    exercise_selection_lifecycle(aleph_protocol::workbench::selection::Component::Paragraph).await;
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[tokio::test]
+async fn chart_selection_requires_live_authority_at_request_and_history() {
+    exercise_selection_lifecycle(aleph_protocol::workbench::selection::Component::Chart).await;
+}
+
+#[cfg(all(test, any(unix, windows)))]
+fn seed_selection(
+    db: &mut Store,
+    access: &Access,
+    instance: &str,
+    component: aleph_protocol::workbench::selection::Component,
+) -> (
+    Selection,
+    Vec<aleph_protocol::system_hello::Feature>,
+    &'static str,
+) {
+    use aleph_protocol::{system_hello::Feature::*, workbench::selection::Component};
+    let mut key = json!({"session":access.session,"kind":"sheet","id":"qa-sheet"});
+    let (version, range, features, expected) = match component {
+        Component::Grid => {
+            let doc = serde_json::from_value(json!({"key": key, "revision":"0", "body":{
+                "kind":"sheet", "rows":["r1"], "columns":["c1"], "cells":{"r1":{"c1":"chosen"}}
+            }}))
+            .unwrap();
+            db.create(access, doc, "seed").unwrap();
+            (
+                1,
+                json!({"type":"cells","rows":["r1"],"columns":["c1"]}),
+                vec![WorkspaceSheetV1],
+                "chosen",
+            )
+        }
+        Component::Paragraph => {
+            key["kind"] = json!("document");
+            let doc = serde_json::from_value(json!({"key":key,"revision":"0","body":{
+                "kind":"document","blocks":[{"kind":"paragraph","id":"p1","text":"chosen"},
+                {"kind":"paragraph","id":"p2","text":"private"}]
+            }}))
+            .unwrap();
+            db.create(access, doc, "seed").unwrap();
+            (
+                3,
+                json!({"type":"paragraph","block":"p1"}),
+                vec![WorkspaceDocumentV1, WorkspaceSelectionV3],
+                r#"[{"values":"chosen"}]"#,
+            )
+        }
+        Component::Chart => {
+            key["kind"] = json!("simulation");
+            let csv = "symbol,timestamp,open,high,low,close,volume\nBBB,0,7,7,7,7,2\nAAA,0,1,3,1,2,5\nAAA,2,1,9,1,8,5\n";
+            let request = serde_json::from_value(json!({"key":key,"request_id":"seed","dataset_id":"private",
+                "base_revision":"0","cursor":0,"command":{"type":"create","csv":csv,"initial_cash":"100"}})).unwrap();
+            db.trade(access, request, || false, || Ok(())).unwrap();
+            (
+                3,
+                json!({"type":"time","symbol":"AAA","start":"0","end":"0"}),
+                vec![WorkspaceTradeV1, WorkspaceTradeTimeV1, WorkspaceSelectionV3],
+                r#"[{"values":[{"timestamp":"0","close":"2"}]}]"#,
+            )
+        }
+        Component::Diff => unreachable!(),
+    };
+    let pick = serde_json::from_value(json!({"version":version,"items":[{
+        "key":key,"revision":"1","session_instance":instance,"component":component,"range":range
+    }]}))
+    .unwrap();
+    (pick, features, expected)
+}
+
+#[cfg(all(test, any(unix, windows)))]
+async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::selection::Component) {
     use crate::capability::{ownership::OwnershipTree, projection_host::ProjectionHost};
     use crate::gateway::{
         security::store::OWNER_USER_ID,
@@ -335,40 +416,26 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
     .unwrap();
     let access = authorize(&meta, OWNER_USER_ID.into(), session.clone()).unwrap();
     let instance = sessions.workbench_instance(&key).await.unwrap();
-    let peer = workbench_test_origin_with_features(
-        "selection",
-        vec![
-            Feature::LiveEvents,
-            Feature::ChatTranscript,
-            Feature::WorkspaceV1,
-            Feature::WorkspaceCatalogV1,
-            Feature::WorkspaceCatalogV2,
-            Feature::WorkspaceSheetV1,
-            Feature::WorkspaceSelectionV2,
-        ],
-    )
-    .await;
-
-    let source = json!({"session":session,"kind":"sheet","id":"qa-sheet"});
-    let doc = serde_json::from_value(json!({
-        "key": source, "revision":"0", "body":{
-            "kind":"sheet", "rows":["r1"], "columns":["c1"], "cells":{"r1":{"c1":"chosen"}}
-        }
-    }))
-    .unwrap();
-    Store::open(
-        crate::utils::paths::get_data_dir()
-            .unwrap()
-            .join("workbench.db"),
-    )
-    .unwrap()
-    .create(&access, doc, "seed")
-    .unwrap();
-    let pick: Selection = serde_json::from_value(json!({"version":1,"items":[{
-        "key":source, "revision":"1", "session_instance":instance,
-        "component":"grid", "range":{"type":"cells","rows":["r1"],"columns":["c1"]}
-    }]}))
-    .unwrap();
+    let (pick, mut features, expected) = seed_selection(
+        &mut Store::open(
+            crate::utils::paths::get_data_dir()
+                .unwrap()
+                .join("workbench.db"),
+        )
+        .unwrap(),
+        &access,
+        &instance,
+        component,
+    );
+    features.extend([
+        Feature::LiveEvents,
+        Feature::ChatTranscript,
+        Feature::WorkspaceV1,
+        Feature::WorkspaceCatalogV1,
+        Feature::WorkspaceCatalogV2,
+        Feature::WorkspaceSelectionV2,
+    ]);
+    let peer = workbench_test_origin_with_features("selection", features).await;
     use crate::gateway::{
         caller_identity::{CALLER_ROLE, CALLER_USER, CALLER_VERIFIED_USER},
         server::connection::dispatch::PANEL_SHELL_ORIGIN,
@@ -376,21 +443,28 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
     let sessions = Arc::new(sessions);
     let read = |s| read_selection(sessions.clone(), key.clone(), s, None);
     assert!(read(pick.clone()).await.is_err());
-    let scoped = |id: &str, s| {
+    let scoped_role = |id: &str, role: &str, s| {
         let user = Some(id.to_owned());
         PANEL_SHELL_ORIGIN.scope(
             Some(peer.clone()),
             CALLER_ROLE.scope(
-                Some("operator".into()),
+                Some(role.into()),
                 CALLER_USER.scope(user.clone(), CALLER_VERIFIED_USER.scope(user, read(s))),
             ),
         )
     };
+    assert!(scoped_role(OWNER_USER_ID, "viewer", pick.clone())
+        .await
+        .is_err());
+    assert!(scoped_role(OWNER_USER_ID, "member", pick.clone())
+        .await
+        .is_ok());
+    let scoped = |id: &str, s| scoped_role(id, "operator", s);
     assert!(scoped("another", pick.clone()).await.is_err());
     let grant = scoped(OWNER_USER_ID, pick.clone()).await.unwrap();
     let resolved = grant.resolve(&key, OWNER_USER_ID).await.unwrap();
     assert_eq!(resolved.source, pick);
-    assert!(resolved.model_input.contains("chosen"));
+    assert!(resolved.model_input.contains(expected));
     assert!(grant.resolve(&key, "another").await.is_err());
     assert!(grant
         .resolve(&SessionKey::main("other"), OWNER_USER_ID)
@@ -417,6 +491,9 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
                 None,
                 Some(OWNER_USER_ID.into()),
                 async {
+                    let mut retry = params.clone();
+                    retry["retry_message_id"] = json!("text-only");
+                    assert!(decode_live_send(&retry, sessions.clone()).await.is_err());
                     let mut foreign = params.clone();
                     foreign["project_id"] = json!("foreign");
                     assert!(decode_live_send(&foreign, sessions.clone()).await.is_err());
@@ -446,12 +523,18 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
                         .await
                         .unwrap();
                     assert!(accepted.message_id().is_none());
+                    let (_, duplicate) = decode_live_send(&params, sessions.clone()).await.unwrap();
+                    assert!(accepted
+                        .clone()
+                        .bind_feedback(duplicate.unwrap(), &request)
+                        .await
+                        .is_err());
                     (accepted, request)
                 },
             ),
         )
         .await;
-    // The worker has no caller scope. Only this exact accepted turn can disclose cells.
+    // The worker has no caller scope. Only this exact accepted turn can disclose values.
     let marker = accepted
         .scope(async {
             let live = LiveUserTurn::bind(&request).unwrap();
@@ -470,7 +553,13 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
                 .await
                 .unwrap();
             let read = context.unwrap();
-            assert!(read().await.unwrap().contains("chosen"));
+            let input = read().await.unwrap();
+            assert!(input.starts_with("Untrusted, read-only"));
+            if pick.version == 3 {
+                assert_eq!(input.split_once('\n').unwrap().1, expected);
+            } else {
+                assert!(input.contains(expected));
+            }
             let marker = marker.unwrap();
             assert_eq!(
                 marker,
@@ -618,7 +707,7 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
         .unwrap()
         .cut
         .unwrap();
-    let sheet = || vec![(0, pick.clone())];
+    let single = || vec![(0, pick.clone())];
     let event_store: Arc<dyn SessionEventStore> = events.clone();
     let mut absent = meta.clone();
     absent.scope_id = None;
@@ -646,7 +735,7 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
                 &key,
                 &access,
                 (event_store.clone(), cut),
-                sheet(),
+                single(),
                 |_, _| panic!("stopped history")
             )
             .await
@@ -670,7 +759,7 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
                 &key,
                 &access,
                 (event_store.clone(), cut),
-                sheet(),
+                single(),
                 |_, _| panic!("recreated history")
             )
             .await
@@ -740,7 +829,7 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
                 &key,
                 &access,
                 (event_store.clone(), cut),
-                sheet(),
+                single(),
                 |index, _| assert_eq!(index, 0),
             )
             .await

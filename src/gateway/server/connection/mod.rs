@@ -1014,9 +1014,10 @@ fn selection_hello_requires_live_methods_on_both_transports() {
                     LiveEvents,
                     ChatTranscript,
                     DesktopLongHistory,
+                    WorkspaceDocumentV1,
                 ];
                 if requested {
-                    features.push(WorkspaceSelectionV2);
+                    features.extend([WorkspaceSelectionV2, WorkspaceSelectionV3]);
                 }
                 let params = serde_json::json!({
                     "protocol":{"major":1,"minor":0},
@@ -1040,6 +1041,10 @@ fn selection_hello_requires_live_methods_on_both_transports() {
                 );
                 assert_eq!(
                     granted.contains(&WorkspaceSelectionV2),
+                    mounted && requested
+                );
+                assert_eq!(
+                    granted.contains(&WorkspaceSelectionV3),
                     mounted && requested
                 );
                 assert_eq!(granted.contains(&DesktopLongHistory), desktop);
@@ -1160,7 +1165,7 @@ fn mounted_v1_features(
     use aleph_protocol::system_hello::Feature;
     let mut features = V1_FEATURES.to_vec();
     if selection_methods_mounted {
-        features.push(Feature::WorkspaceSelectionV2);
+        features.extend([Feature::WorkspaceSelectionV2, Feature::WorkspaceSelectionV3]);
     }
     if design_review_methods_mounted {
         features.push(Feature::WorkspaceDesignReviewV1);
