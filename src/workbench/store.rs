@@ -1,4 +1,5 @@
 pub(crate) mod answer;
+mod design_review;
 pub(crate) mod evidence;
 mod selection;
 use super::{
@@ -140,6 +141,12 @@ impl Store {
             CREATE TABLE IF NOT EXISTS design_drafts(
             session TEXT NOT NULL, scope TEXT NOT NULL, instance TEXT NOT NULL, canvas TEXT NOT NULL,
             PRIMARY KEY(session,scope,instance,canvas));
+            CREATE TABLE IF NOT EXISTS design_reviews(
+            session TEXT NOT NULL, scope TEXT NOT NULL, instance TEXT NOT NULL,
+            review_id TEXT NOT NULL, revision INTEGER NOT NULL, snapshot TEXT NOT NULL,
+            request TEXT NOT NULL, fingerprint BLOB NOT NULL,
+            PRIMARY KEY(session,scope,instance,review_id,revision),
+            UNIQUE(session,scope,instance,request));
             CREATE TABLE IF NOT EXISTS documents(
             session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
             document TEXT NOT NULL, PRIMARY KEY(session,scope,resource));
@@ -893,6 +900,7 @@ impl Store {
             ));
         }
         tx.execute("DELETE FROM office_exports WHERE session=?", [session])?;
+        tx.execute("DELETE FROM design_reviews WHERE session=?", [session])?;
         tx.execute("DELETE FROM design_drafts WHERE session=?", [session])?;
         tx.execute("DELETE FROM documents WHERE session=?", [session])?;
         tx.commit()?;
@@ -902,6 +910,7 @@ impl Store {
     pub fn purge(&mut self, session: &str) -> Result<()> {
         let tx = self.db.transaction()?;
         tx.execute("DELETE FROM office_exports WHERE session=?", [session])?;
+        tx.execute("DELETE FROM design_reviews WHERE session=?", [session])?;
         tx.execute("DELETE FROM design_drafts WHERE session=?", [session])?;
         tx.execute("DELETE FROM documents WHERE session=?", [session])?;
         tx.commit()?;
@@ -1008,5 +1017,7 @@ fn lookup(
         .transpose()
 }
 
+#[cfg(test)]
+mod design_review_tests;
 #[cfg(test)]
 mod evidence_tests;
