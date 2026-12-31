@@ -29,6 +29,7 @@ use shared_ui_logic::prefs::{self, Binding, PanelPrefs, PrefsRepair};
 use shared_ui_logic::transcript::chat_panel::ChatState;
 
 mod canvas;
+mod design_review;
 mod module_source;
 mod pairing_qr;
 mod terminal;
@@ -46,6 +47,7 @@ fn native(registry: &mut Registry) {
     registry.class::<MarkdownChunks>();
     registry.class::<BrowserCaptureVad>();
     registry.class::<CanvasModel>();
+    registry.class::<design_review::DesignReviewModel>();
     registry.class::<TerminalModel>();
     registry.class::<ViewerModel>();
     registry.class::<AlertModel>();
