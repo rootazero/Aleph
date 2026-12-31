@@ -106,6 +106,7 @@ function Get-PrivateEntries([IO.DirectoryInfo]$Directory) {
 
 function Install-Binaries {
     if (!$BinaryDir) {
+        $triple = 'x86_64-pc-windows-msvc'
         $target = Join-Path $repo 'target'
         $oldTemp, $oldTmp = $env:TEMP, $env:TMP
         $buildTemp = [IO.Directory]::CreateDirectory((Join-Path $Root 'tmp'))
@@ -113,17 +114,17 @@ function Install-Binaries {
         Push-Location $repo
         try {
             $env:TEMP = $env:TMP = $buildTemp.FullName
-            cargo build --locked --offline --target-dir $target -p alephcore --bin aleph-server *> (Join-Path $Root 'server.log')
+            cargo build --locked --offline --target-dir $target --target $triple -p alephcore --bin aleph-server *> (Join-Path $Root 'server.log')
             [IO.File]::WriteAllText((Join-Path $Root 'server.exit'), "$LASTEXITCODE")
             if ($LASTEXITCODE) { throw 'server' }
-            cargo build --locked --offline --target-dir $target -p aleph-cli -p aleph-sandbox-provider *> (Join-Path $Root 'companions.log')
+            cargo build --locked --offline --target-dir $target --target $triple -p aleph-cli -p aleph-sandbox-provider *> (Join-Path $Root 'companions.log')
             [IO.File]::WriteAllText((Join-Path $Root 'companions.exit'), "$LASTEXITCODE")
             if ($LASTEXITCODE) { throw 'companions' }
         } finally {
             $env:TEMP, $env:TMP = $oldTemp, $oldTmp
             Pop-Location
         }
-        $BinaryDir = Join-Path $target 'debug'
+        $BinaryDir = Join-Path $target $triple 'debug'
     }
     $files = [ordered]@{server='aleph-server.exe'; cli='aleph.exe'; provider='aleph-sandbox-provider.exe'}
     $hashes = [ordered]@{}

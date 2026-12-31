@@ -30,6 +30,8 @@ class WindowsDiagnosticsTests(unittest.TestCase):
         if phase == 'Prepare' and not build:
             args.extend(['-BinaryDir', self.source])
         env = dict(os.environ, CARGO_TARGET_DIR=str(self.source / 'other'))
+        if build:
+            env['CARGO_BUILD_TARGET'] = 'x86_64-pc-windows-msvc'
         result = subprocess.run(args, capture_output=True, timeout=30, env=env)
         self.assertEqual(result.returncode == 0, success, result)
         self.assertEqual(self.outside_marker.read_bytes(), b'unchanged')
@@ -102,7 +104,10 @@ class WindowsDiagnosticsTests(unittest.TestCase):
 function cargo {
     $index = [array]::IndexOf($args, '--target-dir')
     $target = if ($index -lt 0) { $env:CARGO_TARGET_DIR } else { $args[$index + 1] }
-    $debug = [IO.Directory]::CreateDirectory((Join-Path $target 'debug'))
+    $index = [array]::IndexOf($args, '--target')
+    $triple = if ($index -lt 0) { $env:CARGO_BUILD_TARGET } else { $args[$index + 1] }
+    if ($index -ge 0) { [IO.File]::AppendAllText((Join-Path $repo 'targets'), "$triple`n") }
+    $debug = [IO.Directory]::CreateDirectory((Join-Path $target $triple 'debug'))
     $names = if ($args -contains 'alephcore') { 'aleph-server' } else { 'aleph','aleph-sandbox-provider' }
     foreach ($name in $names) { [IO.File]::WriteAllText((Join-Path $debug.FullName "$name.exe"), $name) }
     $global:LASTEXITCODE = 0
@@ -115,6 +120,7 @@ function cargo {
         receipt = self.phase('Prepare', script=script, build=True)
         for key, name in [('server', 'aleph-server'), ('cli', 'aleph'), ('provider', 'aleph-sandbox-provider')]:
             self.assertEqual(receipt['sha256'][key], hashlib.sha256(name.encode()).hexdigest())
+        self.assertEqual((self.source / 'targets').read_text().splitlines(), ['x86_64-pc-windows-msvc'] * 2)
         self.assertFalse((self.source / 'other').exists())
 
     def test_parent_replacement_after_check(self):
