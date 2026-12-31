@@ -1,4 +1,5 @@
 pub(crate) mod answer;
+pub(crate) mod evidence;
 mod selection;
 use super::{
     office, playback::TradeRequest, Access, Action, CatalogAccess, Commit, WorkbenchError,
@@ -48,6 +49,7 @@ pub struct Store {
     pub(super) db: Connection,
     // Only internal recovery may return the raw bytes of an unsupported surface.
     catalog: Option<CatalogAccess>,
+    evidence: Option<evidence::Snapshot>,
     source_access: SourceAccess,
 }
 
@@ -103,6 +105,10 @@ impl Store {
             CREATE TABLE IF NOT EXISTS documents(
             session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
             document TEXT NOT NULL, PRIMARY KEY(session,scope,resource));
+            CREATE TABLE IF NOT EXISTS evidence_origins(
+                session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL, binding TEXT NOT NULL,
+                PRIMARY KEY(session,scope,resource),
+                FOREIGN KEY(session,scope,resource) REFERENCES documents(session,scope,resource) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS answer_sheet_origins(
                 session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
                 instance TEXT NOT NULL, assistant_seq TEXT NOT NULL, run_id TEXT NOT NULL,
@@ -133,6 +139,7 @@ impl Store {
         Ok(Self {
             db,
             catalog: None,
+            evidence: None,
             source_access: SourceAccess {
                 sheets: true,
                 documents: true,
@@ -395,18 +402,32 @@ impl Store {
         let resource = serde_json::to_string(key)?;
         let catalog = self.catalog.filter(|_| key.kind == ResourceKind::Surface);
         // Check the persisted version before replay, conflict details or source resolution.
-        let surface = if let Some(versions) = catalog {
-            if let Mutation::Create(doc) = &mutation {
+        let surface = if key.kind == ResourceKind::Surface {
+            if let (Some(versions), Mutation::Create(doc)) = (catalog, &mutation) {
                 versions.check(doc)?;
             }
             let stored = load(&tx, &scope, key, &resource)?;
-            if let Some(doc) = &stored {
+            if let (Some(versions), Some(doc)) = (catalog, &stored) {
                 versions.check(doc)?;
             }
             stored
         } else {
             None
         };
+        if let Some(Document {
+            body: Body::Surface(surface),
+            ..
+        }) = &surface
+        {
+            evidence::check(
+                self.evidence.as_ref(),
+                surface,
+                Some(&tx),
+                &scope,
+                key,
+                true,
+            )?;
+        }
         let payload = serde_json::to_vec(&mutation)?;
         let fingerprint = Sha256::digest(&payload);
         if let Some((prior, receipt)) = lookup(&tx, &scope, key, &resource, request)? {
@@ -421,7 +442,7 @@ impl Store {
         if payload.len() > MAX_BYTES || request.len() > MAX_BYTES {
             return Err(WorkbenchError::TooLarge);
         }
-        let current = if catalog.is_some() {
+        let current = if key.kind == ResourceKind::Surface {
             surface
         } else {
             load(&tx, &scope, key, &resource)?
@@ -459,6 +480,16 @@ impl Store {
         match (&doc.key.kind, &mut doc.body) {
             (ResourceKind::Surface, Body::Surface(surface)) => {
                 super::catalog::apply(surface, ops, |reference| {
+                    if reference.key.kind
+                        == aleph_protocol::workbench::catalog::SourceKind::Evidence
+                    {
+                        return self
+                            .evidence
+                            .as_ref()
+                            .filter(|proof| proof.available(reference))
+                            .map(|_| ())
+                            .ok_or(WorkbenchError::Denied);
+                    }
                     check_reference(
                         &tx,
                         access,
@@ -466,6 +497,14 @@ impl Store {
                         reference.revision,
                     )
                 })?;
+                evidence::check(
+                    self.evidence.as_ref(),
+                    surface,
+                    None,
+                    &scope,
+                    &doc.key,
+                    true,
+                )?;
             }
             (ResourceKind::Simulation, Body::Simulation(_)) if trade => {}
             (ResourceKind::Sheet, Body::Sheet(grid)) => office::apply(grid, ops)?,
@@ -545,6 +584,11 @@ impl Store {
                 serde_json::to_string(&receipt)?
             ],
         )?;
+        if let Some(proof) = &self.evidence {
+            if action == Action::Create {
+                proof.insert(&tx, &access.session, &scope, &resource)?;
+            }
+        }
         if let Some(origin) = origin {
             origin.insert(&tx, &access.session, &scope, &resource)?;
         }
@@ -579,9 +623,32 @@ impl Store {
             versions.check(&doc)?;
         }
         if let Body::Surface(surface) = &mut doc.body {
-            super::catalog::validate_surface(surface, access)?;
+            evidence::check(
+                self.evidence.as_ref(),
+                surface,
+                Some(&snapshot),
+                &scope,
+                key,
+                false,
+            )?;
+            if self.evidence.is_none() {
+                super::catalog::validate_surface(surface, access)?;
+            } else {
+                super::composition::validate_composition(surface)?;
+            }
             for reference in &mut surface.references {
+                if reference.key.kind == aleph_protocol::workbench::catalog::SourceKind::Evidence {
+                    reference.available = Some(
+                        self.evidence
+                            .as_ref()
+                            .is_some_and(|proof| proof.available(reference)),
+                    );
+                    continue;
+                }
                 let key = self.source_key(reference)?;
+                if self.evidence.is_some() {
+                    access.authorize(Action::Read, &key)?;
+                }
                 reference.available = Some(
                     match check_reference(&snapshot, access, key, reference.revision) {
                         Ok(()) => true,
@@ -873,3 +940,6 @@ fn lookup(
     raw.map(|(fingerprint, s)| Ok((fingerprint, serde_json::from_str(&s)?)))
         .transpose()
 }
+
+#[cfg(test)]
+mod evidence_tests;

@@ -399,6 +399,7 @@ struct ReviewRequest {
 mod answer_sheet;
 #[cfg(test)]
 mod answer_sheet_authority_tests;
+mod evidence;
 mod query;
 pub(super) mod selection;
 
@@ -437,6 +438,7 @@ fn answer_sheet_origin(origin: PanelShellOrigin) -> Result<PanelShellOrigin, Err
 
 enum PanelRequest {
     AnswerSheet(answer_sheet::Request),
+    Evidence(evidence::Request),
     Review(ReviewRequest),
     Trade {
         instance: String,
@@ -472,8 +474,8 @@ fn query_negotiated(params: &Value, catalog_v2: bool, sheets: bool, trade: bool)
         }
 }
 
-fn check_panel_response(response: &JsonRpcResponse, cells: bool) -> Result<(), Error> {
-    if cells {
+fn check_panel_response(response: &JsonRpcResponse, bounded: bool) -> Result<(), Error> {
+    if bounded {
         crate::workbench::composition::check_cells_budget(response)?;
     }
     Ok(())
@@ -542,9 +544,11 @@ fn surface_editor(
 ) -> Result<Value, Error> {
     let mut document = store.get(access, key)?;
     let (sources, projection) = catalog_sources(store, &mut document, access, query)?;
+    let can_edit = access.actions.contains(&Action::Edit)
+        && !sources.iter().any(|source| source["available"] == false);
     let mut result = json!({
         "document": document, "session_instance": instance,
-        "can_edit": access.actions.contains(&Action::Edit), "sources": sources
+        "can_edit": can_edit, "sources": sources
     });
     if let (Some(query), Some(projection)) = (query, projection) {
         result[query.field()] = projection;
@@ -567,6 +571,10 @@ fn catalog_sources(
         .transpose()?;
     let mut projection = None;
     for reference in &mut surface.references {
+        if reference.key.kind == aleph_protocol::workbench::catalog::SourceKind::Evidence {
+            sources.push(store.evidence_view(reference)?);
+            continue;
+        }
         if reference.available != Some(true) {
             continue;
         }
@@ -679,7 +687,19 @@ pub async fn handle_directory(
             return Err(Error::Denied);
         }
         let mut params = request.params.unwrap_or_default();
-        let (command, presentation) = if request.method == "workbench.review" {
+        let (command, presentation) = if params.get("evidence").is_some() {
+            if !catalog
+                || !versions.v2
+                || !origin.admits_chat_answer()
+                || crate::gateway::caller_identity::current_session_control_user().as_deref()
+                    != Some(origin.user_id())
+            {
+                return Err(Error::Denied);
+            }
+            origin = origin.into_catalog_origin().ok_or(Error::Denied)?;
+            let (command, request) = evidence::Request::parse(&request.method, params)?;
+            (command, Some(PanelRequest::Evidence(request)))
+        } else if request.method == "workbench.review" {
             if !catalog {
                 return Err(Error::Denied);
             }
@@ -832,7 +852,8 @@ pub async fn handle_directory(
         let exact_time = trade_time
             && request.method == "workbench.get"
             && matches!(&command, Command::Get { key } if key.kind == ResourceKind::Simulation);
-        let cells = matches!(&presentation, Some(PanelRequest::Query(query)) if query.is_cells());
+        let bounded = matches!(&presentation, Some(PanelRequest::Query(query)) if query.is_cells())
+            || matches!(&presentation, Some(PanelRequest::Evidence(_)));
         let mut result = execute(
             store,
             command,
@@ -860,13 +881,13 @@ pub async fn handle_directory(
         if request.method == "workbench.list" {
             filter_panel_list(&mut result, documents, trade, catalog);
         }
-        Ok((result, cells))
+        Ok((result, bounded))
     }
     .await;
     let (id, error) = match result {
-        Ok((value, cells)) => {
+        Ok((value, bounded)) => {
             let response = JsonRpcResponse::success(id, value);
-            match check_panel_response(&response, cells) {
+            match check_panel_response(&response, bounded) {
                 Ok(()) => return response,
                 Err(error) => (response.id, error),
             }
@@ -1403,7 +1424,17 @@ async fn execute(
                     .unwrap_or_default()
             })
         });
-    let checked_instance = if let Some(PanelRequest::AnswerSheet(sheet)) = &presentation {
+    let history_instance = match &presentation {
+        Some(PanelRequest::AnswerSheet(sheet)) => Some(sheet.instance.as_str()),
+        Some(PanelRequest::Evidence(request)) => {
+            if meta.owner_user_id.as_deref() != Some(actor.as_str()) || meta.scope_id.is_none() {
+                return Err(Error::Denied);
+            }
+            Some(request.instance.as_str())
+        }
+        _ => None,
+    };
+    let checked_instance = if let Some(expected) = history_instance {
         if !key.is_interactive() {
             return Err(Error::Denied);
         }
@@ -1412,43 +1443,61 @@ async fn execute(
             &key,
             origin.as_ref().ok_or(Error::Denied)?,
             &lease,
-            InstanceCheck::VerifySheet(&sheet.instance, &access),
+            InstanceCheck::VerifySheet(expected, &access),
         )
         .await?;
         Some(instance)
     } else {
         None
     };
-    let (lease, guard, mut documents, needs_instance, access, presentation, source) =
-        tokio::task::spawn_blocking(move || {
-            lease.validate().map_err(unavailable)?;
-            let path = crate::utils::paths::get_data_dir()
-                .map_err(unavailable)?
-                .join("workbench.db");
-            let mut documents = Store::open(path)?.with_catalog_access(catalog);
-            if let Some(access) = source_access {
-                documents = documents.with_source_access(access);
+    let (
+        lease,
+        guard,
+        mut documents,
+        needs_instance,
+        access,
+        presentation,
+        source,
+        command,
+        evidence_plan,
+    ) = tokio::task::spawn_blocking(move || {
+        lease.validate().map_err(unavailable)?;
+        let path = crate::utils::paths::get_data_dir()
+            .map_err(unavailable)?
+            .join("workbench.db");
+        let mut documents = Store::open(path)?.with_catalog_access(catalog);
+        if let Some(access) = source_access {
+            documents = documents.with_source_access(access);
+        }
+        let needs_instance = documents.needs_instance(&session)?;
+        let mut presentation = presentation;
+        let evidence_plan = if let Some(PanelRequest::Evidence(request)) = &mut presentation {
+            documents.retry_deletion(&session, Some(&request.instance))?;
+            Some(request.plan(&documents, &access, &command)?)
+        } else {
+            None
+        };
+        let source = match &presentation {
+            Some(PanelRequest::AnswerSheet(sheet)) => {
+                documents.retry_deletion(&session, Some(&sheet.instance))?;
+                sheet.source(&documents, &access)?
             }
-            let needs_instance = documents.needs_instance(&session)?;
-            let source = match &presentation {
-                Some(PanelRequest::AnswerSheet(sheet)) => {
-                    documents.retry_deletion(&session, Some(&sheet.instance))?;
-                    sheet.source(&documents, &access)?
-                }
-                _ => None,
-            };
-            Ok::<_, Error>((
-                lease,
-                guard,
-                documents,
-                needs_instance,
-                access,
-                presentation,
-                source,
-            ))
-        })
-        .await
-        .map_err(unavailable)??;
+            _ => None,
+        };
+        Ok::<_, Error>((
+            lease,
+            guard,
+            documents,
+            needs_instance,
+            access,
+            presentation,
+            source,
+            command,
+            evidence_plan,
+        ))
+    })
+    .await
+    .map_err(unavailable)??;
     let instance = if checked_instance.is_some() {
         checked_instance
     } else if needs_instance
@@ -1485,6 +1534,39 @@ async fn execute(
             return Err(Error::Invalid);
         }
     }
+    let (guard, evidence_authority) = if let Some(plan) = evidence_plan {
+        let events = crate::session::store::global_session_event_store().ok_or(Error::Denied)?;
+        let (snapshot, generation) = evidence::resolve(
+            guard,
+            &access.session,
+            plan,
+            events.load_recovery_events(&key),
+        )
+        .await?;
+        let guard = lease.enter().await;
+        let (_, _peer, live) = answer_guard(
+            store.as_ref(),
+            &key,
+            origin.as_ref().ok_or(Error::Denied)?,
+            &lease,
+            InstanceCheck::VerifySheet(instance.as_deref().ok_or(Error::Denied)?, &access),
+        )
+        .await?;
+        let live = live.ok_or(Error::Denied)?;
+        if live.meta.owner_user_id != meta.owner_user_id || live.meta.scope_id != meta.scope_id {
+            return Err(Error::Denied);
+        }
+        documents = documents.with_evidence(snapshot);
+        (
+            guard,
+            Some(AnswerSheetAuthority {
+                session: live,
+                history: Some((events, generation)),
+            }),
+        )
+    } else {
+        (guard, None)
+    };
     let (guard, sheet_source) = if let Some(PanelRequest::AnswerSheet(sheet)) = &presentation {
         // Never serialize unrelated workbench calls behind a full event-log read.
         let (guard, verified, history) = if let Some(source) = source {
@@ -1625,6 +1707,13 @@ async fn execute(
                         std::thread::sleep(std::time::Duration::from_millis(delay));
                     }
                 };
+                let current = || {
+                    let peer = current()?;
+                    let evidence = evidence_authority.as_ref()
+                        .map(|authority| authority.try_pin(&key, &actor))
+                        .transpose()?;
+                    Ok::<_, Error>((peer, evidence))
+                };
                 if let Some(PanelRequest::AnswerSheet(sheet)) = &presentation {
                     let (authority, verified) = sheet_source.as_ref().ok_or(Error::Denied)?;
                     return sheet.execute(&mut documents, &access, verified.as_ref(), current, || {
@@ -1665,7 +1754,7 @@ async fn execute(
                         return Ok(json!({"key":key,"preview":preview,"message":message,"session_instance":instance,"generation":lease.lease.owner_generation.0.to_string()}));
                     }
                     if key.kind == ResourceKind::Surface && matches!(
-                        presentation, Some(PanelRequest::Document(Presentation::Editor) | PanelRequest::Query(_))
+                        presentation, Some(PanelRequest::Document(Presentation::Editor) | PanelRequest::Query(_) | PanelRequest::Evidence(_))
                     ) {
                         let instance = instance.as_deref().ok_or(Error::Denied)?;
                         documents.retry_deletion(&access.session, Some(instance))?;

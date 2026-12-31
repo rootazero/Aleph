@@ -1,0 +1,216 @@
+use super::*;
+use crate::workbench::tests::{access, setup};
+use serde_json::json;
+
+fn draft() -> Document {
+    serde_json::from_value(json!({"key":{"session":"session","kind":"surface","id":"review"},"revision":"0",
+        "body":{"kind":"surface","catalog_version":2,"surface_kind":"dashboard","complete":true,
+        "layout":[{"id":"test"},{"id":"note"}],"inputs":{},
+        "components":[{"type":"embed","id":"test","role":"verification","reference":"r"},{"type":"input","id":"note","label":"Note"}],
+        "references":[{"id":"r","key":{"kind":"evidence","session":"session","id":"request"},"revision":"7"}]}})).unwrap()
+}
+
+fn owner() -> evidence::Owner {
+    serde_json::from_value(
+        json!({"session":"session","message":"request","run":"run","call":"call"}),
+    )
+    .unwrap()
+}
+
+fn card() -> aleph_protocol::session_thread::HistoryToolCall {
+    serde_json::from_value(json!({
+        "name":"code_check", "status":"succeeded", "observed_through":8, "delivery_missing":false,
+        "request_row_id":"request", "run_id":"run", "call_id":"call", "evidence_revision":"7",
+        "code_check":{"truncated":false,"diagnostics":[],"execution":{
+            "kind":"test", "process":{"status":"not_run"}, "output_truncated":false, "drain_incomplete":false
+        }}
+    })).unwrap()
+}
+
+fn plan(store: &Store, doc: &Document) -> evidence::Plan {
+    store
+        .plan_evidence(&access(), &doc.key, "instance", Some((doc, vec![owner()])))
+        .unwrap()
+}
+
+#[test]
+fn evidence_requires_owner_and_live_snapshot_even_on_edit_and_replay() {
+    let (dir, store) = setup();
+    let catalog = CatalogAccess { v1: true, v2: true };
+    let mut store = store.with_catalog_access(catalog);
+    let doc = draft();
+    let a = access();
+    assert!(matches!(
+        store.create(&a, doc.clone(), "create"),
+        Err(WorkbenchError::Denied)
+    ));
+    let plan = plan(&store, &doc);
+    let keys = plan.keys();
+    let proof = plan.resolve(1, vec![(&keys[0], card())]).unwrap();
+    let mut store = store.with_evidence(proof);
+    store.create(&a, doc.clone(), "create").unwrap();
+    let edit:Edit=serde_json::from_value(json!({"key":doc.key,"request_id":"edit","base_revision":"1","ops":[{"op":"set_input","id":"note","value":"ok"}]})).unwrap();
+    store.apply(&a, edit.clone()).unwrap();
+    drop(store);
+    let mut fresh = Store::open(dir.path().join("workbench.db"))
+        .unwrap()
+        .with_catalog_access(catalog);
+    assert!(fresh.get(&a, &doc.key).is_err());
+    assert!(fresh.apply(&a, edit).is_err());
+    assert!(fresh.create(&a, doc.clone(), "create").is_err());
+    let stored: String = fresh
+        .db
+        .query_row("SELECT binding FROM evidence_origins", [], |row| row.get(0))
+        .unwrap();
+    assert!(!stored.contains("diagnostics"));
+    assert!(fresh.plan_evidence(&a, &doc.key, "other", None).is_err());
+    let reopen = || fresh.plan_evidence(&a, &doc.key, "instance", None).unwrap();
+    assert!(reopen().resolve(2, vec![(&keys[0], card())]).is_err());
+    let proof = reopen().resolve(1, vec![(&keys[0], card())]).unwrap();
+    let mut changed = card();
+    changed.call_id = "late".into();
+    let missing = reopen().resolve(1, vec![(&keys[0], changed)]).unwrap();
+    let fresh = fresh.with_evidence(missing);
+    let Body::Surface(surface) = fresh.get(&a, &doc.key).unwrap().body else {
+        panic!()
+    };
+    assert_eq!(surface.references[0].available, Some(false));
+    let view = fresh.evidence_view(&surface.references[0]).unwrap();
+    assert_eq!(view["owner"]["call"], "call");
+    assert!(view.get("code_check").is_none());
+    let fresh = fresh.with_evidence(proof);
+    let saved = fresh.get(&a, &doc.key).unwrap();
+    assert_eq!(saved.revision, Revision(2));
+    let Body::Surface(surface) = saved.body else {
+        panic!()
+    };
+    assert_eq!(surface.references[0].available, Some(true));
+    let view = fresh.evidence_view(&surface.references[0]).unwrap();
+    assert_eq!(
+        view["code_check"]["execution"]["process"]["status"],
+        "not_run"
+    );
+    assert!(view.get("observed_through").is_none());
+}
+
+#[test]
+fn evidence_rejects_wrong_owner_revision_ambiguous_missing_and_clipped_cards() {
+    let (_dir, store) = setup();
+    let store = store.with_catalog_access(CatalogAccess { v1: true, v2: true });
+    let doc = draft();
+    let keys = plan(&store, &doc).keys();
+    let mut wrong_run = card();
+    wrong_run.run_id = "other".into();
+    let mut wrong_revision = card();
+    wrong_revision.evidence_revision = Some("8".into());
+    let mut clipped = card();
+    clipped.code_check.as_mut().unwrap().truncated = true;
+    let mut missing = card();
+    missing.delivery_missing = true;
+    let mut wrong_message = card();
+    wrong_message.request_row_id = Some("other".into());
+    let mut wrong_tool = card();
+    wrong_tool.name = "shell".into();
+    let mut store = store;
+    for cards in [
+        vec![],
+        vec![card(), card()],
+        vec![wrong_run],
+        vec![wrong_revision],
+        vec![clipped],
+        vec![missing],
+        vec![wrong_message],
+        vec![wrong_tool],
+    ] {
+        let proof = plan(&store, &doc)
+            .resolve(1, cards.into_iter().map(|card| (&keys[0], card)).collect())
+            .unwrap();
+        store = store.with_evidence(proof);
+        assert!(matches!(
+            store.create(&access(), doc.clone(), "attempt"),
+            Err(WorkbenchError::Denied)
+        ));
+    }
+    let mut foreign = doc.clone();
+    let Body::Surface(surface) = &mut foreign.body else {
+        panic!()
+    };
+    surface.references[0].key.session = "other".into();
+    assert!(store
+        .plan_evidence(
+            &access(),
+            &doc.key,
+            "instance",
+            Some((&foreign, vec![owner()]))
+        )
+        .is_err());
+    let v1 = store.with_catalog_access(CatalogAccess {
+        v1: true,
+        v2: false,
+    });
+    assert!(v1
+        .plan_evidence(&access(), &doc.key, "instance", Some((&doc, vec![owner()])))
+        .is_err());
+}
+
+#[test]
+fn evidence_diff_preserves_both_versions_and_denies_ambiguous_paths() {
+    let (_dir, store) = setup();
+    let mut store = store.with_catalog_access(CatalogAccess { v1: true, v2: true });
+    let mut doc = serde_json::to_value(draft()).unwrap();
+    doc["body"]["components"][0]["role"] = json!("diff");
+    let doc: Document = serde_json::from_value(doc).unwrap();
+    let keys = plan(&store, &doc).keys();
+    let versions = json!({"before":"a".repeat(64), "after":"b".repeat(64)});
+    let change = json!({"kind":"modified", "path":"src/a.rs", "added":1, "removed":0,
+        "hunks":[{"old_start":42,"new_start":42,"lines":[{"tag":"add","text":"ok"}]}],
+        "versions":versions});
+    let mut missing = change.clone();
+    missing.as_object_mut().unwrap().remove("versions");
+    for (changes, valid) in [
+        (vec![missing], false),
+        (vec![change.clone(), change.clone()], false),
+        (vec![change], true),
+    ] {
+        let mut file = card();
+        file.code_check = None;
+        file.name = "file_edit".into();
+        file.presentation = Some(
+            serde_json::from_value(json!({"kind":"file_changes", "changes":changes})).unwrap(),
+        );
+        let proof = plan(&store, &doc)
+            .resolve(1, vec![(&keys[0], file)])
+            .unwrap();
+        store = store.with_evidence(proof);
+        assert_eq!(store.create(&access(), doc.clone(), "file").is_ok(), valid);
+    }
+    let Body::Surface(surface) = store.get(&access(), &doc.key).unwrap().body else {
+        panic!()
+    };
+    let view = store.evidence_view(&surface.references[0]).unwrap();
+    assert_eq!(view["changes"][0]["versions"], versions);
+    assert_eq!(view["changes"][0]["hunks"][0]["new_start"], 42);
+    assert!(view.get("presentation").is_none());
+}
+
+#[test]
+fn evidence_snapshot_cannot_be_reused_for_a_different_scope_or_surface() {
+    let (_dir, store) = setup();
+    let store = store.with_catalog_access(CatalogAccess { v1: true, v2: true });
+    let mut doc = draft();
+    let plan = plan(&store, &doc);
+    let keys = plan.keys();
+    let proof = plan.resolve(1, vec![(&keys[0], card())]).unwrap();
+    let mut store = store.with_evidence(proof);
+    let mut other = access();
+    other.project = Some("other".into());
+    assert!(matches!(
+        store.create(&other, doc.clone(), "other"),
+        Err(WorkbenchError::Denied)
+    ));
+    doc.key.id = "other".into();
+    assert!(matches!(
+        store.create(&access(), doc, "other"),
+        Err(WorkbenchError::Denied)
+    ));
+}

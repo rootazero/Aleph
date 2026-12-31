@@ -56,6 +56,7 @@ impl Store {
         Ok(Self {
             db: crate::utils::sqlite_open::open_sqlite_readonly(path)?,
             catalog: None,
+            evidence: None,
             source_access,
         })
     }
