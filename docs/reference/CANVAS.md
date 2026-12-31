@@ -6,6 +6,12 @@
 >
 > ⚠️ 命名辨析（三个 "canvas"，只有第一个是本文）：① **白板画布** = `src/canvas/` + `views/canvas/` + `canvas.*` RPC + `canvas` 工具，四面一名；② **记忆星系** = `views/memory/galaxy/`（3D 轨道相机图谱，原名 `views/canvas/`，见 FEATURE_LOCATOR §6.3）；③ **Obsidian JSON Canvas 互换格式** = `aleph_protocol::json_canvas` + `alephcore::json_canvas_io`（原名 `canvas_format`/`canvas_io`，仅服务 workflow 画布互换）。
 
+## 设计稿选区与评审边界
+
+在会话的“设计稿”中切换关联画布，选中已保存的单个图元，填写说明后加入对话草稿。加入和发送前均核对设计稿实例、修订与图元 ID。若有未提交修改，先核对并保存，来源变化后重新选择。
+
+跨版实测由桌面 IPC 建稿，Web 依次切换 Search → Layout → Interaction → Search。1320 英文移除引用后保留正文，未发送。390 中文（`m3/design/panel-vixfu7u5`）对 Search 第 2 版的 `banner` 发送一次，聊天气泡露出内部 JSON。三稿均未改动。旧画布文本不能证明模型取得结构化选区，也未覆盖 [M4 多方案评审](INTELLIGENT_UI_WORKSPACE.md#目录与发送边界)。
+
 ## 当前 NSH 入口 / Current NSH entry points
 
 在已有会话中选择已保存的图元，填写说明，选择“返回选区到聊天”。[画布库](../../interfaces/panel/modules/chat/CanvasLibrary.tsx)按画布 ID、修订和图元 ID 核对选区，保留原草稿并追加说明。用户可以编辑说明、移除引用或主动发送。发送前再次校验，过期时保留文字并提示重选。无会话画布、图片生成和标注沿用原入口。
