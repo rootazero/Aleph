@@ -159,6 +159,50 @@ function Install-Binaries {
     $hashes
 }
 
+function Invoke-Native {
+    $run = [IO.Directory]::CreateDirectory((Join-Path $Root "native-$([guid]::NewGuid().ToString('N'))"))
+    Protect-Directory $run
+    Assert-PrivateEntry $run
+    $tmp = $run.CreateSubdirectory('tmp')
+    Protect-Directory $tmp
+    Assert-PrivateEntry $tmp
+    $oldTemp, $oldTmp, $oldTarget = $env:TEMP, $env:TMP, $env:CARGO_TARGET_DIR
+    $receipt.run = $run.Name
+    $receipt.suites = @()
+    $receipt.probes = @()
+    Push-Location $repo
+    try {
+        $env:TEMP = $env:TMP = $tmp.FullName
+        if (!$oldTarget) { $env:CARGO_TARGET_DIR = Join-Path $run.FullName 'target' }
+        # Preserve independent logs and exit codes even when an earlier suite fails.
+        $PSNativeCommandUseErrorActionPreference = $false
+        foreach ($suite in 'windows_diagnostics', 'windows_input', 'process') {
+            $log = Join-Path $run.FullName "$suite.log"
+            $before = @(Get-PrivateEntries $tmp).Count
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            cargo test --locked --offline -p aleph-sandbox-provider --test $suite -- --nocapture *> $log
+            $code = $LASTEXITCODE
+            $timer.Stop()
+            Write-NewFile (Join-Path $run.FullName "$suite.exit") ($utf8.GetBytes("$code"))
+            $delta = @(Get-PrivateEntries $tmp).Count - $before
+            $receipt.suites += [ordered]@{suite=$suite; code=$code; elapsed_ms=$timer.ElapsedMilliseconds; temp_entries_delta=$delta}
+            if ($code -ne 0 -or $delta -ne 0) { $receipt.ok = $false }
+            if ($suite -eq 'windows_diagnostics') {
+                foreach ($line in [IO.File]::ReadLines($log)) {
+                    if ($line.StartsWith('native {')) { $receipt.probes += ($line.Substring(7) | ConvertFrom-Json) }
+                }
+                foreach ($probe in 'empty', 'host', 'isolated', 'denied', 'abrupt') {
+                    $exits = @($receipt.probes | Where-Object { $_.phase -eq $probe -and $_.stage -eq 'exit' })
+                    if ($exits.Count -ne 1) { $receipt.ok = $false }
+                }
+            }
+        }
+    } finally {
+        $env:TEMP, $env:TMP, $env:CARGO_TARGET_DIR = $oldTemp, $oldTmp, $oldTarget
+        Pop-Location
+    }
+}
+
 $locks = [Collections.Generic.List[IDisposable]]::new()
 try {
     $Root = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Root))
@@ -185,6 +229,12 @@ public static class QaDirectory {
         Protect-Directory ([IO.DirectoryInfo]::new($Root))
         Assert-PrivateRoot
         $entries = @(Get-PrivateEntries ([IO.DirectoryInfo]::new($Root)))
+        if ($Phase -eq 'Native') {
+            Invoke-Native
+            $receipt | ConvertTo-Json -Depth 5 -Compress
+            if (!$receipt.ok) { exit 1 }
+            return
+        }
         if ($Phase -ne 'Cleanup') { throw 'unsupported' }
         $receipt.before = $entries.Count
         foreach ($entry in $entries) {
