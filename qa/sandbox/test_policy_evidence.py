@@ -24,11 +24,21 @@ def prepared(out):
     return journal
 
 
+def complete_attempt(journal, turn):
+    journal.emit('request', 'start', **turn)
+    journal.emit('request', 'complete', **turn)
+    journal.emit('attempt', 'complete', **turn)
+
+
+def cleanup(journal, **context):
+    journal.emit('cleanup', 'start', **context)
+    journal.emit('cleanup', 'complete', **context)
+
+
 def successful(out):
     journal = prepared(out)
-    journal.emit('request', 'start', **TURN)
-    journal.emit('request', 'complete', **TURN)
-    journal.emit('attempt', 'complete', **TURN)
+    complete_attempt(journal, TURN)
+    cleanup(journal)
     journal.finish(dict(status='complete', build=BUILD, scope='gateway_only', turns=[]))
 
 
@@ -125,6 +135,7 @@ journal.finish({'status': 'failed'})
         self.assertEqual(data['status'], 'failed')
         self.assertEqual(data['first_failure']['seq'], seq)
         self.assertEqual(data['first_failure']['code'], 'timeout')
+        self.assertEqual(data['accompanying'], [])
         self.assertTrue(data['cleanup'] and data['cancellations'])
         lines = self.log.read_bytes().splitlines(keepends=True)
         for line in lines:
@@ -194,7 +205,8 @@ journal.finish({'status': 'failed'})
 
     def test_incomplete_dual_scope_cannot_claim_success(self):
         journal = prepared(self.out)
-        journal.emit('attempt', 'complete', **TURN)
+        complete_attempt(journal, TURN)
+        cleanup(journal)
         evidence = dict(status='complete', scope='dual_transport', build=BUILD)
         journal.finish(evidence)
         self.assertEqual(evidence['status'], 'failed')
@@ -205,10 +217,11 @@ journal.finish({'status': 'failed'})
         desktop = dict(TURN, origin='desktop_ipc')
         warm = dict(TURN, attempt=2, request=2, scenario='approval', tier='ask')
         journal.emit('attempt', 'start', **desktop)
-        journal.emit('attempt', 'complete', **TURN)
+        complete_attempt(journal, TURN)
         journal.emit('attempt', 'start', **warm)
-        journal.emit('attempt', 'complete', **desktop)
-        journal.emit('attempt', 'complete', **warm)
+        complete_attempt(journal, desktop)
+        complete_attempt(journal, warm)
+        cleanup(journal)
         row = dict(origin='desktop_ipc', tier='full', denied_by=None, effects=1, prompts=0,
                    tool_sent=True, slash_requested=False, run_id='ba43330a-d0be-4458-8826-163f9f65bcb4')
         original = dict(status='complete', scope='dual_transport', build=BUILD, turns=[row],
@@ -257,8 +270,9 @@ journal.finish({'status': 'failed'})
         for stage, state in [('cleanup', 'failed'), ('group', 'cancelled')]:
             out = self.out / stage
             journal = prepared(out)
-            journal.emit('attempt', 'complete', **TURN)
+            complete_attempt(journal, TURN)
             journal.emit(stage, state)
+            cleanup(journal)
             evidence = dict(status='complete', scope='gateway_only', build=BUILD)
             journal.finish(evidence)
             self.assertEqual(evidence['status'], 'failed')
@@ -275,3 +289,73 @@ journal.finish({'status': 'failed'})
         self.assertEqual(len(rows[seq-1]['errors']) + len(rows[seq]['errors']), 16)
         self.assertEqual(rows[seq]['error_count'], 20)
         self.assertTrue(rows[seq]['truncated'])
+
+    def test_success_requires_every_request_and_run_cleanup(self):
+        for missing in ('second_request', 'cleanup', 'only_group_cleanup'):
+            with self.subTest(missing=missing):
+                out = self.out / missing
+                journal = prepared(out)
+                complete_attempt(journal, TURN)
+                if missing == 'second_request':
+                    second = dict(TURN, attempt=2, request=2)
+                    journal.emit('attempt', 'start', **second)
+                    journal.emit('attempt', 'complete', **second)
+                    cleanup(journal)
+                elif missing == 'only_group_cleanup':
+                    cleanup(journal, group=1)
+                evidence = dict(status='complete', scope='gateway_only', build=BUILD)
+                journal.finish(evidence)
+                self.assertEqual(evidence['status'], 'failed')
+                self.assertNotEqual(inspect_policy(out), 0)
+
+    def test_propagation_preserves_distinct_exceptions_of_same_type(self):
+        journal = prepared(self.out)
+        first, second, third = (TimeoutError('private') for _ in range(3))
+        first_seq = journal.emit('history', 'failed', error=first, **TURN)
+        journal.emit('attempt', 'failed', error=first, **TURN)
+        other = dict(TURN, origin='desktop_ipc')
+        journal.emit('attempt', 'start', **other)
+        second_seq = journal.emit('history', 'failed', error=second, **other)
+        journal.emit('attempt', 'failed', error=second, **other)
+        group = ExceptionGroup('private', [first, second])
+        outer = journal.emit('group', 'failed', group=1, error=group)
+        mixed = journal.emit('verify', 'failed', error=ExceptionGroup('private', [group, third]))
+        evidence = {'status': 'failed'}
+        journal.finish(evidence)
+        self.assertEqual(evidence['first_failure']['seq'], first_seq)
+        self.assertEqual([(item['seq'], item['code']) for item in evidence['accompanying']],
+                         [(second_seq, 'timeout'), (mixed, 'timeout')])
+        rows = [json.loads(line) for line in self.log.read_bytes().splitlines()]
+        self.assertEqual(rows[outer-1]['propagated_from'], [first_seq, second_seq])
+        self.assertEqual(rows[outer-1]['errors'], [])
+        self.assertEqual(rows[mixed-1]['errors'], ['timeout'])
+        self.assertNotEqual(inspect_policy(self.out), 0)
+        self.assertEqual(json.loads(self.output.getvalue())['result'], 'failed')
+
+    def test_attempt_number_must_increase_even_on_new_instance(self):
+        journal = prepared(self.out)
+        complete_attempt(journal, TURN)
+        later = dict(TURN, attempt=3, request=2)
+        journal.emit('attempt', 'start', **later)
+        complete_attempt(journal, later)
+        with self.assertRaises(OSError):
+            journal.emit('attempt', 'start', **dict(TURN, attempt=2, instance=2))
+        journal.finish({'status': 'failed'})
+
+    def test_reject_nonfinite_json_constants(self):
+        for token in ('NaN', 'Infinity', '-Infinity'):
+            with self.subTest(token=token):
+                block = {'content': '{"success":true,"extra":' + token + '}'}
+                self.assertEqual(classify_tool(block), 'invalid_json')
+
+    def test_propagating_truncated_group_does_not_recount_omitted_members(self):
+        journal = prepared(self.out)
+        group = ExceptionGroup('private', [TimeoutError() for _ in range(20)])
+        seq = journal.emit('attempt', 'failed', error=group, **TURN)
+        outer = journal.emit('group', 'failed', group=1, error=group)
+        evidence = {'status': 'failed'}
+        journal.finish(evidence)
+        self.assertEqual(evidence['accompanying'], [])
+        event = json.loads(self.log.read_bytes().splitlines()[outer-1])
+        self.assertEqual(event['propagated_from'], [seq])
+        self.assertEqual(event['errors'], [])

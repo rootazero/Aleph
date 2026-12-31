@@ -49,8 +49,12 @@ def _unique_object(pairs):
     return obj
 
 
+def _reject_constant(_):
+    raise ValueError('nonfinite_number')
+
+
 def _decode(data):
-    return json.loads(data, object_pairs_hook=_unique_object)
+    return json.loads(data, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
 
 
 def classify_tool(block: object) -> str:
@@ -153,8 +157,9 @@ def _exception_code(error):
     return _enum(type(error).__name__, CODES) or 'unknown'
 
 
-def _errors(error, seen):
+def _errors(error, seen, seq, budget):
     codes = []
+    propagated = set()
     truncated = False
     # Also bound visits to repeated objects and deeply nested groups.
     remaining = 64
@@ -162,24 +167,37 @@ def _errors(error, seen):
     def visit(item, depth):
         nonlocal truncated, remaining
         remaining -= 1
-        if not isinstance(item, BaseException) or id(item) in seen:
+        if not isinstance(item, BaseException):
             return
-        if depth > 4 or len(seen) >= 16 or remaining < 0:
+        if id(item) in seen:
+            _, first_seq = seen[id(item)]
+            if first_seq != seq:
+                propagated.add(first_seq)
+            return
+        if depth > 4 or remaining < 0:
             truncated = True
             return
         if isinstance(item, BaseExceptionGroup):
+            previous = len(codes)
             for child in item.exceptions:
-                if len(seen) >= 16 or remaining <= 0:
+                if remaining <= 0:
                     truncated = True
                     break
                 visit(child, depth + 1)
+            if len(codes) > previous:
+                # Replaying this group must not reclassify previously truncated leaves.
+                seen[id(item)] = (item, seq)
         else:
-            seen[id(item)] = item
+            if len(codes) >= budget:
+                truncated = True
+                return
+            # Keep the object alive so its identity cannot be reused during this run.
+            seen[id(item)] = (item, seq)
             codes.append(_exception_code(item))
         visit(item.__cause__ or (None if item.__suppress_context__ else item.__context__), depth + 1)
 
     visit(error, 1)
-    return codes, truncated
+    return codes, truncated or len(propagated) > 16, sorted(propagated)[:16]
 
 
 def _encode(data):
@@ -211,6 +229,11 @@ class _Trace:
         self.last = {}
         self.attempts = {}
         self.requests = {}
+        self.last_attempt = {}
+        self.completed_requests = set()
+        self.run_cleaned = False
+        self.error_counts = {}
+        self.error_codes = {}
         self.pending = set()
         self.failures = []
         self.cancellations = []
@@ -256,6 +279,7 @@ class _Trace:
                 allowed.add('receipt_sha256')
         elif stage == 'attempt' and state == 'start':
             _require(self.build and all(ctx[k] for k in (*IDS, 'origin', 'scenario')) and key not in self.attempts)
+            _require(ctx['attempt'] > self.last_attempt.get(key[:2], 0))
             instance = (ctx['group'], ctx['origin'], ctx['instance'])
             _require(ctx['request'] == self.requests.get(instance, 0) + 1)
         elif ctx['attempt'] or stage == 'attempt':
@@ -274,7 +298,14 @@ class _Trace:
             allowed.update(('code', 'errors', 'truncated', 'error_count'))
             _require(_number(row['error_count']))
             _require(row['code'] in CODES and type(row['truncated']) is bool and type(row['errors']) is list
-                     and len(row['errors']) <= 16 and all(code in CODES for code in row['errors']))
+                     and self.error_counts.get(key, 0) + len(row['errors']) <= 16
+                     and all(code in CODES for code in row['errors']))
+            if 'propagated_from' in row:
+                allowed.add('propagated_from')
+                refs = row['propagated_from']
+                _require(type(refs) is list and 0 < len(refs) <= 16 and row['error_count'] > 0
+                         and all(_number(ref) and ref in self.error_codes for ref in refs)
+                         and refs == sorted(set(refs)))
         _require(row.keys() == allowed)
         return ctx, action
 
@@ -297,18 +328,30 @@ class _Trace:
             self.first_install = row['first_install']
         if stage == 'attempt':
             if state == 'start':
+                self.run_cleaned = False
+                self.last_attempt[key[:2]] = ctx['attempt']
                 self.requests[ctx['group'], ctx['origin'], ctx['instance']] = ctx['request']
                 self.attempts[key] = dict(ctx, start_seq=row['seq'], state='start')
             else:
                 self.attempts[key].update(state=state, end_seq=row['seq'])
+                self.run_cleaned = False
+        if stage == 'request' and state == 'complete':
+            self.completed_requests.add(key)
+        if stage == 'cleanup' and state == 'complete' and not any(ctx.values()):
+            self.run_cleaned = True
         summary = dict(seq=row['seq'], stage=stage, state=state, group=row['group'],
                        origin=row['origin'], attempt=row['attempt'])
         if 'code' in row:
             summary.update(code=row['code'], errors=row['errors'], error_count=row['error_count'],
                            truncated=row['truncated'])
+            if row['errors']:
+                self.error_counts[key] = self.error_counts.get(key, 0) + len(row['errors'])
+                self.error_codes[row['seq']] = row['code']
+            if 'propagated_from' in row:
+                summary['propagated_from'] = row['propagated_from']
             if state == 'cancelled':
                 self.cancellations.append(summary)
-            elif stage != 'cleanup':
+            elif stage != 'cleanup' and (row['errors'] or 'propagated_from' not in row):
                 self.failures.append(summary)
         if stage == 'cleanup' and state != 'start':
             self.cleanup.append(summary)
@@ -321,6 +364,7 @@ class _Trace:
     def successful(self, scope):
         origins = {'gateway_panel'} if scope == 'gateway_only' else set(ORIGINS)
         return bool(self.build and scope and {key[1] for key in self.attempts} == origins
+                    and self.completed_requests == self.attempts.keys() and self.run_cleaned
                     and not (self.pending or self.failures or self.cancellations)
                     and all(item['state'] == 'complete' for item in self.cleanup))
 
@@ -371,12 +415,17 @@ class PolicyJournal:
                 row['tool'] = fields['tool']
             if state in ('failed', 'cancelled') and stage != 'run':
                 error = fields.get('error')
-                errors, truncated = _errors(error, self._seen.setdefault(_key(row), {}))
+                budget = 16 - trace.error_counts.get(_key(row), 0)
+                errors, truncated, refs = _errors(error, self._seen, seq, budget)
+                if refs:
+                    row['propagated_from'] = refs
                 row['error_count'] = (len(error.exceptions) if isinstance(error, BaseExceptionGroup)
                                       else int(isinstance(error, BaseException)))
                 fallback = 'cancelled' if state == 'cancelled' else 'unknown'
                 if stage == 'cleanup' and state == 'failed':
                     fallback = 'cleanup_failed'
+                if refs and not errors:
+                    fallback = trace.error_codes[refs[0]]
                 code = _enum(fields.get('code'), CODES) or (errors[0] if errors else fallback)
                 row.update(code=code, errors=errors, truncated=truncated)
             trace.accept(row)
