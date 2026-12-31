@@ -835,6 +835,19 @@ test("a host rejection while Shell still sees the old socket never retries or gr
     { topic: "aleph.rpc", envelope: { method: "chat.send", params: { message: "voice", run_only: true }, voice_binding: BINDING } },
   ]);
 });
+test("selection v2 follows the current live workspace connection", () => {
+  const raw = { ...CONNECTED, live_events: true, workspace_v1: true, workspace_selection_v2: true };
+  const current = readConnection(raw)!;
+  expect(current.workspace_selection_v2).toBe(true);
+  const revoked = readConnection({ ...raw, workspace_selection_v2: false })!;
+  expect(revoked.workspace_selection_v2).toBe(false);
+  expect(connectionChanged(current, revoked)).toBe(true);
+  for (const patch of [{ state: "disconnected" }, { live_events: false }, { workspace_v1: false },
+    { workspace_selection_v2: "true" }, { workspace_selection_v2: undefined }]) {
+    expect(readConnection({ ...raw, ...patch })?.workspace_selection_v2).toBe(undefined);
+  }
+});
+
 test("workspace room binding follows the authorized claim without changing global selection", () => {
   const fake = standIn();
   const selection = { project_id: "global-a", generation: 47 };

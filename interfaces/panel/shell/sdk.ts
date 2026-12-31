@@ -107,6 +107,7 @@ export type ConnectionState = {
   native_browser_workspace?: true;
   workspace_tray?: true;
   workspace_v1?: boolean;
+  workspace_selection_v2?: boolean;
   max_message_bytes?: number;
   state: "connecting" | "connected" | "disconnected" | "unavailable";
   endpoint: string;

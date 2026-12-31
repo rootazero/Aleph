@@ -319,14 +319,14 @@ test("first_frame_is_hello", async () => {
   socket().open();
   assert.deepEqual(socket().sent, [helloPayload(1)]);
   const expected = JSON.parse(frame("hello").payload);
-  expected.params.features.push("chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_trade_v1", "workspace_trade_time_v1");
+  expected.params.features.push("chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_selection_v2", "workspace_trade_v1", "workspace_trade_time_v1");
   assert.deepEqual(JSON.parse(helloPayload(1)), expected);
   socket().reply(hello(1, ["live_events", "workspace_tray"]));
   await tick();
   assert.deepEqual(events.at(-1), {
     name: "aleph.connection",
     data: { state: "connected", endpoint: "https://aleph.test:18790", subject: "0123abcd", pairing: false,
-      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, max_message_bytes: golden.max_payload, workspace_v1: false, can_disconnect: true },
+      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, max_message_bytes: golden.max_payload, workspace_v1: false, workspace_selection_v2: false, can_disconnect: true },
   });
   socket().close();
   assert.equal((await host.call("aleph.connection")).workspace_tray, undefined);
@@ -1839,6 +1839,35 @@ test("Chat activity reports browser focus and visibility independently of voice"
   assert.equal(active(), true);
   page.dispatchEvent(new Event("pagehide"));
   assert.equal(active(), false);
+});
+
+test("selection v2 requires the full hello grant on this connection", async () => {
+  const features = ["live_events", "chat_transcript", "workspace_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_selection_v2"];
+  const { player, env, socket } = harness();
+  const host = await createHost(player, env);
+  const state = () => host.call("aleph.connection");
+  socket().open();
+  socket().reply(hello(1, features));
+  await tick();
+  assert.equal((await state()).workspace_selection_v2, true);
+  for (const missing of features) {
+    const old = socket();
+    old.close();
+    assert.equal((await state()).workspace_selection_v2, undefined);
+    await host.call("aleph.connect", null);
+    socket().open();
+    socket().reply(hello(1, features.filter(feature => feature !== missing)));
+    old.reply(hello(1, features));
+    await tick();
+    assert.equal((await state()).workspace_selection_v2, false, missing);
+    if (missing === "workspace_selection_v2") assert.equal((await state()).workspace_v1, true);
+  }
+  socket().close();
+  await host.call("aleph.connect", null);
+  socket().open();
+  socket().reply(hello(1, [...features, "workspace_selection_v2"]));
+  await tick();
+  assert.equal((await state()).workspace_selection_v2, false, "duplicate grant");
 });
 
 test("workspace denies downgrade on reconnect", async () => {

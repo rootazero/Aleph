@@ -754,6 +754,9 @@ impl Shared {
                         .or_else(|| matches!(self.target, Target::Remote(_)).then_some(false))
                     {
                         state["workspace_v1"] = json!(granted);
+                        state["workspace_selection_v2"] = json!(
+                            link.live_events && granted && client.hello_workspace_selection_v2()
+                        );
                     }
                 }
             }
@@ -1228,6 +1231,7 @@ pub(crate) fn hello() -> HelloParams {
             Feature::WorkspaceDocumentV1,
             Feature::WorkspaceCatalogV1,
             Feature::WorkspaceCatalogV2,
+            Feature::WorkspaceSelectionV2,
             Feature::WorkspaceTradeV1,
             Feature::WorkspaceTradeTimeV1,
         ],
@@ -1535,6 +1539,7 @@ mod tests {
         assert!(hello().features.contains(&Feature::ChatTranscript));
         assert!(hello().features.contains(&Feature::WorkspaceV1));
         assert!(hello().features.contains(&Feature::WorkspaceCatalogV2));
+        assert!(hello().features.contains(&Feature::WorkspaceSelectionV2));
         assert!(hello().features.contains(&Feature::LiveEvents));
         assert!(hello().features.contains(&Feature::WorkspaceCatalogV1));
         assert!(hello().features.contains(&Feature::WorkspaceTradeV1));

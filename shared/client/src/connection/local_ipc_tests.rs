@@ -279,7 +279,8 @@ async fn local_client_delivers_live_events_only_when_requested() {
                 "chat_transcript",
                 "workspace_v1",
                 "workspace_catalog_v1",
-                "workspace_catalog_v2"
+                "workspace_catalog_v2",
+                "workspace_selection_v2"
             ]),
         ] {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -335,12 +336,14 @@ async fn local_client_delivers_live_events_only_when_requested() {
                     "chat_transcript",
                     "workspace_v1",
                     "workspace_catalog_v1",
-                    "workspace_catalog_v2"
+                    "workspace_catalog_v2",
+                    "workspace_selection_v2"
                 ])),
             )
             .await
             .unwrap();
             assert!(client.hello_live_events());
+            assert_eq!(client.hello_workspace_selection_v2(), answer);
             let mut topics = client.take_topic_events().unwrap();
             if granted {
                 assert!(matches!(

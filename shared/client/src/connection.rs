@@ -126,6 +126,7 @@ struct Socket {
     requests: Arc<RequestState>,
     retain_sent_requests: bool,
     hello_workspace_v1: std::sync::OnceLock<bool>,
+    hello_workspace_selection_v2: std::sync::OnceLock<bool>,
     hello_chat_answer: std::sync::OnceLock<bool>,
     stop_io: watch::Sender<bool>,
 }
@@ -163,6 +164,7 @@ impl Socket {
             requests: Arc::new(RequestState::new()),
             retain_sent_requests,
             hello_workspace_v1: std::sync::OnceLock::new(),
+            hello_workspace_selection_v2: std::sync::OnceLock::new(),
             hello_chat_answer: std::sync::OnceLock::new(),
             stop_io: watch::channel(false).0,
         })
@@ -771,6 +773,9 @@ impl AlephClient {
         let _ = socket
             .hello_workspace_v1
             .set(result.features.contains(&Feature::WorkspaceV1));
+        let _ = socket
+            .hello_workspace_selection_v2
+            .set(result.features.contains(&Feature::WorkspaceSelectionV2));
         let transcript = live_events && result.features.contains(&Feature::ChatTranscript);
         let _ = socket.hello_chat_answer.set(
             transcript
@@ -1402,18 +1407,22 @@ impl AlephClient {
                 .verified_identity()
                 .and_then(|identity| identity.user_id)
                 .is_some_and(|user| !user.trim().is_empty());
-            let granted = verified
-                && result
-                    .workspace_hello
-                    .and_then(|value| serde_json::from_value::<HelloResult>(value).ok())
-                    .is_some_and(|hello| {
-                        hello.protocol.major == request.protocol.major
-                            && hello.protocol.minor <= request.protocol.minor
-                            && !hello.connection_id.trim().is_empty()
-                            && hello.features.contains(&Feature::WorkspaceV1)
-                            && valid_feature_grant(&request.features, &hello.features)
-                    });
-            let _ = socket.hello_workspace_v1.set(granted);
+            let granted = result
+                .workspace_hello
+                .and_then(|value| serde_json::from_value::<HelloResult>(value).ok())
+                .filter(|hello| {
+                    verified
+                        && hello.protocol.major == request.protocol.major
+                        && hello.protocol.minor <= request.protocol.minor
+                        && !hello.connection_id.trim().is_empty()
+                        && hello.features.contains(&Feature::WorkspaceV1)
+                        && valid_feature_grant(&request.features, &hello.features)
+                });
+            let _ = socket.hello_workspace_v1.set(granted.is_some());
+            let _ = socket.hello_workspace_selection_v2.set(
+                granted
+                    .is_some_and(|hello| hello.features.contains(&Feature::WorkspaceSelectionV2)),
+            );
         }
         Ok(result.role)
     }
@@ -1454,6 +1463,15 @@ impl AlephClient {
 
     pub fn hello_workspace_v1(&self) -> Option<bool> {
         self.socket().hello_workspace_v1.get().copied()
+    }
+
+    /// Only the current socket's validated hello can grant line selections.
+    pub fn hello_workspace_selection_v2(&self) -> bool {
+        self.socket()
+            .hello_workspace_selection_v2
+            .get()
+            .copied()
+            .unwrap_or(false)
     }
 
     pub fn hello_first_ai_required(&self) -> bool {
@@ -1644,7 +1662,8 @@ mod tests {
         let hello = json!({
             "protocol": {"major": 1, "minor": 0},
             "client": {"name": "test", "version": "1", "platform": "test", "ui_runtime": "nsh"},
-            "features": ["workspace_v1"]
+            "features": ["workspace_v1", "workspace_catalog_v1", "workspace_catalog_v2",
+                         "live_events", "chat_transcript", "workspace_selection_v2"]
         });
         let request = serde_json::from_value(hello.clone()).unwrap();
         let server = tokio::spawn(async move {
@@ -1688,10 +1707,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(client.hello_workspace_v1(), Some(true));
+        assert!(client.hello_workspace_selection_v2());
         for _ in 1..5 {
             client.close().await.unwrap();
             client.reconnect(&config).await.unwrap();
             assert_eq!(client.hello_workspace_v1(), Some(false));
+            assert!(!client.hello_workspace_selection_v2());
         }
         client.close().await.unwrap();
         server.await.unwrap();
