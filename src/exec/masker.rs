@@ -247,14 +247,18 @@ pub fn mask_presentation(masker: &SecretMasker, presentation: &mut aleph_protoco
 fn mask_file_change(masker: &SecretMasker, change: &mut aleph_protocol::FileChange) {
     let aleph_protocol::FileChange {
         path,
-        kind: _,
+        kind,
         hunks,
         added: _,
         removed: _,
+        versions,
         unavailable,
     } = change;
 
-    *path = masker.mask(path);
+    if let Cow::Owned(masked) = masker.mask_cow(path) {
+        *path = masked;
+        *versions = None;
+    }
     for aleph_protocol::Hunk {
         old_start: _,
         new_start: _,
@@ -262,10 +266,31 @@ fn mask_file_change(masker: &SecretMasker, change: &mut aleph_protocol::FileChan
     } in hunks.iter_mut()
     {
         for aleph_protocol::HunkLine { tag: _, text } in lines.iter_mut() {
-            *text = masker.mask(text);
+            if let Cow::Owned(masked) = masker.mask_cow(text) {
+                *text = masked;
+                *versions = None;
+            }
         }
     }
 
+    // A masked digest is no longer a usable revision. Drop the pair together.
+    if let Some(aleph_protocol::file_change::FileChangeVersions { before, after }) = versions {
+        let intact = |value: &str| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                && matches!(masker.mask_cow(value), Cow::Borrowed(_))
+        };
+        if *kind != aleph_protocol::FileChangeKind::Modified
+            || hunks.is_empty()
+            || unavailable.is_some()
+            || !intact(before)
+            || !intact(after)
+        {
+            *versions = None;
+        }
+    }
     if hunks.is_empty() {
         return;
     }
@@ -279,6 +304,7 @@ fn mask_file_change(masker: &SecretMasker, change: &mut aleph_protocol::FileChan
         .join("\n");
     if masker.mask(&joined) != joined {
         hunks.clear();
+        *versions = None;
         *unavailable = Some(aleph_protocol::Unavailable::Redacted);
     }
 }
@@ -675,7 +701,48 @@ MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ...
             }],
             added: lines.len() as u32,
             removed: 0,
+            versions: None,
             unavailable: None,
+        }
+    }
+
+    #[test]
+    fn versions_survive_only_an_unchanged_presentation() {
+        let masker = SecretMasker::new();
+        let secret = "AKIAIOSFODNN7EXAMPLE";
+        for (path, line, keep) in [
+            ("clean", "clean", true),
+            (secret, "clean", false),
+            ("clean", secret, false),
+            ("clean", "-----BEGIN PRIVATE KEY-----", false),
+        ] {
+            let mut change = change_with(&[line]);
+            change.path = path.into();
+            change.kind = aleph_protocol::FileChangeKind::Modified;
+            change.versions = Some(aleph_protocol::file_change::FileChangeVersions {
+                before: "a".repeat(64),
+                after: "b".repeat(64),
+            });
+            mask_file_change(&masker, &mut change);
+            assert_eq!(change.versions.is_some(), keep);
+        }
+    }
+
+    #[test]
+    fn untrusted_version_text_is_never_forwarded_as_a_revision() {
+        use aleph_protocol::file_change::FileChangeVersions;
+
+        let masker = SecretMasker::new();
+        for invalid in ["AKIAIOSFODNN7EXAMPLE", "abc"] {
+            let mut change = change_with(&["clean"]);
+            change.kind = aleph_protocol::FileChangeKind::Modified;
+            change.versions = Some(FileChangeVersions {
+                before: "a".repeat(64),
+                after: invalid.into(),
+            });
+            mask_file_change(&masker, &mut change);
+            assert!(change.versions.is_none());
+            assert_eq!(change.hunk_line_count(), 1);
         }
     }
 

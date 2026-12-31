@@ -511,8 +511,8 @@ fn history_tool_calls(
     snapshot: &crate::session::store::RecoveryEvents,
     page_rows: &HashSet<EventSeq>,
 ) -> HashMap<EventSeq, HistoryToolCall> {
-    use super::chat_presentation::{safe_tool_address, MAX_PRESENTATION_BYTES};
-    use crate::exec::masker::{mask_presentation, SecretMasker};
+    use super::chat_presentation::{mask_and_bound_presentation, safe_tool_address};
+    use crate::exec::masker::SecretMasker;
     use crate::session::tool_execution::{ToolExecutionSettlement, ToolExecutionState};
 
     let observed_through = snapshot.events.last().map_or(0, |record| record.seq);
@@ -544,11 +544,7 @@ fn history_tool_calls(
             let mut presentation = call
                 .result
                 .and_then(|result| result.metadata.presentation.clone());
-            let presentation_omitted = presentation.as_mut().is_some_and(|body| {
-                mask_presentation(&masker, body);
-                serde_json::to_vec(body)
-                    .map_or(true, |encoded| encoded.len() > MAX_PRESENTATION_BYTES)
-            });
+            let presentation_omitted = mask_and_bound_presentation(&masker, &mut presentation);
             (
                 seq,
                 HistoryToolCall {
@@ -565,11 +561,7 @@ fn history_tool_calls(
                     observed_through,
                     delivery_missing: presentation_omitted || call.delivery_missing,
                     duration_ms,
-                    presentation: if presentation_omitted {
-                        None
-                    } else {
-                        presentation
-                    },
+                    presentation,
                 },
             )
         })

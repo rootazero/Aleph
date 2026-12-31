@@ -743,6 +743,7 @@ mod tests {
                     }],
                     added: 1,
                     removed: 1,
+                    versions: None,
                     unavailable: None,
                 }],
             }));
@@ -830,6 +831,7 @@ mod tests {
                         }],
                         added: 4,
                         removed: 0,
+                        versions: None,
                         unavailable: None,
                     }],
                 }));

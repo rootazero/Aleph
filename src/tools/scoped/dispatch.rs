@@ -4489,6 +4489,7 @@ mod tests {
             }],
             added: 1,
             removed: 0,
+            versions: None,
             unavailable: None,
         };
         let value = serde_json::json!({"success": true, "message": "ok",

@@ -1055,6 +1055,7 @@ mod tests {
                     hunks: Vec::new(),
                     added: 2,
                     removed: 1,
+                    versions: None,
                     unavailable: None,
                 }],
             },

@@ -253,6 +253,7 @@ fn omitted_history_presentation_does_not_expose_a_request_anchor() {
                 hunks: vec![],
                 added: 1,
                 removed: 1,
+                versions: None,
                 unavailable: None,
             };
             512

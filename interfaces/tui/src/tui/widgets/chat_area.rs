@@ -2420,6 +2420,7 @@ mod width_tests {
                     },
                 ],
             }],
+            versions: None,
             unavailable: None,
         }]);
         state.messages.push(TranscriptEntry::Tool(diff_row));

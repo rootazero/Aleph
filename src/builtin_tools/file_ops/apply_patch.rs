@@ -1933,12 +1933,17 @@ mod tests {
             .as_ref()
             .expect("update commit carries a FileChange");
         assert_eq!(update_change.kind, aleph_protocol::FileChangeKind::Modified);
+        use sha2::{Digest, Sha256};
+        let versions = update_change.versions.as_ref().unwrap();
+        assert_eq!(versions.before, hex::encode(Sha256::digest(b"one\ntwo\n")));
+        assert_eq!(versions.after, hex::encode(Sha256::digest(b"one\nTWO\n")));
 
         let add_change = outcomes[1]
             .change
             .as_ref()
             .expect("add commit carries a FileChange");
         assert_eq!(add_change.kind, aleph_protocol::FileChangeKind::Created);
+        assert!(add_change.versions.is_none());
     }
 
     /// A Delete commit's `FileChange` reports the pre-image's line count as

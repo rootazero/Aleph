@@ -621,6 +621,32 @@ mod tests {
     use tempfile::tempdir;
 
     #[tokio::test]
+    async fn edit_versions_match_the_exact_bytes_written_and_replaced() {
+        use sha2::{Digest, Sha256};
+
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("edit.txt");
+        let tool = FileEditTool::new();
+        for (initial, replacement) in [("a\r\nb\r\n", "B"), ("a\nb", "b\n")] {
+            fs::write(&file, initial).unwrap();
+            let args = FileEditArgs {
+                file_path: file.to_string_lossy().into_owned(),
+                old_string: "b".into(),
+                new_string: replacement.into(),
+                replace_all: false,
+                edits: vec![],
+            };
+            let output = AlephTool::call(&tool, args).await.unwrap();
+            let written = fs::read(&file).unwrap();
+            assert_eq!(written, initial.replace('b', replacement).as_bytes());
+            let wire = serde_json::to_value(output).unwrap();
+            let versions = &wire["_presentation"]["changes"][0]["versions"];
+            assert_eq!(versions["before"], hex::encode(Sha256::digest(initial)));
+            assert_eq!(versions["after"], hex::encode(Sha256::digest(written)));
+        }
+    }
+
+    #[tokio::test]
     async fn test_single_replacement() {
         let dir = tempdir().unwrap();
         let file = dir.path().join("test.txt");
@@ -1167,6 +1193,8 @@ mod tests {
 
     #[tokio::test]
     async fn single_and_multi_edit_attach_one_file_change_under_the_presentation_key() {
+        use sha2::{Digest, Sha256};
+
         let _home = crate::utils::paths::IsolatedAlephHome::new();
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("a.txt");
@@ -1210,5 +1238,11 @@ mod tests {
         let v = serde_json::to_value(&out).unwrap();
         assert_eq!(v["_presentation"]["changes"].as_array().unwrap().len(), 1);
         assert_eq!(v["_presentation"]["changes"][0]["added"], 2);
+        let versions = &v["_presentation"]["changes"][0]["versions"];
+        assert_eq!(versions["before"], changes[0]["versions"]["after"]);
+        assert_eq!(
+            versions["after"],
+            hex::encode(Sha256::digest(fs::read(p).unwrap()))
+        );
     }
 }

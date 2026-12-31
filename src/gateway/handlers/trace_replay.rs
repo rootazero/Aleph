@@ -1671,6 +1671,7 @@ mod tests {
                 }],
                 added: 1,
                 removed: 0,
+                versions: None,
                 unavailable: None,
             }],
         }
