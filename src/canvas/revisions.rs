@@ -150,6 +150,19 @@ impl CanvasStore {
         current: &CanvasDoc,
         selected: &[u64],
     ) -> Result<History, CanvasError> {
+        self.scan_history(id, current, selected, |history, doc| {
+            history.assets.extend(references(doc));
+        })
+        .await
+    }
+
+    async fn scan_history(
+        &self,
+        id: &str,
+        current: &CanvasDoc,
+        selected: &[u64],
+        mut collect_assets: impl FnMut(&mut History, &CanvasDoc),
+    ) -> Result<History, CanvasError> {
         if current.id != id {
             return Err(storage_error("live canvas id mismatch"));
         }
@@ -194,7 +207,7 @@ impl CanvasStore {
             {
                 return Err(storage_error("revision conflicts with live canvas"));
             }
-            history.assets.extend(references(&doc));
+            collect_assets(&mut history, &doc);
             if selected.contains(&revision) {
                 history.selected.push(doc);
             }
@@ -202,7 +215,7 @@ impl CanvasStore {
         Ok(history)
     }
 
-    async fn verify_assets(&self, id: &str, assets: &HashSet<String>) -> Result<(), CanvasError> {
+    async fn verify_assets(&self, id: &str, assets: &HashSet<String>) -> Result<u64, CanvasError> {
         let dir = self.assets_dir(id);
         if !assets.is_empty()
             && !fs::symlink_metadata(&dir)
@@ -234,7 +247,7 @@ impl CanvasStore {
                 return Err(storage_error("asset digest mismatch"));
             }
         }
-        Ok(())
+        Ok(total)
     }
 
     /// Pin only the current revision explicitly selected for review.
@@ -336,6 +349,38 @@ impl CanvasStore {
         .map_err(storage_error)?
     }
 
+    async fn readable_revisions(
+        &self,
+        id: &str,
+        current: &CanvasDoc,
+    ) -> Result<HashSet<u64>, CanvasError> {
+        let mut dependents = BTreeMap::<String, HashSet<u64>>::new();
+        let history = self
+            .scan_history(id, current, &[], |_, doc| {
+                for asset in references(doc) {
+                    dependents.entry(asset).or_default().insert(doc.revision);
+                }
+            })
+            .await?;
+        // Verify each file once, but apply the single-read byte limit per revision.
+        let mut readable = history.versions;
+        let mut totals = BTreeMap::<u64, u64>::new();
+        for (asset, revisions) in dependents {
+            let Ok(bytes) = self.verify_assets(id, &HashSet::from([asset])).await else {
+                readable.retain(|revision| !revisions.contains(revision));
+                continue;
+            };
+            for revision in revisions {
+                let total = totals.entry(revision).or_default();
+                *total += bytes;
+                if *total > MAX_RETAINED_ASSET_BYTES {
+                    readable.remove(&revision);
+                }
+            }
+        }
+        Ok(readable)
+    }
+
     // Directory reads share the batch lock order, but keep only metadata, not
     // every document. An unavailable canvas invalidates just its own entries.
     pub(crate) fn pin_review_directory<'a>(
@@ -359,11 +404,8 @@ impl CanvasStore {
                 let Ok(current) = self.get(id).await else {
                     continue;
                 };
-                let Ok(history) = self.history(id, &current, &[]).await else {
-                    continue;
-                };
-                if self.verify_assets(id, &history.assets).await.is_ok() {
-                    record(current, history.versions);
+                if let Ok(versions) = self.readable_revisions(id, &current).await {
+                    record(current, versions);
                 }
             }
             guards
@@ -467,6 +509,87 @@ mod tests {
         Source {
             canvas_id: id.into(),
             revision: Revision(revision),
+        }
+    }
+
+    #[tokio::test]
+    async fn pin_review_directory_isolates_shared_asset_damage() {
+        let root = tempfile::tempdir().unwrap();
+        let store = CanvasStore::new(root.path().into());
+        let id = &store.create(None, None, None).await.unwrap().id;
+        let asset = store.put_asset(id, "image/png", b"old").await.unwrap();
+        let path = root.path().join(id).join("assets").join(&asset);
+        let image = |asset_id, x| CanvasOp::UpsertShape {
+            shape: Shape::Image {
+                common: ShapeCommon {
+                    id: "image".into(),
+                    x,
+                    y: 0.,
+                    w: 2.,
+                    h: 2.,
+                    z: FracIndex::first(),
+                    parent_id: None,
+                    reveal: None,
+                },
+                asset_id,
+                natural_w: 2.,
+                natural_h: 2.,
+            },
+        };
+        let other = &store.create(None, None, None).await.unwrap().id;
+        store.put_asset(other, "image/png", b"old").await.unwrap();
+        for canvas in [id, other] {
+            store.retain_revision(canvas, 1).await.unwrap();
+            store
+                .apply(canvas, 1, vec![image(asset.clone(), 0.)], None)
+                .await
+                .unwrap();
+            store.retain_revision(canvas, 2).await.unwrap();
+        }
+        store
+            .apply(id, 2, vec![image(asset, 5.)], None)
+            .await
+            .unwrap();
+        store.retain_revision(id, 3).await.unwrap();
+        let replacement = store.put_asset(id, "image/png", b"new").await.unwrap();
+        store
+            .apply(id, 3, vec![image(replacement, 5.)], None)
+            .await
+            .unwrap();
+        store.retain_revision(id, 4).await.unwrap();
+        for payload in [b"old", b"bad", b"old"] {
+            fs::write(&path, payload).unwrap();
+            let mut readable = Vec::new();
+            for revision in 1..=4 {
+                if store
+                    .pin_retained_revisions(&[source(id, revision)])
+                    .await
+                    .is_ok()
+                {
+                    readable.push(revision);
+                }
+            }
+            assert_eq!(
+                readable,
+                if payload == b"bad" {
+                    vec![1, 4]
+                } else {
+                    vec![1, 2, 3, 4]
+                }
+            );
+            let mut listed = std::collections::BTreeMap::new();
+            let _guards = store
+                .pin_review_directory(
+                    [id.as_str(), other.as_str(), id.as_str()].into_iter(),
+                    |doc, versions| {
+                        let mut versions: Vec<_> = versions.into_iter().collect();
+                        versions.sort_unstable();
+                        assert!(listed.insert(doc.id, versions).is_none());
+                    },
+                )
+                .await;
+            assert_eq!(listed.get(other), Some(&vec![1, 2]));
+            assert_eq!(listed.get(id), Some(&readable));
         }
     }
 
