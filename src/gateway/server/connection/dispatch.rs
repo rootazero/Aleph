@@ -237,6 +237,10 @@ impl PanelShellOrigin {
         crate::gateway::panel_project_context::admits_chat_answer(&self.workspace.features)
     }
 
+    pub(in crate::gateway) fn admits_design_review(&self) -> bool {
+        aleph_protocol::system_hello::admits_design_review(&self.workspace.features)
+    }
+
     pub(in crate::gateway) fn admits_selection(&self, version: u8) -> bool {
         use aleph_protocol::system_hello::Feature;
         self.admits_chat_answer()

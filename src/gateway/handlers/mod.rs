@@ -1721,6 +1721,25 @@ impl HandlerRegistry {
         response
     }
 
+    pub(crate) fn design_review_methods_mounted(&self) -> bool {
+        [
+            "workbench.list",
+            "workbench.get",
+            "workbench.create",
+            "workbench.apply",
+            "canvas.get",
+            "canvas.list",
+            "canvas.apply",
+        ]
+        .iter()
+        .all(|method| {
+            matches!(
+                self.handlers.get(*method),
+                Some(RegisteredHandler::Plain(_))
+            )
+        })
+    }
+
     pub(crate) fn selection_methods_mounted(&self) -> bool {
         matches!(
             self.handlers.get("chat.send"),
@@ -2089,6 +2108,44 @@ mod tests {
             JsonRpcResponse::success(req.id, req.params.unwrap()["message"].clone())
         });
         assert_eq!(registry.handle(&request).await.result, Some(json!("hello")));
+    }
+
+    #[test]
+    fn design_review_methods_require_all_plain_handlers() {
+        let methods = [
+            "workbench.list",
+            "workbench.get",
+            "workbench.create",
+            "workbench.apply",
+            "canvas.get",
+            "canvas.list",
+            "canvas.apply",
+        ];
+        let handler = |req: JsonRpcRequest| async move {
+            JsonRpcResponse::success(req.id, serde_json::Value::Null)
+        };
+        let mut registry = HandlerRegistry::empty();
+        for method in methods {
+            registry.register(method, handler);
+        }
+        for method in methods {
+            assert!(registry.design_review_methods_mounted());
+            let Some(RegisteredHandler::Plain(real)) = registry.handlers.remove(method) else {
+                panic!("expected plain handler")
+            };
+            assert!(!registry.design_review_methods_mounted());
+            registry
+                .handlers
+                .insert(method.into(), RegisteredHandler::Placeholder(real));
+            assert!(!registry.design_review_methods_mounted());
+            registry.handlers.insert(
+                method.into(),
+                RegisteredHandler::Fallback(-1, "unavailable"),
+            );
+            assert!(!registry.design_review_methods_mounted());
+            registry.register(method, handler);
+        }
+        assert!(registry.design_review_methods_mounted());
     }
 
     #[test]

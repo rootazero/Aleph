@@ -950,6 +950,38 @@ fn v1_trace_reads_are_limited_to_one_settled_thought_run() {
 }
 
 #[test]
+fn design_review_handshake_on_both_transports() {
+    use aleph_protocol::system_hello::{negotiate_features, Feature::*};
+    let requested = [
+        WorkspaceDesignReviewV1,
+        WorkspaceV1,
+        WorkspaceDesignV1,
+        WorkspaceCatalogV1,
+        WorkspaceCatalogV2,
+        LiveEvents,
+    ];
+    let params = serde_json::json!({"workspace_hello": {
+        "protocol":{"major":1,"minor":0},
+        "client":{"name":"test","version":"1","platform":"macos","ui_runtime":"nsh"},
+        "features":requested,
+    }});
+    let remote = JsonRpcRequest::with_id("connect", Some(params), serde_json::json!(1));
+    let (_, granted) = remote_workspace_hello(&remote, "remote");
+    assert!(granted.contains(&WorkspaceDesignV1));
+    assert!(!granted.contains(&WorkspaceDesignReviewV1));
+    for desktop in [false, true] {
+        for selection in [false, true] {
+            let current = v1_features(selection, desktop);
+            assert!(!current.contains(&WorkspaceDesignReviewV1));
+            assert_eq!(current, mounted_v1_features(selection, false, desktop));
+            let ready = mounted_v1_features(selection, true, desktop);
+            assert_eq!(negotiate_features(&requested, &ready), requested);
+            assert_eq!(negotiate_features(&requested[1..], &ready), requested[1..]);
+        }
+    }
+}
+
+#[test]
 fn selection_hello_requires_live_methods_on_both_transports() {
     use aleph_protocol::system_hello::{Feature::*, HelloLimits};
     for mounted in [false, true] {
@@ -1104,10 +1136,22 @@ fn v1_features(
     selection_methods_mounted: bool,
     desktop: bool,
 ) -> Vec<aleph_protocol::system_hello::Feature> {
+    // Keep both transports closed until review operations enforce the grant.
+    mounted_v1_features(selection_methods_mounted, false, desktop)
+}
+
+fn mounted_v1_features(
+    selection_methods_mounted: bool,
+    design_review_methods_mounted: bool,
+    desktop: bool,
+) -> Vec<aleph_protocol::system_hello::Feature> {
     use aleph_protocol::system_hello::Feature;
     let mut features = V1_FEATURES.to_vec();
     if selection_methods_mounted {
         features.push(Feature::WorkspaceSelectionV2);
+    }
+    if design_review_methods_mounted {
+        features.push(Feature::WorkspaceDesignReviewV1);
     }
     if desktop {
         features.push(Feature::DesktopLongHistory);

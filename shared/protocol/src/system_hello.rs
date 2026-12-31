@@ -61,6 +61,7 @@ pub enum Feature {
     /// The Panel can decode the sheet workspace descriptor in a snapshot.
     WorkspaceSheetV1,
     WorkspaceDesignV1,
+    WorkspaceDesignReviewV1,
     WorkspaceDocumentV1,
     WorkspaceCatalogV1,
     WorkspaceCatalogV2,
@@ -84,6 +85,7 @@ impl Serialize for Feature {
             Feature::WorkspaceV1 => s.serialize_str("workspace_v1"),
             Feature::WorkspaceSheetV1 => s.serialize_str("workspace_sheet_v1"),
             Feature::WorkspaceDesignV1 => s.serialize_str("workspace_design_v1"),
+            Feature::WorkspaceDesignReviewV1 => s.serialize_str("workspace_design_review_v1"),
             Feature::WorkspaceDocumentV1 => s.serialize_str("workspace_document_v1"),
             Feature::WorkspaceCatalogV1 => s.serialize_str("workspace_catalog_v1"),
             Feature::WorkspaceCatalogV2 => s.serialize_str("workspace_catalog_v2"),
@@ -109,6 +111,7 @@ impl<'de> Deserialize<'de> for Feature {
             "workspace_v1" => Feature::WorkspaceV1,
             "workspace_sheet_v1" => Feature::WorkspaceSheetV1,
             "workspace_design_v1" => Feature::WorkspaceDesignV1,
+            "workspace_design_review_v1" => Feature::WorkspaceDesignReviewV1,
             "workspace_document_v1" => Feature::WorkspaceDocumentV1,
             "workspace_catalog_v1" => Feature::WorkspaceCatalogV1,
             "workspace_catalog_v2" => Feature::WorkspaceCatalogV2,
@@ -136,6 +139,7 @@ impl Feature {
                 | Feature::WorkspaceV1
                 | Feature::WorkspaceSheetV1
                 | Feature::WorkspaceDesignV1
+                | Feature::WorkspaceDesignReviewV1
                 | Feature::WorkspaceDocumentV1
                 | Feature::WorkspaceCatalogV1
                 | Feature::WorkspaceCatalogV2
@@ -183,6 +187,21 @@ pub fn negotiate_version(
     })
 }
 
+/// Check the full grant again when admitting a design review operation.
+pub fn admits_design_review(features: &[Feature]) -> bool {
+    use Feature::*;
+    [
+        WorkspaceDesignReviewV1,
+        WorkspaceV1,
+        WorkspaceDesignV1,
+        WorkspaceCatalogV1,
+        WorkspaceCatalogV2,
+        LiveEvents,
+    ]
+    .iter()
+    .all(|feature| features.contains(feature))
+}
+
 /// Select distinct implemented features in the client's preference order.
 pub fn negotiate_features(requested: &[Feature], implemented: &[Feature]) -> Vec<Feature> {
     let mut negotiated = Vec::new();
@@ -203,12 +222,56 @@ pub fn negotiate_features(requested: &[Feature], implemented: &[Feature]) -> Vec
     {
         negotiated.retain(|feature| *feature != Feature::WorkspaceSelectionV2);
     }
+    if !admits_design_review(&negotiated) {
+        negotiated.retain(|feature| *feature != Feature::WorkspaceDesignReviewV1);
+    }
     negotiated
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn design_review_requires_both_peers_to_support_every_dependency() {
+        use Feature::*;
+        let review: Feature = serde_json::from_str(r#""workspace_design_review_v1""#).unwrap();
+        assert!(review.is_known());
+        assert_eq!(
+            serde_json::to_string(&review).unwrap(),
+            r#""workspace_design_review_v1""#
+        );
+        let all = [
+            review.clone(),
+            WorkspaceV1,
+            WorkspaceDesignV1,
+            WorkspaceCatalogV1,
+            WorkspaceCatalogV2,
+            LiveEvents,
+        ];
+        let subsets: Vec<Vec<_>> = (0..1 << all.len())
+            .map(|mask| {
+                all.iter()
+                    .enumerate()
+                    .filter(|(i, _)| mask & (1 << i) != 0)
+                    .map(|(_, feature)| feature.clone())
+                    .collect()
+            })
+            .collect();
+        for requested in &subsets {
+            assert_eq!(admits_design_review(requested), requested == &all);
+            for implemented in &subsets {
+                let granted = negotiate_features(requested, implemented);
+                assert_eq!(
+                    granted.contains(&review),
+                    requested == &all && implemented == &all
+                );
+            }
+        }
+        let mut repeated = all.to_vec();
+        repeated.extend([Unknown("workspace_design_review_v2".into()), review]);
+        assert_eq!(negotiate_features(&repeated, &repeated), all);
+    }
 
     #[test]
     fn workspace_selection_v2_requires_explicit_support_and_history() {
