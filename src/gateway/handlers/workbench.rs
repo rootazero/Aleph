@@ -462,6 +462,23 @@ enum PanelRequest {
     Write(String),
 }
 
+fn query_negotiated(params: &Value, catalog_v2: bool, sheets: bool, trade: bool) -> bool {
+    catalog_v2
+        && match params.pointer("/query/kind").and_then(Value::as_str) {
+            Some("cells") => sheets,
+            Some("risk") => trade,
+            // Let strict parsing reject missing or unknown kinds.
+            _ => true,
+        }
+}
+
+fn check_panel_response(response: &JsonRpcResponse, cells: bool) -> Result<(), Error> {
+    if cells {
+        crate::workbench::composition::check_cells_budget(response)?;
+    }
+    Ok(())
+}
+
 fn parse_panel(
     method: &str,
     mut params: Value,
@@ -531,9 +548,6 @@ fn surface_editor(
     });
     if let (Some(query), Some(projection)) = (query, projection) {
         result[query.field()] = projection;
-        if query.is_cells() {
-            crate::workbench::composition::check_cells_budget(&result)?;
-        }
     }
     Ok(result)
 }
@@ -760,6 +774,7 @@ pub async fn handle_directory(
                 .or_else(|| params.pointer("/document/key/kind"))
                 .and_then(Value::as_str)
                 == Some("surface");
+            let query_allowed = query_negotiated(&params, catalog && versions.v2, sheets, trade);
             let (command, presentation) = parse_panel(
                 &request.method,
                 params,
@@ -767,7 +782,7 @@ pub async fn handle_directory(
                     || documents
                     || (catalog && (surface || request.method == "workbench.list"))
                     || (trade && request.method == "workbench.list"),
-                catalog && versions.v2,
+                query_allowed,
             )?;
             if let Some(PanelRequest::Query(query)) = &presentation {
                 let sources = origin.source_access();
@@ -817,6 +832,7 @@ pub async fn handle_directory(
         let exact_time = trade_time
             && request.method == "workbench.get"
             && matches!(&command, Command::Get { key } if key.kind == ResourceKind::Simulation);
+        let cells = matches!(&presentation, Some(PanelRequest::Query(query)) if query.is_cells());
         let mut result = execute(
             store,
             command,
@@ -844,31 +860,38 @@ pub async fn handle_directory(
         if request.method == "workbench.list" {
             filter_panel_list(&mut result, documents, trade, catalog);
         }
-        Ok(result)
+        Ok((result, cells))
     }
     .await;
-    match result {
-        Ok(value) => JsonRpcResponse::success(id, value),
-        Err(Error::Denied | Error::NotFound) => visibility::not_found_response(id),
-        Err(Error::Conflict { current }) => JsonRpcResponse::error_with_data(
+    let (id, error) = match result {
+        Ok((value, cells)) => {
+            let response = JsonRpcResponse::success(id, value);
+            match check_panel_response(&response, cells) {
+                Ok(()) => return response,
+                Err(error) => (response.id, error),
+            }
+        }
+        Err(error) => (id, error),
+    };
+    match error {
+        Error::Denied | Error::NotFound => visibility::not_found_response(id),
+        Error::Conflict { current } => JsonRpcResponse::error_with_data(
             id,
             REVISION_CONFLICT,
             "revision conflict",
             json!({"revision":current}),
         ),
-        Err(Error::Database(_) | Error::Encoding(_)) => {
+        Error::Database(_) | Error::Encoding(_) => {
             JsonRpcResponse::error(id, SERVICE_UNAVAILABLE, "workbench storage unavailable")
         }
-        Err(e @ Error::AuthorityBusy) => JsonRpcResponse::error_with_data(
+        e @ Error::AuthorityBusy => JsonRpcResponse::error_with_data(
             id,
             SERVICE_UNAVAILABLE,
             e.to_string(),
             json!({"outcome":"not_executed"}),
         ),
-        Err(e @ Error::Unavailable(_)) => {
-            JsonRpcResponse::error(id, SERVICE_UNAVAILABLE, e.to_string())
-        }
-        Err(e) => JsonRpcResponse::error(id, INVALID_PARAMS, e.to_string()),
+        e @ Error::Unavailable(_) => JsonRpcResponse::error(id, SERVICE_UNAVAILABLE, e.to_string()),
+        e => JsonRpcResponse::error(id, INVALID_PARAMS, e.to_string()),
     }
 }
 

@@ -196,6 +196,71 @@ mod tests {
     }
 
     #[test]
+    fn composition_query_negotiation_precedes_payload_validation() {
+        let parse = |input: Value, sheets, trade| {
+            let allowed = query_negotiated(&input, true, sheets, trade);
+            parse_panel("workbench.get", input, true, allowed)
+        };
+        let mut input = request();
+        input["query"]["quantity"] = json!("0");
+        assert!(matches!(
+            parse(input.clone(), true, false),
+            Err(Error::Denied)
+        ));
+        assert!(matches!(
+            parse(input.clone(), false, true),
+            Err(Error::Invalid)
+        ));
+        input["query"] = json!({"kind":"cells","rows":[]});
+        assert!(matches!(
+            parse(input.clone(), false, true),
+            Err(Error::Denied)
+        ));
+        assert!(matches!(
+            parse(input.clone(), true, false),
+            Err(Error::Invalid)
+        ));
+        input["query"] = json!({"kind":"unknown"});
+        assert!(matches!(
+            parse(input.clone(), false, false),
+            Err(Error::Invalid)
+        ));
+        input.as_object_mut().unwrap().remove("query");
+        assert!(matches!(
+            parse(input, false, false),
+            Ok((_, Some(PanelRequest::Document(Presentation::Editor))))
+        ));
+    }
+
+    #[test]
+    fn composition_cells_response_counts_encoded_id_at_frame_boundary() {
+        let limit = aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize;
+        let response = |id: &str, bytes| {
+            JsonRpcResponse::success(
+                Some(json!(id)),
+                json!({"cells":{"values":["x".repeat(bytes)]}}),
+            )
+        };
+        for id in [
+            "normal".into(),
+            "a".repeat(65536),
+            "\n".repeat(32768),
+            "\0".repeat(16384),
+        ] {
+            let room = limit - serde_json::to_vec(&response(&id, 0)).unwrap().len();
+            let exact = response(&id, room);
+            assert_eq!(serde_json::to_vec(&exact).unwrap().len(), limit);
+            assert!(check_panel_response(&exact, true).is_ok());
+            let over = response(&id, room + 1);
+            assert!(matches!(
+                check_panel_response(&over, true),
+                Err(Error::TooLarge)
+            ));
+            assert!(check_panel_response(&over, false).is_ok());
+        }
+    }
+
+    #[test]
     fn composition_risk_requires_strict_editor_get() {
         let parse = |value| parse_panel("workbench.get", value, true, true);
         let input = request();
@@ -471,8 +536,24 @@ mod tests {
             });
         let mut large = input.clone();
         large["query"]["column"] = json!("a");
+        large["query"]["rows"] = json!(rows[2..17]);
+        let mut response =
+            JsonRpcResponse::success(Some(json!("normal")), read(&store, large.clone()).unwrap());
+        assert!(check_panel_response(&response, true).is_ok());
+        for id in ["a".repeat(65536), "\n".repeat(32768), "\0".repeat(16384)] {
+            response.id = Some(Value::String(id));
+            assert!(matches!(
+                check_panel_response(&response, true),
+                Err(Error::TooLarge)
+            ));
+        }
         large["query"]["rows"] = json!(rows[2..18]);
-        assert!(matches!(read(&store, large), Err(Error::TooLarge)));
+        let oversized =
+            JsonRpcResponse::success(Some(json!("normal")), read(&store, large).unwrap());
+        assert!(matches!(
+            check_panel_response(&oversized, true),
+            Err(Error::TooLarge)
+        ));
         assert!(read(&revoked, input.clone()).is_err());
         assert_eq!(store.get(&access, &sheet).unwrap(), before);
         assert_eq!(

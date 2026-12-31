@@ -37,8 +37,7 @@ pub(crate) fn check_cells_budget(value: &impl serde::Serialize) -> Result<(), Wo
             Ok(())
         }
     }
-    // Reserve space for the RPC envelope and request ID.
-    let budget = aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize - 256;
+    let budget = aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize;
     serde_json::to_writer(Budget(budget), value).map_err(|_| WorkbenchError::TooLarge)
 }
 
