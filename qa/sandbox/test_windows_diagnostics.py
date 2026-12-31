@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -24,11 +25,12 @@ class WindowsDiagnosticsTests(unittest.TestCase):
         for name in ('aleph', 'aleph-server', 'aleph-sandbox-provider'):
             (self.source / f'{name}.exe').write_bytes(name.encode())
 
-    def phase(self, phase, success=True):
-        args = ['pwsh', '-NoProfile', '-File', SCRIPT, '-Phase', phase, '-Root', self.root]
-        if phase == 'Prepare':
+    def phase(self, phase, success=True, *, script=SCRIPT, build=False):
+        args = ['pwsh', '-NoProfile', '-File', script, '-Phase', phase, '-Root', self.root]
+        if phase == 'Prepare' and not build:
             args.extend(['-BinaryDir', self.source])
-        result = subprocess.run(args, capture_output=True, timeout=30)
+        env = dict(os.environ, CARGO_TARGET_DIR=str(self.source / 'other'))
+        result = subprocess.run(args, capture_output=True, timeout=30, env=env)
         self.assertEqual(result.returncode == 0, success, result)
         self.assertEqual(self.outside_marker.read_bytes(), b'unchanged')
         self.assertNotIn(str(self.source).encode(), result.stdout + result.stderr)
@@ -65,6 +67,76 @@ class WindowsDiagnosticsTests(unittest.TestCase):
         marker.write_bytes(b'wrong')
         self.phase('Cleanup', False)
         self.assertTrue((self.root / 'bin' / 'aleph.exe').exists())
+
+    def test_nested_prepare(self):
+        self.phase('Prepare')
+        outer = self.root
+        original = (outer / '.qa-owner').read_bytes()
+        self.root = outer / 'bin' / 'nested'
+        self.phase('Prepare', False)
+        self.assertFalse(self.root.exists())
+        self.assertEqual((outer / '.qa-owner').read_bytes(), original)
+
+    def test_nested_cleanup(self):
+        self.phase('Prepare')
+        nested = self.root / 'bin'
+        marker = nested / '.qa-owner'
+        marker.write_bytes(b'other run')
+        self.phase('Cleanup', False)
+        self.assertEqual(marker.read_bytes(), b'other run')
+        self.assertEqual((nested / 'aleph.exe').read_bytes(), b'aleph')
+        self.assertTrue((self.root / '.qa-owner').exists())
+
+    def instrument(self, anchor, insertion):
+        script = self.source / 'qa' / 'sandbox' / SCRIPT.name
+        script.parent.mkdir(parents=True, exist_ok=True)
+        text = SCRIPT.read_text(encoding='utf-8')
+        self.assertEqual(text.count(anchor), 1)
+        script.write_text(text.replace(anchor, insertion + '\n' + anchor), encoding='utf-8')
+        self.root = self.source / 'target' / 'qa' / 'private'
+        self.root.parent.mkdir(parents=True, exist_ok=True)
+        return script
+
+    def test_build_uses_explicit_target(self):
+        script = self.instrument('function Install-Binaries', r"""
+function cargo {
+    $index = [array]::IndexOf($args, '--target-dir')
+    $target = if ($index -lt 0) { $env:CARGO_TARGET_DIR } else { $args[$index + 1] }
+    $debug = [IO.Directory]::CreateDirectory((Join-Path $target 'debug'))
+    $names = if ($args -contains 'alephcore') { 'aleph-server' } else { 'aleph','aleph-sandbox-provider' }
+    foreach ($name in $names) { [IO.File]::WriteAllText((Join-Path $debug.FullName "$name.exe"), $name) }
+    $global:LASTEXITCODE = 0
+}
+""")
+        stale = self.source / 'target' / 'debug'
+        stale.mkdir()
+        for name in ('aleph', 'aleph-server', 'aleph-sandbox-provider'):
+            (stale / f'{name}.exe').write_bytes(b'stale')
+        receipt = self.phase('Prepare', script=script, build=True)
+        for key, name in [('server', 'aleph-server'), ('cli', 'aleph'), ('provider', 'aleph-sandbox-provider')]:
+            self.assertEqual(receipt['sha256'][key], hashlib.sha256(name.encode()).hexdigest())
+        self.assertFalse((self.source / 'other').exists())
+
+    def test_parent_replacement_after_check(self):
+        self.assert_replacement_blocked('    $security =', '$parent.FullName')
+
+    def test_root_replacement_after_check(self):
+        self.assert_replacement_blocked('    foreach ($path in $bin,', '$Root')
+
+    def assert_replacement_blocked(self, anchor, path):
+        outside = self.source / 'untouched'
+        outside.mkdir()
+        script = self.instrument(anchor, f"""
+    $victim = {path}
+    [IO.File]::WriteAllText((Join-Path $repo 'attempt'), 'started')
+    [IO.Directory]::Move($victim, "$victim-old")
+    New-Item -ItemType Junction -Path $victim -Target (Join-Path $repo 'untouched') | Out-Null
+""")
+        self.phase('Prepare', False, script=script)
+        (self.source / 'attempt').unlink()
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertFalse(self.root.parent.is_junction())
+        self.assertFalse(self.root.is_junction())
 
     def test_non_owner_writable(self):
         self.phase('Prepare')

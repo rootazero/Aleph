@@ -38,6 +38,24 @@ function Write-NewFile([string]$Path, [byte[]]$Bytes) {
     try { $stream.Write($Bytes, 0, $Bytes.Length) } finally { $stream.Dispose() }
 }
 
+# Pin each ancestor before inspecting its child. Deny rename while allowing child creation.
+function Protect-Directory([IO.DirectoryInfo]$Directory) {
+    # LIST_DIRECTORY | READ_ATTRIBUTES, share read/write, OPEN_EXISTING,
+    # BACKUP_SEMANTICS | OPEN_REPARSE_POINT. Attribute access alone does not block renames.
+    $handle = [QaDirectory]::CreateFileW($Directory.FullName, 0x81, 3, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero)
+    if ($handle.IsInvalid) { throw 'directory lock' }
+    $locks.Add($handle)
+    if ($Directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'link' }
+}
+
+function Protect-Ancestors([IO.DirectoryInfo]$Directory) {
+    if (!$Directory.Parent) { return }
+    Protect-Ancestors $Directory.Parent
+    Protect-Directory $Directory
+    if ($Directory.FullName.StartsWith("$qa\", [StringComparison]::OrdinalIgnoreCase) -and
+        $Directory.GetFileSystemInfos('.qa-owner').Length) { throw 'nested' }
+}
+
 function New-PrivateRoot {
     $parent = [IO.Directory]::GetParent($Root)
     Assert-PlainPath $parent.FullName
@@ -56,6 +74,7 @@ function New-PrivateRoot {
         [IO.Directory]::Delete($stage.FullName, $false)
         throw
     }
+    Protect-Directory ([IO.DirectoryInfo]::new($Root))
     Assert-PrivateEntry ([IO.DirectoryInfo]::new($Root))
     Write-NewFile $marker ($utf8.GetBytes((Get-OwnerMarker)))
 }
@@ -78,6 +97,7 @@ function Assert-PrivateRoot {
 function Get-PrivateEntries([IO.DirectoryInfo]$Directory) {
     Assert-PrivateEntry $Directory
     foreach ($entry in $Directory.EnumerateFileSystemInfos()) {
+        if ($entry.Name -eq '.qa-owner' -and $entry.FullName -ne $marker) { throw 'nested' }
         if ($entry -is [IO.DirectoryInfo]) { Get-PrivateEntries $entry }
         else { Assert-PrivateEntry $entry }
         $entry
@@ -86,23 +106,24 @@ function Get-PrivateEntries([IO.DirectoryInfo]$Directory) {
 
 function Install-Binaries {
     if (!$BinaryDir) {
+        $target = Join-Path $repo 'target'
         $oldTemp, $oldTmp = $env:TEMP, $env:TMP
         $buildTemp = [IO.Directory]::CreateDirectory((Join-Path $Root 'tmp'))
         Assert-PrivateEntry $buildTemp
         Push-Location $repo
         try {
             $env:TEMP = $env:TMP = $buildTemp.FullName
-            cargo build --locked --offline -p alephcore --bin aleph-server *> (Join-Path $Root 'server.log')
+            cargo build --locked --offline --target-dir $target -p alephcore --bin aleph-server *> (Join-Path $Root 'server.log')
             [IO.File]::WriteAllText((Join-Path $Root 'server.exit'), "$LASTEXITCODE")
             if ($LASTEXITCODE) { throw 'server' }
-            cargo build --locked --offline -p aleph-cli -p aleph-sandbox-provider *> (Join-Path $Root 'companions.log')
+            cargo build --locked --offline --target-dir $target -p aleph-cli -p aleph-sandbox-provider *> (Join-Path $Root 'companions.log')
             [IO.File]::WriteAllText((Join-Path $Root 'companions.exit'), "$LASTEXITCODE")
             if ($LASTEXITCODE) { throw 'companions' }
         } finally {
             $env:TEMP, $env:TMP = $oldTemp, $oldTmp
             Pop-Location
         }
-        $BinaryDir = Join-Path $repo 'target\debug'
+        $BinaryDir = Join-Path $target 'debug'
     }
     $files = [ordered]@{server='aleph-server.exe'; cli='aleph.exe'; provider='aleph-sandbox-provider.exe'}
     $hashes = [ordered]@{}
@@ -116,7 +137,11 @@ function Install-Binaries {
     $sandbox = Join-Path $bin 'aleph-providers\sandbox'
     $folder = Join-Path $sandbox $revision
     Assert-PrivateRoot
-    [void][IO.Directory]::CreateDirectory($folder)
+    foreach ($path in $bin, (Join-Path $bin 'aleph-providers'), $sandbox, $folder) {
+        $directory = [IO.Directory]::CreateDirectory($path)
+        Protect-Directory $directory
+        Assert-PrivateEntry $directory
+    }
     $manifest = [ordered]@{revision=$revision; platform='windows-x86_64'; protocol=5; sha256=$hashes.provider} | ConvertTo-Json -Compress
     $bytes = $utf8.GetBytes("$manifest`n")
     $hashes.manifest = Get-Hash $bytes
@@ -133,9 +158,21 @@ function Install-Binaries {
     $hashes
 }
 
+$locks = [Collections.Generic.List[IDisposable]]::new()
 try {
     $Root = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Root))
     if (!$Root.StartsWith("$qa\", [StringComparison]::OrdinalIgnoreCase) -or $Root.Substring(3) -match '[:]|[. ](\\|$)') { throw 'scope' }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class QaDirectory {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    public static extern SafeFileHandle CreateFileW(string path, uint access, uint share,
+        IntPtr security, uint disposition, uint flags, IntPtr template);
+}
+'@
+    Protect-Ancestors ([IO.Directory]::GetParent($Root))
     $marker = Join-Path $Root '.qa-owner'
     $receipt = [ordered]@{phase=$Phase; ok=$true}
     if ($Phase -eq 'Prepare') {
@@ -144,6 +181,7 @@ try {
         $receipt.sha256 = Install-Binaries
         $receipt.after = @(Get-PrivateEntries ([IO.DirectoryInfo]::new($Root))).Count
     } else {
+        Protect-Directory ([IO.DirectoryInfo]::new($Root))
         Assert-PrivateRoot
         $entries = @(Get-PrivateEntries ([IO.DirectoryInfo]::new($Root)))
         if ($Phase -ne 'Cleanup') { throw 'unsupported' }
@@ -155,6 +193,7 @@ try {
         }
         Assert-PrivateRoot
         [IO.File]::Delete($marker)
+        $locks[-1].Dispose()
         [IO.Directory]::Delete($Root, $false)
         $receipt.after = 0
     }
@@ -162,4 +201,6 @@ try {
 } catch {
     [ordered]@{phase=$Phase; ok=$false} | ConvertTo-Json -Compress
     exit 1
+} finally {
+    foreach ($handle in $locks) { $handle.Dispose() }
 }
