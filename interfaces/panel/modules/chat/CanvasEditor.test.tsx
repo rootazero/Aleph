@@ -181,7 +181,8 @@ test("compact Chat opens Canvas from the workspace picker", async () => {
   await app.waitFor("label:Open workspace");
 });
 
-async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "create" | "link" | "readOnly" | "pending" = "edit", add: "Add text" | "Add image frame" = "Add text", switchViews = false, invalidFrame = false) {
+async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "create" | "link" | "readOnly" | "pending" = "edit", add: "Add text" | "Add image frame" = "Add text", switchViews = false, invalidFrame = false,
+  review?: { width: number; granted: boolean; choices?: { id: string; title: string; revision: number }[]; call(method: string, params: Params): unknown }) {
   const feedback = mode === "feedback";
   const sends: Params[] = [];
   let instance = "one";
@@ -213,13 +214,15 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
     icon: "approvals", label: "approvals", order: 7, entry: "./workspace/approvals", view_id: "approvals",
     document_kind: "approval", accepts: ["approval"], capability: "approvals", context: ["session", "subject"] } };
   const tab = { id: "web", generation: 1, engine: "native", url: "https://fixture.test" };
-  const app = await open("../../App.tsx", { platform: "macos", width: 1320, height: 960,
+  const app = await open("../../App.tsx", { platform: "macos", width: 1320, height: 960, ...(review && { width: review.width, height: 844 }),
     storage: { [`aleph.panel.layout.v1:${CONNECTION.endpoint}:${CONNECTION.subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
     host: { handlers: {
-      "aleph.connection": () => ({ ...CONNECTION, workspace_v1: true, native_browser_workspace: feedback || switchViews }),
+      "aleph.connection": () => ({ ...CONNECTION, workspace_v1: true, native_browser_workspace: feedback || switchViews,
+        live_events: true, ...(review && { workspace_design_review_v1: review.granted }) }),
       "aleph.saveCanvasExport": (data: Params) => { exports.push(data); return { ok: true }; },
       "aleph.rpc": ({ method, params }: { method: string; params: Params }) => {
         const ok = (result: unknown) => ({ result });
+        if (review && params?.presentation === "design_review") return review.call(method, params);
         switch (method) {
           case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: switchViews ? [ordinary, page, approval, declaration] : mode === "pending" ? [ordinary, declaration] : [declaration], project_context: { project_id: null, generation: 0 } });
           case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
@@ -245,10 +248,12 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
           case "chat.send": sends.push(params); return ok({ run_id: "run", session_key: "s" });
           case "workbench.list": {
             const ids = access.other ? [canvas.id, "second"] : [canvas.id];
+            if (review?.choices) ids.push(...review.choices.map(row => row.id));
             return ok({ session_instance: instance, keys: linked ? ids.map(id => ({ session: access.session, kind: access.kind, id })) : [] });
           }
           case "canvas.list": {
             const row = { ...canvas, shape_count: canvas.shapes.length };
+            if (review?.choices) return ok({ canvases: [row, ...review.choices, { ...row, id: "foreign", title: "Unlinked" }] });
             return ok({ canvases: access.other ? [row, { ...row, id: "second", title: "Other" }] : [row] });
           }
           case "canvas.get": {
@@ -562,13 +567,14 @@ test("Design draft cancels a text edit without changing the saved shape", async 
   expect(writes.length).toBe(1);
 });
 
-async function reconnectDesign(app: App, offline?: () => void) {
-  const connected = { ...CONNECTION, workspace_v1: true, native_browser_workspace: false };
+async function reconnectDesign(app: App, offline?: () => void, review = false) {
+  const connected = { ...CONNECTION, workspace_v1: true, native_browser_workspace: false,
+    ...(review && { live_events: true, workspace_design_review_v1: true }) };
   await app.host.send("aleph.connection", { ...connected, state: "disconnected", subject: null });
   offline?.();
   await app.host.send("aleph.connection", connected);
-  await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open sessions") || app.shows("Studio ready"));
-  if (!app.shows("Studio ready")) {
+  await app.waitUntil(() => app.shows("Dashboard menu") || app.shows("label:Open sessions") || app.shows("Studio ready") || app.shows("label:Canvas drawing"));
+  if (!app.shows("Studio ready") && !app.shows("label:Canvas drawing")) {
     if (app.shows("Dashboard menu")) await app.press("Dashboard menu");
     if (!app.shows("label:Open chat Studio")) await app.press("label:Open sessions");
     await app.press("label:Open chat Studio");
@@ -882,4 +888,219 @@ test("design selection after removing the last annotation", async () => {
   expect(app.shows("label:Selection note")).toBe(false);
   await app.press("Remove mark Text");
   expect(app.shows("label:Selection note")).toBe(true);
+});
+
+for (const width of [390, 1320]) for (const granted of [false, true]) {
+  test(`design review entry ${width} ${granted}`, async () => {
+    const calls: Params[] = [];
+    const { app, writes, links, sends } = await designFixture("edit", "Add text", false, false, {
+      width, granted, call(method, params) {
+        calls.push({ method, ...params });
+        return { result: { session_instance: "one", reviews: [] } };
+      },
+    });
+    await app.waitFor("Edit shape text");
+    expect(calls.length).toBe(0);
+    if (granted) {
+      await app.press("Compare designs");
+      await app.waitFor("Back to draft");
+      expect(calls).toEqual([{ method: "workbench.list", session: "s", session_instance: "one", presentation: "design_review" }]);
+      await app.press("Back to draft");
+      await app.waitFor("Edit shape text");
+    } else expect(app.shows("Compare designs")).toBe(false);
+    expect(writes.length).toBe(1);
+    expect(links.length + sends.length).toBe(0);
+  });
+}
+
+async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pending") {
+  const creates: Params[] = [], reads: Params[] = [];
+  let lists = 0, release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const state = { fault };
+  const fixture = await designFixture("edit", "Add text", false, false, {
+    granted: true, width, call(method, params) {
+      const { review_id, session_instance, revision, source, chunk } = params;
+      const key = { review_id, session_instance, revision };
+      if (method === "workbench.list") {
+        lists++;
+        return { result: { session_instance, reviews: creates.length ? [{ review_id: creates[0].review_id, revision: "2" }] : [] } };
+      }
+      if (method === "workbench.create") {
+        creates.push(params);
+        const result = { ...key, revision: "1", session_instance: state.fault === "receipt" ? "other" : session_instance };
+        return state.fault === "pending" ? waiting.then(() => ({ result })) : { result };
+      }
+      if (method !== "workbench.get") throw new Error(method);
+      reads.push(params);
+      if (!source) {
+        const sources = (creates[0].sources as Params[]).map((item, i) => ({ source: item, interaction: null,
+          decision: revision === "2" ? "keep" : null, annotations: revision === "2" ? [{ id: `note${i}`,
+            anchor: { kind: "element", element_id: "box" }, text: `Check spacing ${i}` }] : [] }));
+        return { result: { session_instance, review: { review_id, revision, sources, derived: null } } };
+      }
+      const first = (source as Params).canvas_id === "second";
+      const drawing = { title: first ? "Archived search" : "Archived layout", decks: [], timeline: null,
+        shapes: [{ type: "text", id: "box", text: first ? "Find offers" : "Latest deals", x: 1, y: 0, w: 40, h: 10, z: "a1", style: { color: "blue" } }] };
+      return { result: { ...key, source, chunk: state.fault === "chunk" && !first ? 1 : chunk,
+        chunks: 1, data: [btoa(JSON.stringify(drawing))] } };
+    },
+  });
+  const { app, access } = fixture;
+  await app.waitFor("Edit shape text");
+  access.other = true;
+  await app.press("Compare designs");
+  await app.waitFor("Create review");
+  expect(app.enabled("Create review")).toBe(false);
+  await app.press("#2 · v1 · Other");
+  await app.press("#1 · v1 · Banner");
+  await app.press("Create review");
+  const notify = (instance: string) => app.host.send("aleph.event", { topic: "workbench.changed",
+    data: { session_key: "s", session_instance: instance, kind: "design_review" } });
+  return { ...fixture, creates, reads, state, release, notify, lists: () => lists };
+}
+
+for (const width of [390, 1320]) test(`design review retained sources and history ${width}`, async () => {
+  const { app, creates, reads, writes, sends, links, access, canvas, notify, release } = await reviewFixture(width, "pending");
+  await app.waitUntil(() => creates.length === 1);
+  await notify("one");
+  expect(app.shows("Create review")).toBe(false);
+  expect(creates[0].sources).toEqual([{ canvas_id: "second", revision: "1" }, { canvas_id: canvas.id, revision: "1" }]);
+  expect(creates[0].review_id === creates[0].request_id).toBe(false);
+  release();
+  await app.waitFor("Find offers");
+  expect(reads[0]).toEqual({ session: "s", session_instance: "one", presentation: "design_review", review_id: creates[0].review_id, revision: "1" });
+  await app.press("Option 2");
+  await app.waitFor("Latest deals");
+  expect(app.shows("Find offers")).toBe(false);
+  access.other = false;
+  canvas.revision++;
+  await app.press("Review list");
+  await app.press("Review 1 · v2");
+  await app.waitFor("Check spacing 0");
+  expect(app.shows("Kept")).toBe(true);
+  await app.type("label:Review version", "1");
+  await app.press("View version");
+  await app.waitFor("Undecided");
+  expect(app.shows("Check spacing 0")).toBe(false);
+  expect(creates.length).toBe(1);
+  expect(writes.length).toBe(1);
+  expect(sends.length + links.length).toBe(0);
+});
+
+test("design review wrong receipt and final chunk fail closed, retry retains request", async () => {
+  const { app, reads, creates, state, notify } = await reviewFixture(1320, "receipt");
+  await app.waitFor("Retry same request");
+  expect(reads.length).toBe(0);
+  await app.press("Back to draft");
+  await app.press("Compare designs");
+  state.fault = "chunk";
+  await app.press("Retry same request");
+  await app.waitUntil(() => reads.length === 3 && app.shows("Refresh"));
+  expect(creates[1]).toEqual(creates[0]);
+  expect(app.shows("Find offers")).toBe(false);
+  state.fault = undefined;
+  await app.press("Refresh");
+  await app.waitFor("Find offers");
+  expect(creates.length).toBe(2);
+  await notify("other");
+  expect(reads.length).toBe(6);
+  state.fault = "chunk";
+  await notify("one");
+  await app.waitFor("Could not verify this review. Refresh to try again.");
+  expect(app.shows("Find offers")).toBe(false);
+  expect(creates.length).toBe(2);
+});
+
+test("design review needs a writable role", async () => {
+  const { app } = await designFixture("readOnly", "Add text", false, false, {
+    width: 1320, granted: true, call() { throw new Error("unexpected review RPC"); },
+  });
+  await app.press("label:Open canvas Banner");
+  await app.waitFor("label:Canvas drawing");
+  expect(app.shows("Compare designs")).toBe(false);
+});
+
+test("design review reconnect clears contents and requires a fresh directory", async () => {
+  const { app, lists, reads, creates } = await reviewFixture(1320);
+  await app.waitFor("Find offers");
+  await reconnectDesign(app, () => expect(app.shows("Find offers")).toBe(false), true);
+  expect(app.shows("Find offers")).toBe(false);
+  expect(lists()).toBe(1);
+  await app.press("Compare designs");
+  await app.waitFor("Review 1 · v2");
+  expect(lists()).toBe(2);
+  expect(reads.length).toBe(3);
+  expect(creates.length).toBe(1);
+});
+
+test("design review late receipt after disconnect cannot trigger reads", async () => {
+  const { app, reads, creates, release } = await reviewFixture(390, "pending");
+  await app.waitUntil(() => creates.length === 1);
+  await reconnectDesign(app, release);
+  expect(app.shows("Compare designs")).toBe(false);
+  expect(app.shows("Find offers")).toBe(false);
+  expect(reads.length).toBe(0);
+});
+
+test("design review protects active editing and rejects replaced instance", async () => {
+  const { app, recreate, writes } = await designFixture("edit", "Add text", false, false, {
+    width: 1320, granted: true, call() { return { result: { session_instance: "one", reviews: [] } }; },
+  });
+  await app.waitFor("Edit shape text");
+  await app.compose("label:Selection note", "复核");
+  expect(app.enabled("Compare designs")).toBe(false);
+  await app.submit("label:Selection note");
+  await app.press("Edit shape text");
+  await app.type("label:Shape text", "unsaved");
+  expect(app.enabled("Compare designs")).toBe(false);
+  await app.press("Cancel");
+  recreate();
+  await app.press("Compare designs");
+  await app.waitFor("Could not verify this review. Refresh to try again.");
+  expect(app.shows("Create review")).toBe(false);
+  expect(writes.length).toBe(1);
+});
+
+test("design review limits ordered choices to eight trusted linked revisions", async () => {
+  const title = "Duplicate long design title for comparison";
+  const choices = Array.from({ length: 8 }, (_, i) => ({ id: `item${i}`, title, revision: 1 }));
+  choices.push({ id: "unsafe", title: "Unsafe", revision: Number.MAX_SAFE_INTEGER + 1 });
+  const { app, writes, links, sends } = await designFixture("edit", "Add text", false, false, {
+    width: 390, granted: true, choices, call() { return { result: { session_instance: "one", reviews: [] } }; },
+  });
+  await app.waitFor("label:Selection note");
+  await app.type("label:Selection note", "Check me");
+  await app.press("Compare designs");
+  await app.waitFor("Create review");
+  expect(app.shows("#10 · v1 · Unlinked")).toBe(false);
+  expect(app.shows("#10 · v9007199254740992 · Unsafe")).toBe(false);
+  const option = (i: number) => `#${i} · v1 · ${title.slice(0, 24)}`;
+  for (let i = 2; i <= 9; i++) await app.press(option(i));
+  expect(app.enabled("#1 · v1 · Banner")).toBe(false);
+  await app.press(`✓ 1 · ${option(2)}`);
+  expect(app.shows(`✓ 1 · ${option(3)}`)).toBe(true);
+  expect(app.enabled("#1 · v1 · Banner")).toBe(true);
+  await app.press("Back to draft");
+  expect(app.value("label:Selection note")).toBe("Check me");
+  expect(writes.length).toBe(1);
+  expect(links.length + sends.length).toBe(0);
+});
+
+test("design review Chinese narrow workspace and permission revocation", async () => {
+  const { app, reads, creates } = await reviewFixture(390);
+  await app.waitFor("Find offers");
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("方案 2");
+  await app.press("方案 2");
+  await app.waitFor("Latest deals");
+  await app.press("评审列表");
+  await app.press("评审 1 · 版本 2");
+  await app.waitFor("已保留");
+  await app.host.send("aleph.connection", { ...CONNECTION, workspace_v1: true, live_events: true, workspace_design_review_v1: false });
+  await app.waitUntil(() => !app.shows("Check spacing 0"));
+  expect(app.shows("Find offers")).toBe(false);
+  expect(app.shows("比较方案")).toBe(false);
+  expect(creates.length).toBe(1);
+  expect(reads.length).toBe(6);
 });

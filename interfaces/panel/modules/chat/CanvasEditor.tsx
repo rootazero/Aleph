@@ -112,6 +112,8 @@ export function CanvasEditor(props: {
   canSend(): boolean;
   send(message: string, attachments: CanvasAttachment[]): Promise<CanvasSendResult>;
   composingNote?: boolean;
+  reviewing?: boolean;
+  compareDesigns?(): void;
   close(): void;
 }) {
   const design = props.intent === "design";
@@ -182,11 +184,12 @@ export function CanvasEditor(props: {
       generationDraft.set(state.generation);
     }
   }
+  const stableDesign = () => !!instance && loaded() && !saving() && !uploading() && !generating() && !preview() &&
+    !editingText() && !generationDraft() && !annotation() && !pending && !unconfirmed();
+  const canCompare = () => design && stableDesign() && !props.readOnly && !!props.compareDesigns && !props.composingNote;
   if (design) props.designSelection?.(() => {
     const canvas = document()?.canvas, shape = selection();
-    if (!instance || !loaded() || !canvas || !shape?.trim() || saving() || uploading() || generating() || preview() ||
-        editingText() || generationDraft() || annotation() || pending || unconfirmed() ||
-        canvas.shapes.filter(item => item.id === shape).length !== 1) return null;
+    if (!stableDesign() || !canvas || !shape?.trim() || canvas.shapes.filter(item => item.id === shape).length !== 1) return null;
     return { shape, revision: String(canvas.revision) };
   }, () => selection.set(null));
   props.capture?.(() => ({
@@ -477,7 +480,7 @@ export function CanvasEditor(props: {
   }
 
   effect(() => {
-    if (!design || !focused() || !selected() || slide()) return;
+    if (!design || props.reviewing || !focused() || !selected() || slide()) return;
     cleanup(keymap.bind({
       arrowleft: () => adjust(-1, 0), arrowright: () => adjust(1, 0),
       arrowup: () => adjust(0, -1), arrowdown: () => adjust(0, 1),
@@ -826,6 +829,7 @@ export function CanvasEditor(props: {
   cleanup(() => { mounted = false; stopUpdates(); });
   void refresh();
   return (
+    <If when={!props.reviewing}>
     <View class="flex-1 min-w-0 min-h-0 gap-2 p-4">
       <If when={!slide()}>
       <If when={design}>
@@ -851,6 +855,9 @@ export function CanvasEditor(props: {
       </If>
       <View class="flex-row flex-wrap items-center gap-2">
         <If when={!props.setTitle}><Text class="text-lg font-semibold">{document()?.canvas.title ?? props.t("chat.panel.canvas_canvas")}</Text></If>
+        <If when={design && instance && props.compareDesigns}>
+          <PanelAction disabled={!canCompare()} label={props.t("chat.panel.review_compare")} onPress={() => { if (canCompare()) props.compareDesigns?.(); }} />
+        </If>
         <PanelAction disabled={props.composingNote} onPress={props.close} label={props.t("chat.panel.canvas_back")} />
         <PanelAction disabled={saving()} onPress={() => void refresh()} label={props.t("chat.panel.canvas_reload")} />
         <PanelAction disabled={!ready()} onPress={() => add("geo")} label={props.t("chat.panel.canvas_rectangle")} />
@@ -1006,5 +1013,6 @@ export function CanvasEditor(props: {
       </Each>
       </View>
     </View>
+    </If>
   );
 }

@@ -6,6 +6,7 @@ import { newIdempotencyKey } from "../chatIdempotency";
 import type { SelectionFeedback } from "./workspaceReferences";
 import { cellInput } from "./SheetEditor";
 import type { Viewport } from "./Workbench";
+import { DesignReview, type ReviewRetry } from "./DesignReview";
 import { CanvasEditor, type CanvasAttachment, type CanvasSendResult } from "./CanvasEditor";
 
 type CanvasRow = {
@@ -182,6 +183,20 @@ export function CanvasLibrary(props: {
   const visibleRows = () => session ? rows().filter(row => linked().has(row.id) !== importing()) : rows();
   const viewport = signal<(() => Viewport) | null>(null);
   const composing = signal(false);
+  const reviewing = signal(false);
+  const reviewRetry: ReviewRetry = {};
+  const eligible = () => {
+    if (!session || session !== props.designSession || typeof props.designInstance !== "string" || !props.designInstance.trim() ||
+        !opened() || !active() || !writable()) return false;
+    const connection = props.sdk.connection();
+    return connection.state === "connected" && connection.workspace_design_review_v1 === true;
+  };
+  const inReview = () => reviewing() && eligible();
+  function compare() {
+    if (!eligible() || busy() || composing()) return;
+    props.interact?.();
+    reviewing.set(true);
+  }
   const saved: { instance?: string; selection?: string; note?: string } | undefined =
     session && props.viewport?.selection ? JSON.parse(props.viewport.selection) : undefined;
   const note = signal({ text: saved?.instance === props.designInstance ? saved?.note ?? "" : "",
@@ -304,8 +319,14 @@ export function CanvasLibrary(props: {
           <View class="min-h-0 min-w-0 flex-1 gap-2">
             <CanvasEditor t={props.t} setTitle={props.setTitle} intent={session ? "design" : "canvas"} designInstance={props.designInstance}
               readOnly={!writable()} canvasId={id()} initial={props.initial} viewport={props.viewport} interact={props.interact} capture={capture}
+              reviewing={inReview()} compareDesigns={eligible() && !busy() ? compare : undefined}
               composingNote={composing()} designSelection={(read, clear) => { designShape.set(read); clearDesign = clear; }}
               sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => props.onSelect(null)} />
+            <If when={inReview()}>
+              <DesignReview sdk={props.sdk} t={props.t} session={session!} instance={props.designInstance!} canvasId={id()}
+                retry={reviewRetry} eligible={eligible} close={() => reviewing.set(false)} />
+            </If>
+            <If when={!inReview()}>
             <If when={notice()}>{text => <PanelStatus message={text()} />}</If>
             {/* Reserve the row so selecting a shape does not move the drawing under the pointer. */}
             <If when={session || (props.feedbackSession && selectedShape())}>
@@ -317,6 +338,7 @@ export function CanvasLibrary(props: {
                   <PanelAction label={props.t("chat.panel.sheet_editor_return_selection_to_chat")} disabled={busy() || composing() || !description().trim()} onPress={() => void returnSelection()} />
                 </If>
               </View>
+            </If>
             </If>
           </View>
         )}
