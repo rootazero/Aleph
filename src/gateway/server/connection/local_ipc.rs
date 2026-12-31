@@ -254,13 +254,12 @@ async fn serve_peer(
             let (writes, mut outgoing) =
                 Writes::<IpcWrite>::queue(MAX_INFLIGHT as usize + CAPTURE_CONTROL_SLOTS + 2);
             let writer = async {
-                while let Some(item) = outgoing.recv().await {
-                    let Some((frame, sent)) = item
-                        .admit(&ctx, &id, &peer, |wire| Some(IpcWrite::without_input_permit(wire)))
-                        .await
-                    else {
-                        continue;
-                    };
+                while let Some((frame, sent)) =
+                    Writes::next_frame(&mut outgoing, &ctx, &id, &peer, |wire| {
+                        Some(IpcWrite::without_input_permit(wire))
+                    })
+                    .await
+                {
                     if frame.requires_live_peer && peer.snapshot().await.is_none() {
                         return Ok(());
                     }

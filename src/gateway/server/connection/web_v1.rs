@@ -1138,15 +1138,12 @@ async fn serve(
         let (writes, mut replies) = Writes::<Message>::queue(MAX_PENDING_VOICE_CONTROLS + 1);
         let writer = async {
             use futures_util::SinkExt;
-            while let Some(item) = replies.recv().await {
-                let Some((frame, sent)) = item
-                    .admit(&ctx, &conn_id, &peer, |wire| {
-                        wire_message(&wire, None, INTERNAL_ERROR, false)
-                    })
-                    .await
-                else {
-                    continue;
-                };
+            while let Some((frame, sent)) =
+                Writes::next_frame(&mut replies, &ctx, &conn_id, &peer, |wire| {
+                    wire_message(&wire, None, INTERNAL_ERROR, false)
+                })
+                .await
+            {
                 timeout(IO_TIMEOUT, sink.send(frame)).await.ok()?.ok()?;
                 let _ = sent.send(());
             }

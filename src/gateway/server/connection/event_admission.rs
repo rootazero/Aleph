@@ -883,9 +883,12 @@ impl V1EventFeed {
         // A frame the client cannot accept is one lost frame on a live
         // connection: say so (the client marks its view stale and refetches)
         // and keep serving. Same shape bounds the receiver enforces.
-        let Some(Ok(frame)) = (wire.len() <= self.max_frame_bytes)
-            .then(|| aleph_client::local_ipc::parse_payload(&wire))
-        else {
+        // Only review writes retain a second, unprojected publication for replay.
+        let Some(Ok(frame)) = (wire.len() <= self.max_frame_bytes
+            && review
+                .as_ref()
+                .is_none_or(|guard| guard.source.len() <= self.max_frame_bytes))
+        .then(|| aleph_client::local_ipc::parse_payload(&wire)) else {
             self.overflow += 1;
             return Some(V1Event::Send(overflow_warning_frame(1, self.overflow)));
         };
@@ -964,8 +967,9 @@ mod tests {
                 let mut table = connections.write().await;
                 table.get_mut("alice").unwrap().device_id = Some("replacement".into());
             }
-            let item = replies.recv().await.unwrap();
-            let admitted = item.admit(&f.ctx, "alice", &peer, |_| unreachable!()).await;
+            drop(writes);
+            let admitted =
+                Writes::next_frame(&mut replies, &f.ctx, "alice", &peer, |_| unreachable!()).await;
             if changed {
                 assert!(admitted.is_none(), "stale frame reached the Web sink");
                 assert!(ack.await.is_err());
@@ -1643,6 +1647,17 @@ mod tests {
             else {
                 panic!("review invalidation must use the live-peer queue")
             };
+            let mut bounded = subscribe(&features);
+            bounded.max_frame_bytes = wire.len().max(raw.len());
+            let padded = format!("{raw}{}", " ".repeat(bounded.max_frame_bytes));
+            assert_eq!(
+                bounded.admit(&f.ctx, Ok(padded)).await,
+                Some(V1Event::Send(super::overflow_warning_frame(1, 1)))
+            );
+            assert!(matches!(
+                bounded.admit(&f.ctx, Ok(raw.clone())).await,
+                Some(V1Event::DesignReview(_, _))
+            ));
             let frame: Value = serde_json::from_str(&wire).unwrap();
             assert_eq!(frame["params"]["topic"], "workbench.changed");
             assert_eq!(
@@ -1682,7 +1697,6 @@ mod tests {
             let connections = &f.ctx.connections;
             let start = CallerSnapshot::read(connections, "alice", false).await;
             let peer = DispatchPeer::bound(connections.clone(), "alice".into(), start);
-            let (writes, mut replies) = Writes::queue(2);
             for change in [
                 "none",
                 "subscription",
@@ -1690,9 +1704,10 @@ mod tests {
                 "grant",
                 "connection",
                 "device",
+                "during_review",
                 "session",
             ] {
-                if desktop && matches!(change, "grant" | "device") {
+                if desktop && change == "grant" {
                     continue;
                 }
                 let Some(V1Event::DesignReview(frame, admission)) =
@@ -1700,9 +1715,27 @@ mod tests {
                 else {
                     panic!("expected live review before {change}");
                 };
+                let (writes, mut replies) = Writes::queue(2);
                 let ack = writes.enqueue_design_review(frame, admission).unwrap();
                 let next = writes.enqueue("next".to_owned()).unwrap();
+                drop(writes);
                 match change {
+                    "during_review" => {
+                        // Queue a writer behind the initial snapshot and ahead of the
+                        // admission read. The second snapshot must catch the change.
+                        let lock = connections.write().await;
+                        let pending =
+                            Writes::next_frame(&mut replies, &f.ctx, "alice", &peer, Some);
+                        tokio::pin!(pending);
+                        assert!(futures_util::poll!(&mut pending).is_pending());
+                        let replace = connections.write();
+                        tokio::pin!(replace);
+                        assert!(futures_util::poll!(&mut replace).is_pending());
+                        drop(lock);
+                        assert!(futures_util::poll!(&mut pending).is_pending());
+                        replace.await.get_mut("alice").unwrap().device_id = Some("changed".into());
+                        assert!(pending.await.is_none());
+                    }
                     "subscription" => {
                         f.ctx
                             .subscription_manager
@@ -1721,29 +1754,35 @@ mod tests {
                             "managed" => state.verified_device_token_id = Some("paired".into()),
                             "grant" => state.replace_remote_workspace(features.to_vec()),
                             "connection" => state.disconnected = Default::default(),
-                            "device" => state.device_id = None,
+                            "device" => state.device_id = desktop.then(|| "changed".into()),
                             _ => unreachable!(),
                         }
                     }
                 }
-                if matches!(change, "device" | "managed" | "session" | "subscription") {
+                if (!desktop && change == "device")
+                    || matches!(change, "managed" | "session" | "subscription")
+                {
                     assert_eq!(feed.admit(&f.ctx, Ok(raw.clone())).await, None);
                 }
-                let admitted = replies
-                    .recv()
-                    .await
-                    .unwrap()
-                    .admit(&f.ctx, "alice", &peer, |_| unreachable!())
-                    .await;
-                if change == "none" {
-                    let (frame, sent) = admitted.unwrap();
-                    assert_eq!(frame, wire);
-                    sent.send(()).unwrap();
-                } else {
-                    assert!(admitted.is_none(), "stale review after {change}");
+                if change != "during_review" {
+                    let mut written = Vec::new();
+                    while let Some((out, sent)) =
+                        Writes::next_frame(&mut replies, &f.ctx, "alice", &peer, Some).await
+                    {
+                        written.push(out);
+                        sent.send(()).unwrap();
+                    }
+                    let expected = match change {
+                        "device" => vec![],
+                        "none" => vec![wire.as_str(), "next"],
+                        _ => vec!["next"],
+                    };
+                    assert_eq!(written, expected, "dequeue after {change}");
                 }
-                if change == "device" {
+                drop(replies);
+                if matches!(change, "device" | "during_review") {
                     assert!(ack.await.is_err());
+                    assert!(next.await.is_err());
                     connections
                         .write()
                         .await
@@ -1753,6 +1792,7 @@ mod tests {
                         .clone_from(&device);
                 } else {
                     ack.await.unwrap();
+                    next.await.unwrap();
                 }
                 if change == "managed" {
                     connections
@@ -1765,16 +1805,6 @@ mod tests {
                 if change == "subscription" {
                     f.ctx.subscription_manager.remove_connection("alice").await;
                 }
-                let (frame, sent) = replies
-                    .recv()
-                    .await
-                    .unwrap()
-                    .admit(&f.ctx, "alice", &peer, |_| unreachable!())
-                    .await
-                    .unwrap();
-                assert_eq!(frame, "next");
-                sent.send(()).unwrap();
-                next.await.unwrap();
             }
             assert_ne!(f.store.workbench_instance(&key).await.unwrap(), instance);
             assert_eq!(feed.admit(&f.ctx, Ok(raw)).await, None);
@@ -1788,7 +1818,9 @@ mod tests {
             else {
                 panic!("new session instance must be eligible");
             };
+            let (writes, mut replies) = Writes::queue(2);
             let ack = writes.enqueue_design_review(frame, admission).unwrap();
+            drop(writes);
             f.ctx
                 .connections
                 .write()
@@ -1798,13 +1830,11 @@ mod tests {
                 .disconnected
                 .cancel();
             assert_eq!(feed.admit(&f.ctx, Ok(fresh)).await, None);
-            assert!(replies
-                .recv()
-                .await
-                .unwrap()
-                .admit(&f.ctx, "alice", &peer, |_| unreachable!())
-                .await
-                .is_none());
+            assert!(
+                Writes::next_frame(&mut replies, &f.ctx, "alice", &peer, Some)
+                    .await
+                    .is_none()
+            );
             ack.await.unwrap();
         }
     }
