@@ -192,6 +192,12 @@ export function CanvasLibrary(props: {
     return connection.state === "connected" && connection.workspace_design_review_v1 === true;
   };
   const inReview = () => reviewing() && eligible();
+  function designDenied(canvasId: string) {
+    if (!active() || opened() !== canvasId) return;
+    if (reviewRetry.pending?.canvasId === canvasId && reviewRetry.pending.instance === props.designInstance &&
+        reviewRetry.pending.session === session) reviewRetry.pending = undefined;
+    reviewing.set(false);
+  }
   function compare() {
     if (!eligible() || busy() || composing()) return;
     props.interact?.();
@@ -319,7 +325,7 @@ export function CanvasLibrary(props: {
           <View class="min-h-0 min-w-0 flex-1 gap-2">
             <CanvasEditor t={props.t} setTitle={props.setTitle} intent={session ? "design" : "canvas"} designInstance={props.designInstance}
               readOnly={!writable()} canvasId={id()} initial={props.initial} viewport={props.viewport} interact={props.interact} capture={capture}
-              reviewing={inReview()} compareDesigns={eligible() && !busy() ? compare : undefined}
+              reviewing={inReview()} designDenied={designDenied} compareDesigns={eligible() && !busy() ? compare : undefined}
               composingNote={composing()} designSelection={(read, clear) => { designShape.set(read); clearDesign = clear; }}
               sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => props.onSelect(null)} />
             <If when={inReview()}>

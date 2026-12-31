@@ -29,6 +29,8 @@ export function DesignReview(props: {
   const page = signal<Page | null>(null);
   const index = signal(0);
   const version = signal("");
+  const viewing = signal(false);
+  const composing = signal(false);
   const busy = signal(false);
   const failed = signal(false);
   const saved = props.retry.pending;
@@ -100,11 +102,18 @@ export function DesignReview(props: {
     } finally { model.dispose(); }
   }
   // Serialize notifications with writes. Discard a read interrupted by an invalidation.
-  async function load(entry?: Entry, create?: Create) {
+  async function load(entry?: Entry, create?: Create, background = false) {
     if (!active() || busy()) return;
     busy.set(true);
     failed.set(false);
     target = entry;
+    const picks = background ? selected() : [];
+    if (!background) {
+      viewing.set(false);
+      composing.set(false);
+      version.set("");
+      index.set(0);
+    }
     page.set(null);
     drafts.set([]);
     entries.set([]);
@@ -128,21 +137,28 @@ export function DesignReview(props: {
           verify();
           if (dirty) continue;
           expected = undefined;
-          version.set("");
-          index.set(0);
+          if (!result.options[index()]) index.set(0);
           page.set(result);
+          viewing.set(true);
         } else {
           expected = undefined;
           const result = await directory();
           verify();
           if (dirty) continue;
+          selected.set(picks.flatMap(pick => result.choices.filter(row =>
+            row.canvas_id === pick.canvas_id && row.revision === pick.revision)));
           drafts.set(result.choices);
           entries.set(result.reviews);
         }
       } while (dirty);
     } catch (error) {
       if (!active()) return;
-      if (error instanceof RpcError && (error.code === PERMISSION_DENIED || error.code === RESOURCE_NOT_FOUND)) {
+      viewing.set(false);
+      composing.set(false);
+      version.set("");
+      index.set(0);
+      if (error instanceof RpcError && (error.code === PERMISSION_DENIED || error.code === RESOURCE_NOT_FOUND ||
+          (pending() && error.code === -32602))) {
         props.retry.pending = undefined;
         pending.set(null);
         target = expected = undefined;
@@ -157,7 +173,7 @@ export function DesignReview(props: {
     if (!active() || topic !== "workbench.changed" || event?.kind !== "design_review" ||
         event.session_key !== session || event.session_instance !== instance) return;
     if (busy()) dirty = true;
-    else if (!pending()) void load(target);
+    else if (!pending()) void load(target, undefined, true);
   }));
   cleanup(() => { mounted = false; });
   if (pending()) failed.set(true);
@@ -206,11 +222,14 @@ export function DesignReview(props: {
         <Each of={entries()}>{(row, i) => <PanelAction onPress={() => void load(row())}
           label={props.t("chat.panel.review_open", { number: String(i() + 1), revision: row().revision })} />}</Each>
       </If>
+      <If when={viewing()}><View class="gap-2">
+        <Text>{`${props.t("chat.panel.review_version")} · v${target?.revision}`}</Text>
+        <PanelInput accessibilityLabel={props.t("chat.panel.review_version")} value={version()} onChange={({ value }) => version.set(value)}
+          onCompositionChange={({ composing: active }) => composing.set(active)} onBlur={() => composing.set(false)} />
+        <PanelAction label={props.t("chat.panel.review_read")} disabled={busy() || composing() || !revision(version())}
+          onPress={() => { if (target && !composing() && revision(version())) void load({ ...target, revision: version() }); }} />
+      </View></If>
       <If when={page()}>{result => <View class="gap-2">
-        <Text>{`${props.t("chat.panel.review_version")} · v${result().entry.revision}`}</Text>
-        <PanelInput accessibilityLabel={props.t("chat.panel.review_version")} value={version()} onChange={({ value }) => version.set(value)} />
-        <PanelAction label={props.t("chat.panel.review_read")} disabled={!revision(version())}
-          onPress={() => { if (revision(version())) void load({ ...result().entry, revision: version() }); }} />
         <View class="flex-row flex-wrap gap-2">
           <Each of={result().options}>{(_, i) => <PanelAction tone={i() === index() ? "primary" : "neutral"}
             label={props.t("chat.panel.review_option", { number: String(i() + 1) })} onPress={() => index.set(i())} />}</Each>

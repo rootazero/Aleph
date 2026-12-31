@@ -4,7 +4,7 @@ import { PanelAction, PanelInput } from "../../ui";
 import type { Viewport } from "./Workbench";
 import { CanvasModel, PanelModel } from "aleph/panel";
 import { BrowserPanelButton } from "../../shell/BrowserPanelButton";
-import { RpcError, type PanelSdk } from "../../shell/sdk";
+import { PERMISSION_DENIED, RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { encodeBase64, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_COUNT } from "./draftAttachments";
 import { CanvasDecks, type CanvasDeck } from "./CanvasDecks";
@@ -114,6 +114,7 @@ export function CanvasEditor(props: {
   composingNote?: boolean;
   reviewing?: boolean;
   compareDesigns?(): void;
+  designDenied?(canvasId: string): void;
   close(): void;
 }) {
   const design = props.intent === "design";
@@ -164,6 +165,10 @@ export function CanvasEditor(props: {
   const viewport = signal({ width: 400, height: 300 });
   let initial = props.initial;
   const instance = props.designInstance;
+  const canvasId = props.canvasId;
+  const workspaceGeneration = props.sdk.workspaceGeneration();
+  // Reopening via Workbench rechecks both the session link and canvas access.
+  const designDenied = signal(false);
   const saved = design && props.readOnly ? null : props.viewport;
   let pending: Batch | null = null;
   if (saved?.selection) {
@@ -186,7 +191,7 @@ export function CanvasEditor(props: {
   }
   const stableDesign = () => !!instance && loaded() && !saving() && !uploading() && !generating() && !preview() &&
     !editingText() && !generationDraft() && !annotation() && !pending && !unconfirmed();
-  const canCompare = () => design && stableDesign() && !props.readOnly && !!props.compareDesigns && !props.composingNote;
+  const canCompare = () => design && !designDenied() && stableDesign() && !props.readOnly && !!props.compareDesigns && !props.composingNote;
   if (design) props.designSelection?.(() => {
     const canvas = document()?.canvas, shape = selection();
     if (!stableDesign() || !canvas || !shape?.trim() || canvas.shapes.filter(item => item.id === shape).length !== 1) return null;
@@ -218,7 +223,8 @@ export function CanvasEditor(props: {
   }
   let mounted = true;
   let frame = { width: 400, height: 300 };
-  const active = () => mounted && props.sdk.active();
+  const active = () => mounted && props.sdk.active() && (!design || (props.canvasId === canvasId &&
+    props.designInstance === instance && props.sdk.workspaceGeneration() === workspaceGeneration));
   const params = () => ({ canvas_id: props.canvasId });
   const publish = () => {
     document.set(model.document() as Document | null);
@@ -321,7 +327,9 @@ export function CanvasEditor(props: {
     if (!design) return;
     document.set(null);
     assets.set(new Map());
-    if (error instanceof RpcError && [-32008, -32009].includes(error.code)) {
+    if (error instanceof RpcError && (error.code === PERMISSION_DENIED || error.code === RESOURCE_NOT_FOUND)) {
+      designDenied.set(true);
+      props.designDenied?.(canvasId);
       selection.set(null);
       pending = null;
       unconfirmed.set(null);
@@ -855,7 +863,7 @@ export function CanvasEditor(props: {
       </If>
       <View class="flex-row flex-wrap items-center gap-2">
         <If when={!props.setTitle}><Text class="text-lg font-semibold">{document()?.canvas.title ?? props.t("chat.panel.canvas_canvas")}</Text></If>
-        <If when={design && instance && props.compareDesigns}>
+        <If when={design && instance && !designDenied() && props.compareDesigns}>
           <PanelAction disabled={!canCompare()} label={props.t("chat.panel.review_compare")} onPress={() => { if (canCompare()) props.compareDesigns?.(); }} />
         </If>
         <PanelAction disabled={props.composingNote} onPress={props.close} label={props.t("chat.panel.canvas_back")} />

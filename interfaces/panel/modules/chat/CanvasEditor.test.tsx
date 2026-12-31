@@ -194,7 +194,7 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
   const { capture, encoded } = designSelectionFixture();
   const view = feedback ? "design" : "design_draft";
   const kind = feedback ? "prototype" : view;
-  const access = { session: "s", kind, delay: false, started: false, other: false };
+  const access = { session: "s", kind, delay: false, started: false, other: false, denial: 0 };
   const writes: Params[] = [];
   const reads: number[] = [];
   const exports: Params[] = [];
@@ -254,10 +254,14 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
           case "canvas.list": {
             const row = { ...canvas, shape_count: canvas.shapes.length };
             if (review?.choices) return ok({ canvases: [row, ...review.choices, { ...row, id: "foreign", title: "Unlinked" }] });
-            return ok({ canvases: access.other ? [row, { ...row, id: "second", title: "Other" }] : [row] });
+            return ok({ canvases: access.other ? [row, { ...row, id: "second", title: "Other", revision: 1 }] : [row] });
           }
           case "canvas.get": {
             reads.push(canvas.revision);
+            if (access.denial) {
+              access.started = true;
+              return { error: { code: access.denial, message: "Lost access" } };
+            }
             const response = ok({ canvas: { ...canvas, id: params.canvas_id }, selection: [] });
             if (!access.delay) return response;
             access.started = true;
@@ -913,7 +917,7 @@ for (const width of [390, 1320]) for (const granted of [false, true]) {
   });
 }
 
-async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pending") {
+async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pending" | "capacity" | "reading") {
   const creates: Params[] = [], reads: Params[] = [];
   let lists = 0, release!: () => void;
   const waiting = new Promise<void>(resolve => { release = resolve; });
@@ -928,6 +932,7 @@ async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pendi
       }
       if (method === "workbench.create") {
         creates.push(params);
+        if (state.fault === "capacity") return { error: { code: -32602, message: "Capacity" } };
         const result = { ...key, revision: "1", session_instance: state.fault === "receipt" ? "other" : session_instance };
         return state.fault === "pending" ? waiting.then(() => ({ result })) : { result };
       }
@@ -937,7 +942,8 @@ async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pendi
         const sources = (creates[0].sources as Params[]).map((item, i) => ({ source: item, interaction: null,
           decision: revision === "2" ? "keep" : null, annotations: revision === "2" ? [{ id: `note${i}`,
             anchor: { kind: "element", element_id: "box" }, text: `Check spacing ${i}` }] : [] }));
-        return { result: { session_instance, review: { review_id, revision, sources, derived: null } } };
+        const reply = { result: { session_instance, review: { review_id, revision, sources, derived: null } } };
+        return state.fault === "reading" ? waiting.then(() => reply) : reply;
       }
       const first = (source as Params).canvas_id === "second";
       const drawing = { title: first ? "Archived search" : "Archived layout", decks: [], timeline: null,
@@ -1104,3 +1110,79 @@ test("design review Chinese narrow workspace and permission revocation", async (
   expect(creates.length).toBe(1);
   expect(reads.length).toBe(6);
 });
+
+for (const width of [390, 1320]) {
+  test(`design review rejected create allows reselection ${width}`, async () => {
+    const { app, creates, state } = await reviewFixture(width, "capacity");
+    await app.waitFor("Could not verify this review. Refresh to try again.");
+    expect(app.shows("Retry same request")).toBe(false);
+    state.fault = undefined;
+    await app.press("Refresh");
+    await app.waitFor("Create review");
+    expect(app.enabled("Create review")).toBe(false);
+    expect(creates.length).toBe(1);
+  });
+
+  test(`design review revalidates ordered choices ${width}`, async () => {
+    const { app, creates, canvas, notify, lists } = await reviewFixture(width);
+    await app.waitFor("Find offers");
+    await app.press("Review list");
+    await app.press("#2 · v1 · Other");
+    await app.press("#1 · v1 · Banner");
+    const before = lists();
+    await notify("one");
+    await app.waitUntil(() => lists() > before && app.shows("Create review"));
+    expect(app.shows("✓ 1 · #2 · v1 · Other")).toBe(true);
+    expect(app.shows("✓ 2 · #1 · v1 · Banner")).toBe(true);
+    canvas.revision++;
+    await notify("one");
+    await app.waitFor("#1 · v2 · Banner");
+    expect(app.enabled("Create review")).toBe(false);
+    expect(app.shows("✓ 1 · #2 · v1 · Other")).toBe(true);
+    expect(creates.length).toBe(1);
+  });
+
+  test(`design review coalesces reads during composition ${width}`, async () => {
+    const { app, creates, reads, state, notify, release } = await reviewFixture(width);
+    await app.waitFor("Find offers");
+    await app.press("Option 2");
+    await app.waitFor("Latest deals");
+    const label = "label:Review version";
+    await app.type(label, "12");
+    await app.compose(label, "san");
+    state.fault = "reading";
+    await notify("one");
+    await app.waitUntil(() => reads.length === 4);
+    expect(app.shows("Latest deals")).toBe(false);
+    expect(app.value(label)).toBe("12");
+    await notify("one");
+    await notify("one");
+    release();
+    await app.waitFor("Latest deals");
+    expect(app.enabled("View version")).toBe(false);
+    await app.compose(label, "");
+    expect(app.value(label)).toBe("12");
+    await notify("one");
+    await app.waitUntil(() => reads.length === 12 && app.shows("Latest deals"));
+    await app.keyboard.press("Backspace");
+    expect(app.value(label)).toBe("1");
+    expect(creates.length).toBe(1);
+  });
+
+  test(`design review canvas denial retires pending receipt ${width}`, async () => {
+    const { app, access, canvas, creates, reads, release } = await reviewFixture(width, "pending");
+    await app.waitUntil(() => creates.length === 1);
+    access.denial = width === 390 ? -32008 : -32009;
+    const update = (canvas_id: string) => app.host.send("aleph.event", { topic: "canvas.updated",
+      data: { canvas_id, revision: canvas.revision + 1, ops: [] } });
+    await update("second");
+    expect(access.started).toBe(false);
+    await update(canvas.id);
+    await app.waitUntil(() => access.started && !app.shows("Back to draft"));
+    release();
+    await app.waitFor("label:Canvas drawing");
+    expect(app.shows("Compare designs")).toBe(false);
+    expect(app.shows("Find offers")).toBe(false);
+    expect(reads.length).toBe(0);
+  });
+}
