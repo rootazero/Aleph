@@ -313,9 +313,11 @@ fn explicit_command_kind(cmd: &str) -> CommandKind {
         return CommandKind::Other;
     }
     let mut words = cmd.split_ascii_whitespace();
-    let executable = words
-        .next()
-        .unwrap_or_default()
+    let first = words.next().unwrap_or_default();
+    if first.contains('=') {
+        return CommandKind::Other;
+    }
+    let executable = first
         .rsplit(std::path::is_separator)
         .next()
         .unwrap_or_default();
@@ -1003,6 +1005,10 @@ not json at all"#;
             "cargo --config=test build",
             "cargo --unknown test",
             "cargo run -- test",
+            "TOOL=/opt/bin/lint cargo test",
+            "A=/foo/tsc npm test",
+            "A=/x/eslint pytest",
+            "A=/foo/cargo check cargo test",
             "check-project test",
             "cargo check && cargo test",
             "lint; cargo test",
@@ -1028,6 +1034,8 @@ not json at all"#;
     fn warning_only_preserves_nonzero_exit() {
         for (command, diagnostic_ok) in [
             ("lint", true),
+            ("/opt/bin/lint --config=test", true),
+            ("/opt/bin/cargo --config=test check", true),
             ("cargo test", false),
             ("cargo --config test check", true),
             ("cargo clippy", true),
