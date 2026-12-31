@@ -365,11 +365,55 @@ fn history_outcome_without_reply(
 
 type HistoryCallKey<'a> = (TurnId, &'a str);
 
+// Approval ordering constrains history identity only, independently of recovery.
+#[derive(Default, Clone, Copy, PartialEq)]
+enum HistoryApproval {
+    #[default]
+    Untracked,
+    Ready,
+    Waiting,
+    Settled,
+    Invalid,
+}
+
+impl HistoryApproval {
+    fn observe(&mut self, event: &SessionEvent) {
+        use crate::session::events::{ApprovalSource, ParkReason};
+        use HistoryApproval::*;
+        use SessionEvent::*;
+
+        *self = match event {
+            ToolExecutionTracked { .. } if *self == Untracked => Ready,
+            ToolCallParked {
+                reason: ParkReason::Approval | ParkReason::PreHook,
+                ..
+            } if *self == Ready => Waiting,
+            ToolCallApproved {
+                by: ApprovalSource::User,
+                ..
+            } if *self == Waiting => Ready,
+            // A standing grant skips the prompt. A sandbox can prompt inside execute.
+            ToolCallApproved {
+                by: ApprovalSource::Trusted,
+                ..
+            } if *self == Ready => Ready,
+            ToolExecutionAdmitted { .. } | ToolExecutionSettled { .. } if *self == Waiting => {
+                Invalid
+            }
+            // Execution evidence checks whether repeated receipts agree.
+            ToolExecutionSettled { .. } if *self == Ready => Settled,
+            ToolCallParked { .. } | ToolCallApproved { .. } | ToolCallDenied { .. } => Invalid,
+            _ => *self,
+        };
+    }
+}
+
 #[derive(Default)]
 struct HistoryCall<'a> {
     request: Option<(&'a str, &'a str)>,
     result: Option<&'a ToolOutput>,
     evidence: crate::session::tool_execution::ToolExecutionEvidence<'a>,
+    approval: HistoryApproval,
     child: bool,
     unique_delivery: bool,
 }
@@ -412,6 +456,7 @@ pub(super) fn history_tool_sources<'a>(
             continue;
         };
         let call = calls.entry(key).or_default();
+        call.approval.observe(&record.event);
         let evidence = &mut call.evidence;
         // Check the settlement before observing delivery. A later settlement cannot
         // repair the ordering, and a second delivery invalidates both candidates.
@@ -481,6 +526,8 @@ pub(super) fn history_tool_sources<'a>(
             .request()
             .filter(|_| {
                 ordered
+                    && !snapshot.history_gap
+                    && call.approval == HistoryApproval::Settled
                     && !canonical.is_empty()
                     && addresses.get(&(run_id, call_id)) == Some(&true)
                     && call.unique_delivery

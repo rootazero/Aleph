@@ -99,6 +99,18 @@ pub(crate) struct RetiredToolExecutions {
 }
 
 impl RetiredToolExecutions {
+    #[cfg(test)]
+    pub(crate) fn retire_for_test(&mut self, turn_id: TurnId, call_id: Option<&str>) {
+        if let Some(call_id) = call_id {
+            self.calls
+                .entry(turn_id)
+                .or_default()
+                .insert(call_id.into());
+        } else {
+            self.turns.insert(turn_id);
+        }
+    }
+
     pub(crate) fn contains(&self, turn_id: TurnId, call_id: &str) -> bool {
         self.turns.contains(&turn_id)
             || self

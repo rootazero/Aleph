@@ -265,3 +265,122 @@ fn omitted_history_presentation_does_not_expose_a_request_anchor() {
     assert!(call.presentation.is_none());
     assert!(call.request_row_id.is_none());
 }
+
+fn assert_history_pages(log: &RecoveryEvents, status: HistoryToolStatus, anchored: bool) {
+    let delivery = log
+        .events
+        .iter()
+        .find(|row| matches!(row.event, SessionEvent::ToolResult { .. }))
+        .unwrap();
+    for seq in [FIRST + 1, delivery.seq] {
+        let page = history_tool_calls(SESSION, log, &HashSet::from([seq]));
+        let card = &page[&seq];
+        assert_eq!(card.status, status);
+        assert_eq!(card.request_row_id.is_some(), anchored, "row {seq}");
+    }
+}
+
+#[test]
+fn history_gap_preserves_both_cards_without_request_anchors() {
+    let mut log = snapshot(execution("run", "call"));
+    log.history_gap = true;
+    assert_history_pages(&log, HistoryToolStatus::Succeeded, false);
+}
+
+fn approval_history(
+    park: Option<usize>,
+    approval: usize,
+    by: crate::session::events::ApprovalSource,
+) -> RecoveryEvents {
+    let mut events = execution("run", "call");
+    let SessionEvent::ToolCallRequested { turn_id, .. } = events[1] else {
+        unreachable!()
+    };
+    if let Some(index) = park {
+        events.insert(
+            index,
+            SessionEvent::ToolCallParked {
+                turn_id,
+                call_id: "call".into(),
+                reason: crate::session::events::ParkReason::Approval,
+            },
+        );
+    }
+    events.insert(
+        approval,
+        SessionEvent::ToolCallApproved {
+            turn_id,
+            call_id: "call".into(),
+            by,
+            at: 3,
+        },
+    );
+    snapshot(events)
+}
+
+#[test]
+fn approval_before_admission_or_inside_execution_preserves_anchors() {
+    use crate::session::events::ApprovalSource::{Trusted, User};
+    for log in [
+        approval_history(Some(3), 4, User),
+        approval_history(Some(4), 5, User),
+        approval_history(None, 3, Trusted),
+    ] {
+        assert_history_pages(&log, HistoryToolStatus::Succeeded, true);
+    }
+}
+
+#[test]
+fn incomplete_or_conflicting_approval_cannot_anchor_history() {
+    use crate::session::events::ApprovalSource::{Trusted, User};
+    for log in [
+        approval_history(None, 3, User),
+        approval_history(Some(3), 4, Trusted),
+        approval_history(Some(3), 5, User),
+        approval_history(Some(5), 6, User),
+        approval_history(Some(4), 6, User),
+        approval_history(Some(4), 7, User),
+        approval_history(None, 5, Trusted),
+    ] {
+        assert_history_pages(&log, HistoryToolStatus::Succeeded, false);
+    }
+}
+
+#[test]
+fn approval_after_settlement_cannot_anchor_history() {
+    let log = approval_history(Some(3), 6, crate::session::events::ApprovalSource::User);
+    assert_history_pages(&log, HistoryToolStatus::Succeeded, false);
+}
+
+#[test]
+fn approval_after_delivery_cannot_anchor_history() {
+    let log = approval_history(Some(3), 7, crate::session::events::ApprovalSource::User);
+    assert_history_pages(&log, HistoryToolStatus::Succeeded, false);
+}
+
+#[test]
+fn retired_call_or_turn_suppresses_anchors_on_both_pages() {
+    for call in [Some("call"), None] {
+        let mut log = snapshot(execution("run", "call"));
+        let SessionEvent::ToolCallRequested { turn_id, .. } = log.events[1].event else {
+            unreachable!()
+        };
+        log.retired_tool_executions.retire_for_test(turn_id, call);
+        assert_history_pages(&log, HistoryToolStatus::Unknown, false);
+    }
+}
+
+#[test]
+fn repeated_matching_settlement_keeps_history_anchored() {
+    let mut events = execution("run", "call");
+    events.insert(5, events[4].clone());
+    assert_history_pages(&snapshot(events), HistoryToolStatus::Succeeded, true);
+}
+
+#[test]
+fn repeated_settlement_cannot_repair_late_sandbox_approval() {
+    let log = approval_history(Some(4), 6, crate::session::events::ApprovalSource::User);
+    let mut events: Vec<_> = log.events.into_iter().map(|row| row.event).collect();
+    events.insert(7, events[5].clone());
+    assert_history_pages(&snapshot(events), HistoryToolStatus::Succeeded, false);
+}
