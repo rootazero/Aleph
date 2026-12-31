@@ -263,6 +263,9 @@ impl Store {
         }
         let review = match mutation {
             Mutation::Create(sources) => {
+                if sources.len() != docs.len() {
+                    return Err(WorkbenchError::Invalid);
+                }
                 let review = Review::new(id.to_owned(), sources, docs)
                     .map_err(|_| WorkbenchError::Invalid)?;
                 dir.check_sources(&tx, &review)?;
@@ -274,8 +277,9 @@ impl Store {
                 )?;
                 if exists {
                     let _authority = current()?;
+                    // As in design_reviews, only enumerate the version. The caller's
+                    // documents may belong to a different set of sources.
                     let latest = dir.load(&tx, id, None)?;
-                    validate(&latest, docs)?;
                     return Err(WorkbenchError::Conflict {
                         current: latest.revision,
                     });

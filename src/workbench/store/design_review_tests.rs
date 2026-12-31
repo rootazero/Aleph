@@ -228,6 +228,131 @@ fn design_review_history_replay_and_composition() {
 }
 
 #[test]
+fn design_review_create_race_with_different_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let s = linked(&path);
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let handles = [("ab", 0..2), ("bc", 1..3)].map(|(request, pair)| {
+        let mut writer = Store::open(&path).unwrap();
+        let barrier = barrier.clone();
+        std::thread::spawn(move || {
+            let sources = sources()[pair.clone()].to_vec();
+            let docs = docs();
+            barrier.wait();
+            writer.create_design_review(
+                &access(),
+                "inst",
+                "review",
+                request,
+                sources,
+                &docs[pair],
+                || Ok(()),
+            )
+        })
+    });
+    let results = handles.map(|h| h.join().unwrap());
+    let winner = match &results {
+        [Ok(commit), Err(error)] | [Err(error), Ok(commit)] => {
+            assert!(commit.written);
+            assert!(
+                matches!(
+                    error,
+                    WorkbenchError::Conflict {
+                        current: Revision(1)
+                    }
+                ),
+                "{error:?}"
+            );
+            &commit.review
+        }
+        _ => panic!("expected exactly one successful create"),
+    };
+    assert_eq!(
+        s.db.query_row("SELECT COUNT(*) FROM design_reviews", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        s.design_review_sources(&access(), "inst", "review", None, || Ok(()))
+            .unwrap(),
+        winner
+            .sources
+            .iter()
+            .map(|option| option.source.clone())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn design_review_create_collision_checks_request_and_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = linked(&dir.path().join("db"));
+    create(&mut s);
+    let attempt =
+        |s: &mut Store, request: &str, docs: &[CanvasDoc], current: fn() -> Result<()>| {
+            s.create_design_review(
+                &access(),
+                "inst",
+                "review",
+                request,
+                sources()[1..3].to_vec(),
+                docs,
+                current,
+            )
+        };
+    let docs = docs();
+    let bc = &docs[1..3];
+    assert!(matches!(
+        attempt(&mut s, "create", bc, || Ok(())),
+        Err(WorkbenchError::RequestMismatch)
+    ));
+    assert!(matches!(
+        attempt(&mut s, "other", bc, || Err(WorkbenchError::Denied)),
+        Err(WorkbenchError::Denied)
+    ));
+    for invalid in [&docs[..2], &docs[..]] {
+        assert!(matches!(
+            attempt(&mut s, "other", invalid, || Ok(())),
+            Err(WorkbenchError::Invalid)
+        ));
+    }
+    s.change_design_review(
+        &access(),
+        "inst",
+        "review",
+        "edit",
+        Revision(1),
+        decision(),
+        &docs,
+        || Ok(()),
+    )
+    .unwrap();
+    assert!(matches!(
+        attempt(&mut s, "other", bc, || Ok(())),
+        Err(WorkbenchError::Conflict {
+            current: Revision(2)
+        })
+    ));
+    s.db.execute(
+        "UPDATE design_drafts SET instance='elsewhere' WHERE canvas='a'",
+        [],
+    )
+    .unwrap();
+    assert!(matches!(
+        attempt(&mut s, "other", bc, || Ok(())),
+        Err(WorkbenchError::NotFound)
+    ));
+    s.db.execute("UPDATE design_reviews SET snapshot='{}'", [])
+        .unwrap();
+    assert!(matches!(
+        attempt(&mut s, "other", bc, || Ok(())),
+        Err(WorkbenchError::Encoding(_))
+    ));
+}
+
+#[test]
 fn design_review_two_writers_conflict() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.db");
