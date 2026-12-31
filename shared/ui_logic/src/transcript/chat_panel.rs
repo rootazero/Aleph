@@ -21,6 +21,9 @@ use super::{Change, RowBody, RowStatus, StepStatus, Transcript, TranscriptEntry}
 mod answers;
 use answers::{AnswerScope, LiveAnswer};
 
+#[path = "chat_panel_evidence.rs"]
+mod evidence;
+
 #[path = "chat_panel_feedback.rs"]
 mod feedback;
 
@@ -44,6 +47,7 @@ pub struct ChatState {
     last_ended: Option<String>,
     intermediate_run: Option<IntermediateRun>,
     committed: Vec<Message>,
+    evidence: evidence::Evidence,
     feedback_grant: String,
     replay: HashMap<String, ReplayDetail>,
     scrollback: Option<ScrollbackPage>,
@@ -110,6 +114,9 @@ struct History {
 
 #[derive(Deserialize)]
 struct Message {
+    tool_call: Option<Box<Value>>,
+    #[serde(skip)]
+    evidence_call: Option<evidence::Call>,
     #[serde(default, deserialize_with = "feedback::optional")]
     workspace_feedback: Option<feedback::Feedback>,
     #[serde(default, deserialize_with = "answers::optional")]
@@ -124,6 +131,29 @@ struct Message {
 }
 
 impl Message {
+    fn text_row(
+        &self,
+        key: String,
+        settled: bool,
+        evidence: Vec<evidence::Reference>,
+        workspace_feedback: Option<feedback::Counts>,
+    ) -> Row {
+        let assistant_run_id = self
+            .run_id
+            .clone()
+            .filter(|run| self.role == "assistant" && !run.is_empty());
+        Row::Text {
+            key,
+            role: self.role.clone(),
+            text: self.content.clone(),
+            evidence,
+            workspace_feedback,
+            streaming: false,
+            settled_run_id: assistant_run_id.clone().filter(|_| settled),
+            assistant_run_id,
+        }
+    }
+
     fn history_key(&self, paged: bool, occurrences: &mut HashMap<String, usize>) -> String {
         if let Some(id) = self.message_id.as_deref().filter(|_| paged) {
             format!("history/id/{id}")
@@ -208,6 +238,8 @@ enum Row {
         streaming: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         workspace_feedback: Option<feedback::Counts>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        evidence: Vec<evidence::Reference>,
         #[serde(skip_serializing_if = "Option::is_none")]
         assistant_run_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -438,6 +470,7 @@ impl ChatState {
             return self.encode_patch(patch);
         };
         if session != self.session {
+            self.revoke_evidence(&mut patch);
             self.answer_scope = AnswerScope::Unknown;
             self.plan.reset(session.clone(), self.plan_generation);
             self.session = session;
@@ -665,6 +698,23 @@ impl ChatState {
         self.encode_patch(patch)
     }
 
+    fn revoke_evidence(&mut self, patch: &mut Patch) {
+        let updated: HashSet<_> = patch
+            .upsert
+            .iter()
+            .map(|row| row.key().to_owned())
+            .collect();
+        for (index, key, settled) in self.evidence.visible.drain(..) {
+            let message = &self.committed[index];
+            if !updated.contains(&key) {
+                patch
+                    .upsert
+                    .push(message.text_row(key, settled, Vec::new(), None));
+            }
+        }
+        self.evidence = Default::default();
+    }
+
     pub fn interrupt(&mut self) -> Value {
         let mut patch = Patch::default();
         self.intermediate_run = None;
@@ -677,15 +727,9 @@ impl ChatState {
             if message.role == "user" {
                 let key = message.history_key(self.scrollback.is_some(), &mut occurrences);
                 if message.workspace_feedback.take().is_some() {
-                    patch.upsert.push(Row::Text {
-                        key,
-                        role: message.role.clone(),
-                        text: message.content.clone(),
-                        streaming: false,
-                        workspace_feedback: None,
-                        assistant_run_id: None,
-                        settled_run_id: None,
-                    });
+                    patch
+                        .upsert
+                        .push(message.text_row(key, false, Vec::new(), None));
                 }
             }
             if let Some(answer) = message.answer.take() {
@@ -695,6 +739,7 @@ impl ChatState {
                 }
             }
         }
+        self.revoke_evidence(&mut patch);
         if let Some(run) = &mut self.live {
             run.missing_prefix = true;
             run.can_resume = false;
@@ -729,7 +774,7 @@ impl ChatState {
     }
 
     pub fn replace_history(&mut self, history: Value, details: Value) -> Value {
-        let Ok(history) = serde_json::from_value::<History>(history) else {
+        let Ok(mut history) = serde_json::from_value::<History>(history) else {
             return Value::Null;
         };
         if self.session != history.session_key
@@ -747,6 +792,9 @@ impl ChatState {
             .filter(|message| message.role == "assistant")
             .filter_map(|message| message.run_id.as_deref())
             .collect();
+        if self.answer_scope.instance() != history.session_instance.as_deref() {
+            self.evidence = Default::default();
+        }
         let request_answer_history = self.bind_answer_history(&history, &assistant_runs);
         let mut confirmed = Vec::new();
         for run in std::mem::take(&mut self.sealed) {
@@ -827,6 +875,11 @@ impl ChatState {
                 .filter_map(|message| message.run_id.clone())
                 .collect()
         };
+        self.evidence.observe(
+            &self.session,
+            self.answer_scope.instance(),
+            &mut history.messages,
+        );
         self.merge_tail(history.messages, history.scrollback);
         // Keep already observed live tool keys during the transition to the
         // scoped replay response, so a focused reader is not briefly removed.
@@ -926,12 +979,13 @@ impl ChatState {
             .iter()
             .filter_map(|message| message.message_id.as_deref())
             .collect();
-        if let Some(index) = history.messages.iter().position(|message| {
+        let overlap = history.messages.iter().position(|message| {
             message
                 .message_id
                 .as_deref()
                 .is_some_and(|id| committed_ids.contains(id))
-        }) {
+        });
+        if let Some(index) = overlap {
             let duplicate = &history.messages[index..];
             if duplicate.len() > self.committed.len()
                 || duplicate
@@ -942,6 +996,13 @@ impl ChatState {
             {
                 return Value::Null;
             }
+        }
+        self.evidence.observe(
+            &self.session,
+            self.answer_scope.instance(),
+            &mut history.messages,
+        );
+        if let Some(index) = overlap {
             history.messages.truncate(index);
         }
         history.messages.append(&mut self.committed);
@@ -1021,6 +1082,8 @@ impl ChatState {
                 }
             }
         }
+        self.evidence.visible.clear();
+        let mut evidence = self.evidence.rows(&self.committed);
         self.committed_diffs.clear();
         let mut rows = Vec::new();
         let mut occurrences = HashMap::<String, usize>::new();
@@ -1047,20 +1110,17 @@ impl ChatState {
                     rows.push(row);
                 }
             }
-            rows.push(Row::Text {
+            let references = evidence.remove(&index).unwrap_or_default();
+            let settled = group && !provisional.contains(run);
+            if !references.is_empty() {
+                self.evidence.visible.push((index, key.clone(), settled));
+            }
+            rows.push(message.text_row(
                 key,
-                role: message.role.clone(),
-                text: message.content.clone(),
-                workspace_feedback: message.feedback(&self.session, self.answer_scope.instance()),
-                streaming: false,
-                assistant_run_id: (message.role == "assistant" && !run.is_empty())
-                    .then(|| run.to_owned()),
-                settled_run_id: (message.role == "assistant"
-                    && group
-                    && !run.is_empty()
-                    && !provisional.contains(run))
-                .then(|| run.to_owned()),
-            });
+                settled,
+                references,
+                message.feedback(&self.session, self.answer_scope.instance()),
+            ));
             if message.role != "assistant" {
                 append_replay(replay, &mut rows, &mut self.committed_diffs);
             }
@@ -1347,6 +1407,7 @@ impl Prompt {
             text: self.text.clone(),
             streaming: false,
             workspace_feedback: None,
+            evidence: Vec::new(),
             assistant_run_id: None,
             settled_run_id: None,
         }
@@ -1384,6 +1445,7 @@ impl LiveRun {
             text: "Unconfirmed turn".into(),
             streaming: false,
             workspace_feedback: None,
+            evidence: Vec::new(),
             assistant_run_id: None,
             settled_run_id: None,
         }
@@ -1471,6 +1533,7 @@ impl LiveRun {
                 text: step.text.clone()?,
                 streaming: step.status == StepStatus::Live,
                 workspace_feedback: None,
+                evidence: Vec::new(),
                 assistant_run_id: Some(self.id.clone()),
                 settled_run_id: None,
             }),

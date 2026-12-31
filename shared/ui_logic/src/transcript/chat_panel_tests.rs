@@ -1780,3 +1780,171 @@ fn workspace_feedback_retained_prefix_follows_sheet_grant() {
     assert_eq!(next["rows"][1]["workspace_feedback"]["cells"], 1);
     assert_eq!(next["nextBefore"], "a");
 }
+
+fn evidence_tool(run: &str, request: u64, row: u64, head: u64) -> Value {
+    json!({"role":"tool","message_id":format!("s-1:{row}"),"content":"PRIVATE_TOOL",
+        "tool_call":{"name":"code_check","run_id":run,"status":"succeeded","call_id":"repeat",
+        "observed_through":head,"request_row_id":format!("s-1:{request}"),
+        "evidence_revision":(request+1).to_string(),"delivery_missing":false,
+        "code_check":{"truncated":false,"diagnostics":[],"execution":{"kind":"test",
+        "process":{"status":"not_run"},"output_truncated":false,"drain_incomplete":false}}}})
+}
+
+fn evidence_page(messages: Value, before: Option<&str>, next: Option<&str>) -> Value {
+    let mut page = paged_history(None, messages, before, next, "ready");
+    page["session_instance"] = "inst".into();
+    page
+}
+
+#[test]
+fn history_evidence_is_scoped_deduplicated_and_body_free() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    let mut messages = vec![];
+    for (run, n) in [("one", 4), ("two", 9)] {
+        messages.push(json!({"role":"assistant","run_id":run,"message_id":format!("s-1:{}",n-1),"content":run}));
+        messages.push(evidence_tool(run, n, n, 12));
+        messages.push(evidence_tool(run, n, n + 1, 12));
+    }
+    let mut page = evidence_page(json!(messages), None, None);
+    let patch = model.replace_history(page.clone(), Value::Null);
+    assert_eq!(patch["rows"].as_array().unwrap().len(), 2);
+    for (i, run, n) in [(0, "one", 4), (1, "two", 9)] {
+        let row = &patch["rows"][i];
+        assert_eq!(row["text"], run);
+        assert_eq!(row["key"], format!("history/id/s-1:{}", n - 1));
+        assert_eq!(
+            row["evidence"],
+            json!([{"owner":{"session":"s-1","run":run,"message":format!("s-1:{n}"),"call":"repeat"},"revision":(n+1).to_string(),"roles":["verification"]}])
+        );
+    }
+    assert!(!patch.to_string().contains("PRIVATE_TOOL"));
+    page["session_instance"] = Value::Null;
+    assert!(!model
+        .replace_history(page, Value::Null)
+        .to_string()
+        .contains("evidence"));
+}
+
+#[test]
+fn history_evidence_rejects_inconsistent_and_unavailable_cards() {
+    let answer = json!({"role":"assistant","run_id":"one","message_id":"s-1:7","content":"legacy"});
+    for (path, bad) in [
+        ("/tool_call/request_row_id", json!("s-1:04")),
+        ("/tool_call/request_row_id", json!("other:4")),
+        ("/tool_call/evidence_revision", json!("05")),
+        ("/tool_call/call_id", json!("a b")),
+        ("/tool_call/status", json!("failed")),
+        ("/tool_call/code_check/truncated", json!(true)),
+        ("/tool_call/delivery_missing", json!(true)),
+        (
+            "/tool_call/code_check/execution/drain_incomplete",
+            json!(true),
+        ),
+        ("/tool_call", Value::Null),
+    ] {
+        let mut model = ChatState::default();
+        model.reset("s-1".into());
+        let mut card = evidence_tool("one", 4, 5, 12);
+        *card.pointer_mut(path).unwrap() = bad;
+        let page = evidence_page(json!([card, answer]), None, None);
+        let patch = model.replace_history(page, Value::Null);
+        assert_eq!(patch["rows"][0]["text"], "legacy");
+        assert!(patch["rows"][0].get("evidence").is_none(), "{path}");
+    }
+}
+
+#[test]
+fn history_evidence_observes_overlap_before_discarding_duplicates() {
+    let answer = json!({"role":"assistant","run_id":"one","message_id":"s-1:7","content":"answer"});
+    for head in [11, 12, 13] {
+        let mut model = ChatState::default();
+        model.reset("s-1".into());
+        let tail = evidence_page(
+            json!([evidence_tool("one", 4, 5, 12), answer]),
+            None,
+            Some("older"),
+        );
+        assert!(model.replace_history(tail.clone(), Value::Null)["rows"][0]["evidence"].is_array());
+        let mut missing = evidence_tool("one", 4, 5, head);
+        missing["tool_call"]["request_row_id"] = Value::Null;
+        missing["tool_call"]["delivery_missing"] = true.into();
+        let older = evidence_page(
+            json!([evidence_tool("one", 4, 4, 10), missing]),
+            Some("older"),
+            None,
+        );
+        let patch = model.prepend_history(older, "older".into());
+        assert_eq!(patch["rows"][0]["evidence"].is_array(), head < 12);
+        let patch = model.replace_history(tail.clone(), Value::Null);
+        assert_eq!(patch["rows"][0]["evidence"].is_array(), head < 12);
+        let mut fresh = tail;
+        fresh["session_instance"] = "other".into();
+        assert!(model.replace_history(fresh, Value::Null)["rows"][0]["evidence"].is_array());
+    }
+}
+
+#[test]
+fn history_evidence_keeps_only_available_roles_and_revokes_on_interrupt() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    let mut diff = evidence_tool("one", 2, 2, 12);
+    diff["tool_call"]["name"] = "file_edit".into();
+    diff["tool_call"]["call_id"] = "edit".into();
+    diff["tool_call"]["code_check"] = Value::Null;
+    diff["tool_call"]["presentation"] = json!({"kind":"file_changes","changes":[{
+        "path":"private.rs","kind":"modified","added":1,"removed":0,
+        "versions":{"before":"a".repeat(64),"after":"b".repeat(64)},
+        "hunks":[{"old_start":1,"new_start":1,"lines":[{"tag":"add","text":"PRIVATE_SOURCE"}]}]}]});
+    let mut check = evidence_tool("one", 4, 5, 12);
+    check["tool_call"]["code_check"]["diagnostics"] = json!([{"file":"private.rs","line":1,"col":2,"severity":"error","message":"PRIVATE_ERROR"}]);
+    let answer = json!({"role":"assistant","run_id":"one","message_id":"s-1:7","content":"answer"});
+    let mut page = evidence_page(json!([diff, check, answer]), None, None);
+    let patch = model.replace_history(page.clone(), Value::Null);
+    let row = &patch["rows"][0];
+    assert_eq!(row["evidence"][0]["roles"], json!(["diff"]));
+    assert_eq!(
+        row["evidence"][1]["roles"],
+        json!(["diagnostic", "verification"])
+    );
+    assert!(!patch.to_string().contains("PRIVATE"));
+    page["messages"][0]["tool_call"]["presentation"]["changes"][0]["versions"]["after"] =
+        "oops".into();
+    page["messages"][0]["tool_call"]["observed_through"] = 13.into();
+    let patch = model.replace_history(page, Value::Null);
+    assert_eq!(patch["rows"][0]["evidence"].as_array().unwrap().len(), 1);
+    let mut plain = row.clone();
+    plain.as_object_mut().unwrap().remove("evidence");
+    assert_eq!(model.interrupt()["upsert"][0], plain);
+}
+
+#[test]
+fn history_evidence_reanchors_split_pages_and_malformed_newer_card_revokes() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    let user = json!({"role":"user","run_id":"one","message_id":"s-1:6","content":"question"});
+    let tail = evidence_page(
+        json!([evidence_tool("one", 4, 5, 12), user]),
+        None,
+        Some("older"),
+    );
+    let first = model.replace_history(tail.clone(), Value::Null);
+    assert_eq!(first["rows"][0]["evidence"][0]["owner"]["message"], "s-1:4");
+    let answer = json!({"role":"assistant","run_id":"one","message_id":"s-1:3","content":"answer"});
+    let older = evidence_page(
+        json!([answer, evidence_tool("one", 4, 4, 12)]),
+        Some("older"),
+        None,
+    );
+    let patch = model.prepend_history(older, "older".into());
+    assert_eq!(patch["rows"][0]["evidence"], first["rows"][0]["evidence"]);
+    assert!(patch["rows"][1].get("evidence").is_none());
+    let mut broken = tail.clone();
+    broken["messages"][0]["tool_call"]["observed_through"] = 13.into();
+    broken["messages"][0]["tool_call"]["evidence_revision"] = 5.into();
+    for page in [broken, tail] {
+        let patch = model.replace_history(page, Value::Null);
+        assert_eq!(patch["rows"][0]["text"], "answer");
+        assert!(patch["rows"][0].get("evidence").is_none());
+    }
+}
