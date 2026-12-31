@@ -802,6 +802,30 @@ class PolicyDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(row['state'] == 'complete' and row['stage'] in ('pipe', 'listen', 'handshake')
                              for row in events))
 
+    async def test_tool_received_during_approval_query_timeout(self):
+        from gateway_shell_interaction import GitDialogueModel
+        from nsh_panel_gateway import shell_policy_turn
+        model = GitDialogueModel()
+        timeout = TimeoutError('private')
+
+        async def call(method, params):
+            if method == 'chat.send':
+                model.sent = True
+                return dict(session_key='private', run_id='private')
+            self.assertEqual(method, 'exec.approvals.pending')
+            model.future.set_result({'content': '{"success":true}'})
+            raise timeout
+
+        with self.assertRaises(TimeoutError) as raised:
+            await shell_policy_turn(call, model, self.root, 'gateway_panel', 'auto', None,
+                                    journal=self.journal.endpoint(1, 'gateway_panel', 1))
+        self.assertIs(raised.exception, timeout)
+        events = self.events()
+        primary = next(row for row in events if row['state'] == 'failed')
+        self.assertEqual((primary['stage'], primary['code']), ('approval_query', 'timeout'))
+        self.assertEqual([row['tool'] for row in events if row['stage'] == 'tool_received'], ['success'])
+        self.assertNotIn('private', str(events))
+
     async def test_history_timeout_after_tool(self):
         from gateway_shell_interaction import GitDialogueModel
         from nsh_panel_gateway import shell_policy_turn
@@ -911,6 +935,40 @@ class PolicyRunTests(unittest.TestCase):
             status = probe.policy(args)
         self.assertNotIn(b'private', b''.join(file.read_bytes() for file in root.iterdir()))
         return status, json.loads((root / 'policy.json').read_bytes()), root
+
+    def test_policy_history_timeout_preserves_legacy_failure(self):
+        from gateway_shell_interaction import GitDialogueModel
+        from nsh_panel_gateway import shell_policy_turn
+
+        for polls, code in ((0, 'timeout'), (1, 'history_unsettled')):
+            with self.subTest(polls=polls):
+                model = GitDialogueModel()
+                remaining = polls
+
+                async def call(method, params):
+                    nonlocal remaining
+                    if method == 'chat.send':
+                        model.sent = True
+                        model.future.set_result({'content': '{"success":true}'})
+                        return dict(session_key='private', run_id='private')
+                    self.assertEqual(method, 'chat.history')
+                    if remaining:
+                        remaining -= 1
+                        return dict(active_run=True)
+                    raise TimeoutError('private')
+
+                async def capture(*args, journal, **kwargs):
+                    with tempfile.TemporaryDirectory() as root:
+                        scope = journal.endpoint(1, 'gateway_panel', 1)
+                        async with asyncio.TaskGroup() as tasks:
+                            tasks.create_task(shell_policy_turn(call, model, Path(root), 'gateway_panel',
+                                                                'auto', None, journal=scope))
+
+                status, receipt, _ = self.run_policy(capture, gateway_only=True)
+                self.assertEqual(status, 1)
+                primary = receipt['first_failure']
+                self.assertEqual((primary['stage'], primary['code']), ('history', code))
+                self.assertEqual(receipt['failure'], 'TimeoutError')
 
     def test_policy_group_failure_retains_second_cause(self):
         async def capture(*args, **kwargs):

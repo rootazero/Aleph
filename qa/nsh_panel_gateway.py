@@ -122,8 +122,14 @@ async def _policy_turn(call, model, root, origin, tier, denied_by, approve_fixtu
                 raise RuntimeError(f'{origin}_chat_send_receipt')
     with attempt.phase('tool') as tool:
         if not future.done():
-            prompts = await _policy_approvals(call, future, deadline, session, origin, tier, denied_by,
-                                              approve_fixture, cmd, attempt)
+            try:
+                prompts = await _policy_approvals(call, future, deadline, session, origin, tier, denied_by,
+                                                  approve_fixture, cmd, attempt)
+            except BaseException:
+                # The tool may have replied while the approval RPC was in flight.
+                if future.done() and not future.cancelled() and future.exception() is None:
+                    attempt.received(future.result(), model.sent, tool)
+                raise
         async with asyncio.timeout_at(deadline):
             block = await future
         attempt.received(block, model.sent, tool)

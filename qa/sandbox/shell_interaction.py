@@ -731,7 +731,13 @@ def policy(args):
         evidence['status'] = 'complete'
     except BaseException as error:
         journal.observe_uncaught(error)
-        if type(error) in (MeasurementError, RuntimeError) and len(error.args) == 1:
+        # The legacy receipt used the first leaf of a task group.
+        first = error
+        while isinstance(first, BaseExceptionGroup):
+            first = first.exceptions[0]
+        if type(first) is TimeoutError:
+            journal.remember_failure('TimeoutError')
+        elif type(error) in (MeasurementError, RuntimeError) and len(error.args) == 1:
             journal.remember_failure(error.args[0])
     finally:
         journal.finish(evidence)
