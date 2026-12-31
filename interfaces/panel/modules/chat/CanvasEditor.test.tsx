@@ -184,7 +184,7 @@ test("compact Chat opens Canvas from the workspace picker", async () => {
 });
 
 async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "create" | "link" | "readOnly" | "pending" = "edit", add: "Add text" | "Add image frame" = "Add text", switchViews = false, invalidFrame = false,
-  review?: { width: number; granted: boolean; choices?: { id: string; title: string; revision: number }[]; call(method: string, params: Params): unknown }) {
+  review?: { width: number; granted: boolean; chatDraft?: string; choices?: { id: string; title: string; revision: number }[]; call(method: string, params: Params): unknown }) {
   const feedback = mode === "feedback";
   const sends: Params[] = [];
   let instance = "one";
@@ -302,6 +302,7 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
   await app.press("label:Open sessions");
   await app.press("label:Open chat Studio");
   await app.waitFor("Studio ready");
+  if (review?.chatDraft) await app.type("label:Message", review.chatDraft);
   await openChatView(app, feedback ? "Design preview" : "Design drafts");
   if (mode === "pending" || mode === "edit" || mode === "lost" || mode === "conflict") {
     await app.press("label:Open canvas Banner");
@@ -919,12 +920,13 @@ for (const width of [390, 1320]) for (const granted of [false, true]) {
   });
 }
 
-async function reviewFixture(width: number, fault?: "configure" | "prototype" | "receipt" | "chunk" | "pending" | "capacity" | "reading" | "images" | "large" | "conflict" | "lost" | "saving" | "wrongRead" | "duplicate" | "third" | "busy" | "denied") {
+async function reviewFixture(width: number, fault?: "compose" | "configure" | "prototype" | "receipt" | "chunk" | "pending" | "capacity" | "reading" | "images" | "large" | "conflict" | "lost" | "saving" | "wrongRead" | "duplicate" | "third" | "busy" | "denied") {
   const assets: Params[] = [];
   const creates: Params[] = [], reads: Params[] = [], applies: Params[] = [];
   type Option = { source: Params; interaction: unknown; decision: unknown; annotations: Params[] };
   const reviews = new Map<unknown, Option[][]>();
   const receipts = new Map<unknown, Params>();
+  const compositions = new Map<string, Params>();
   function collaborate() {
     const versions = [...reviews.values()][0];
     versions.push(versions[versions.length - 1].map((option, i) => ({ ...option, decision: "keep",
@@ -932,8 +934,10 @@ async function reviewFixture(width: number, fault?: "configure" | "prototype" | 
   }
   let lists = 0, release!: () => void;
   const waiting = new Promise<void>(resolve => { release = resolve; });
-  const state = { fault, delayPrototype: false, changeTargets: false, hidden: new Set<unknown>(), listFailed: false };
+  const state = { fault, wrongComposition: "", delayPrototype: false, changeTargets: false, hidden: new Set<unknown>(), listFailed: false };
   const fixture = await designFixture("edit", "Add text", false, false, {
+    chatDraft: fault === "compose" ? "Existing draft" : undefined,
+    choices: fault === "compose" ? [{ id: "second", title: "Other", revision: 1 }, { id: "third", title: "Search", revision: 2 }] : undefined,
     granted: true, width, call(method, params) {
       const { review_id, session_instance, revision, source, chunk } = params;
       const key = { review_id, session_instance, revision };
@@ -968,7 +972,13 @@ async function reviewFixture(width: number, fault?: "configure" | "prototype" | 
         if (params.base_revision !== String(versions.length)) return { error: { code: -32031, message: "Conflict" } };
         const change = params.change as Params;
         const selected = change.source as Params;
+        if (change.op === "compose") {
+          const { appearance, layout, behavior } = change;
+          const interaction = versions[versions.length - 1].find(option => option.source.canvas_id === (behavior as Params).canvas_id)?.interaction;
+          compositions.set(String(versions.length + 1), { appearance, layout, behavior, interaction });
+        }
         versions.push(versions[versions.length - 1].map(option => {
+          if (change.op === "compose") return option;
           if (option.source.canvas_id !== selected.canvas_id || option.source.revision !== selected.revision) return option;
           return change.op === "decide" ? { ...option, decision: change.decision }
             : change.op === "configure" ? { ...option, interaction: change.interaction }
@@ -996,7 +1006,17 @@ async function reviewFixture(width: number, fault?: "configure" | "prototype" | 
             sources: sources.map((option, i) => i === 1 ? { ...option, interaction } : option) } } };
           return state.delayPrototype ? waiting.then(() => reply) : reply;
         }
-        const reply = { result: { session_instance, review: { review_id, revision, sources, derived: null } } };
+        let derived = compositions.get(String(revision)) ?? null;
+        if (derived && state.wrongComposition === "appearance") derived = { ...derived, appearance: derived.layout };
+        if (derived && state.wrongComposition === "layout") derived = { ...derived, layout: derived.appearance };
+        if (derived && state.wrongComposition === "behavior") derived = { ...derived, behavior: sources[1].source };
+        if (derived && state.wrongComposition === "interaction") derived = { ...derived, interaction: { input: "box", action: "toggle", targets: ["match"] } };
+        if (derived && state.wrongComposition === "both") {
+          const interaction = { input: "box", action: "toggle", targets: ["match"] };
+          return { result: { session_instance, review: { review_id, revision, derived: { ...derived, interaction },
+            sources: sources.map((option, i) => i === 2 ? { ...option, interaction } : option) } } };
+        }
+        const reply = { result: { session_instance, review: { review_id, revision, sources, derived } } };
         return state.fault === "reading" || (state.fault === "third" && revision === "3") ? waiting.then(() => reply) : reply;
       }
       const first = (source as Params).canvas_id === "second";
@@ -1006,7 +1026,7 @@ async function reviewFixture(width: number, fault?: "configure" | "prototype" | 
         : state.fault === "duplicate" ? [{ ...box, type: "text", text: "Find offers" }, { ...box, type: "text", text: "Another box" }]
         : state.fault === "images" ? [{ ...box, type: "image", asset_id: first ? "old" : "other" },
           { ...box, id: "html", type: "html", asset_id: "never", z: "a2", x: 0 }]
-        : (fault === "configure" || state.fault === "prototype") && !first ? [{ ...box, type: "text", text: "Latest deals" },
+        : (fault === "compose" || fault === "configure" || state.fault === "prototype") && !first ? [{ ...box, type: "text", text: "Latest deals" },
           { ...box, id: "match", y: 10, z: "a2", type: "text", text: "April invoice" },
           { ...box, id: "other", y: 60, z: "a3", type: "text", text: "March invoice" }]
         : [{ ...box, type: "text", text: first ? "Find offers" : "Latest deals" }];
@@ -1021,12 +1041,13 @@ async function reviewFixture(width: number, fault?: "configure" | "prototype" | 
   });
   const { app, access } = fixture;
   await app.waitFor("Edit shape text");
-  access.other = true;
+  access.other = fault !== "compose";
   await app.press("Compare designs");
   await app.waitFor("Create review");
   expect(app.enabled("Create review")).toBe(false);
   await app.press("#2 · v1 · Other");
   await app.press("#1 · v1 · Banner");
+  if (fault === "compose") await app.press("#3 · v2 · Search");
   await app.press("Create review");
   const notify = (instance: string) => app.host.send("aleph.event", { topic: "workbench.changed",
     data: { session_key: "s", session_instance: instance, kind: "design_review" } });
@@ -2054,4 +2075,178 @@ test("design review configure lost receipt reuses the exact change", async () =>
   expect(applies).toEqual([applies[0], applies[0]]);
   await app.compose("label:Filter results", "pin");
   expect(app.enabled("Configure interaction")).toBe(false);
+});
+
+async function composeFixture(width: number) {
+  const fixture = await reviewFixture(width, "compose");
+  const { app } = fixture;
+  await app.waitFor("Find offers");
+  await app.press("Option 3");
+  await app.press("Configure interaction");
+  await app.press("Input box");
+  await app.press("Result match");
+  await app.press("Filter by text");
+  await app.press("Save interaction");
+  await app.waitFor("label:Filter results");
+  await app.press("Option 1");
+  await app.waitFor("Compose design");
+  await app.press("Compose design");
+  expect(app.enabled("Save combined design")).toBe(false);
+  expect(app.shows("Use interaction")).toBe(false);
+  await app.press("Use appearance box");
+  await app.press("Option 2");
+  await app.press("Use layout box");
+  await app.press("Option 3");
+  expect(app.enabled("Save combined design")).toBe(false);
+  await app.press("Use interaction");
+  return fixture;
+}
+
+for (const width of [390, 1320]) test(`design review compose three sources ${width}`, async () => {
+  const { app, applies, creates, reads, writes, sends, notify, reviews, canvas } = await composeFixture(width);
+  const original = JSON.stringify(canvas);
+  const before = reads.length;
+  await notify("one");
+  await app.waitUntil(() => reads.length === before + 4 && app.enabled("Save combined design"));
+  expect(applies.length).toBe(1);
+  await app.press("Save combined design");
+  await app.waitFor("Interaction · Option 3 · v2 · box");
+  await app.waitFor("Appearance · Option 1 · v1 · box");
+  await app.waitFor("Position · Option 2 · v1 · box");
+  await app.waitFor("Find offers");
+  expect(app.shows("Compose design")).toBe(false);
+  expect(app.shows("Annotate box")).toBe(false);
+  expect(reads.length).toBe(before + 8);
+  const [a, b, c] = creates[0].sources as Params[];
+  expect(applies.length).toBe(2);
+  expect(applies[1].base_revision).toBe("2");
+  expect(applies[1].change).toEqual({ op: "compose", appearance: { source: a, element_id: "box" },
+    layout: { source: b, element_id: "box" }, behavior: c });
+  const versions = [...reviews.values()][0];
+  expect(versions[2]).toEqual(versions[1]);
+  expect(JSON.stringify(canvas)).toBe(original);
+  await app.type("label:Filter results", "no match");
+  await app.waitUntil(() => !app.shows("April invoice"));
+  await app.press("id:workspace-close");
+  await app.waitFor("label:Message");
+  expect(app.value("label:Message")).toBe("Existing draft");
+  expect(writes.length).toBe(1);
+  expect(sends.length).toBe(0);
+});
+
+test("design review compose handles cancellation, discarded sources and unconfigured behavior", async () => {
+  const { app, applies } = await composeFixture(390);
+  await app.press("Cancel composition");
+  expect(applies.length).toBe(1);
+  await app.press("Discard");
+  await app.waitFor("Discarded");
+  await app.press("Compose design");
+  expect(app.shows("Use interaction")).toBe(false);
+  expect(app.shows("Use layout box")).toBe(false);
+  expect(app.shows("Use appearance box")).toBe(false);
+  await app.press("Option 1");
+  await app.press("Use appearance box");
+  await app.press("Use layout box");
+  expect(app.enabled("Save combined design")).toBe(false);
+  expect(applies.length).toBe(2);
+});
+
+for (const event of ["denied", "changed", "conflict"]) test(`design review compose ${event}`, async () => {
+  const { app, applies, collaborate, state, notify } = await composeFixture(1320);
+  if (event === "conflict") {
+    state.fault = "conflict";
+    await app.press("Save combined design");
+  } else {
+    if (event === "changed") collaborate();
+    else state.fault = "denied";
+    await notify("one");
+  }
+  await app.waitFor(event === "denied" ? "Could not verify this review. Refresh to try again." : "Review changed. Refresh and confirm your change again.");
+  expect(app.shows("Save combined design")).toBe(false);
+  expect(applies.length).toBe(event === "conflict" ? 2 : 1);
+  state.fault = undefined;
+  await app.press("Refresh");
+  await app.waitFor(event === "denied" ? "Create review" : "Compose design");
+  expect(app.shows("Save combined design")).toBe(false);
+});
+
+test("design review compose lost receipt retries identical request and preserves previous composition", async () => {
+  const { app, state, applies } = await composeFixture(390);
+  state.fault = "lost";
+  await app.press("Save combined design");
+  await app.waitFor("Retry same request");
+  await app.press("Retry same request");
+  await app.waitFor("Appearance · Option 1 · v1 · box");
+  expect(applies[2]).toEqual(applies[1]);
+  state.fault = undefined;
+  await app.press("Option 2");
+  await app.press("Compose design");
+  await app.press("Use appearance other");
+  await app.press("Use layout box");
+  await app.press("Option 3");
+  await app.press("Use interaction");
+  await app.press("Save combined design");
+  await app.waitFor("Appearance · Option 2 · v1 · other");
+  await app.type("label:Review version", "3");
+  await app.press("View version");
+  await app.waitFor("Appearance · Option 1 · v1 · box");
+  await app.press("Option 1");
+  expect(app.shows("Compose design")).toBe(false);
+  expect(applies.length).toBe(4);
+});
+
+test("design review compose verifies every origin and interaction on readback without resubmitting", async () => {
+  const { app, state, applies } = await composeFixture(390);
+  for (const part of ["appearance", "layout", "behavior", "interaction", "both"]) {
+    state.wrongComposition = part;
+    await app.press(part === "appearance" ? "Save combined design" : "Refresh");
+    await app.waitFor("Could not verify this review. Refresh to try again.");
+    expect(app.shows("Combined design")).toBe(false);
+  }
+  state.wrongComposition = "";
+  await app.press("Refresh");
+  await app.waitFor("Combined design · Read only");
+  expect(applies.length).toBe(2);
+});
+
+test("design review compose distinguishes identical element names at different retained revisions", async () => {
+  const { app, reviews, applies, notify } = await composeFixture(390);
+  await app.press("Cancel composition");
+  const options = [...reviews.values()][0][1];
+  options[0] = { ...options[0], source: { ...options[1].source, revision: "3" } };
+  await notify("one");
+  await app.waitFor("Compose design");
+  await app.press("Compose design");
+  await app.press("Use interaction");
+  await app.press("Option 1");
+  await app.press("Use appearance box");
+  await app.press("Option 2");
+  await app.press("Use layout box");
+  await app.waitFor("Appearance · Option 1 · v3 · box");
+  await app.waitFor("Position · Option 2 · v1 · box");
+  await app.press("Save combined design");
+  await app.waitFor("Combined design · Read only");
+  expect(applies[1].change).toEqual({ op: "compose", appearance: { source: options[0].source, element_id: "box" },
+    layout: { source: options[1].source, element_id: "box" }, behavior: options[2].source });
+});
+
+for (const source of ["duplicate", "images"] as const) test(`design review compose excludes ${source}`, async () => {
+  const { app, applies, release } = await reviewFixture(390, source);
+  await app.waitFor("Compose design");
+  await app.press("Compose design");
+  expect(app.shows("Use appearance box")).toBe(false);
+  expect(app.shows("Use layout box")).toBe(false);
+  expect(app.enabled("Save combined design")).toBe(false);
+  release();
+  expect(applies.length).toBe(0);
+});
+
+for (const role of [0, 1, 2]) test(`design review compose clears a discarded selection on same-version refresh ${role}`, async () => {
+  const { app, reviews, notify, applies } = await composeFixture(390);
+  const options = [...reviews.values()][0][1];
+  options[role].decision = "discard";
+  await notify("one");
+  await app.waitFor("Could not verify this review. Refresh to try again.");
+  expect(app.shows("Save combined design")).toBe(false);
+  expect(applies.length).toBe(1);
 });

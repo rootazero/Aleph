@@ -13,7 +13,7 @@ export type Composition = { appearance: Origin; layout: Origin; behavior: Source
 export const sameSource = (a: Source, b: Source) => a.canvas_id === b.canvas_id && a.revision === b.revision;
 type Preview = { source: Source | null; title?: string; shapes: DrawingShape[] };
 
-export function prototypeDrawing(model: DesignReviewModel, source: Source | null, rule?: Interaction | null, demo?: Demo | null) {
+export function reviewPreview(model: DesignReviewModel, source: Source | null) {
   const value = model.preview(source) as Preview;
   if (source ? !value.source || !sameSource(value.source, source) : value.source !== null) throw new Error("Invalid preview");
   const elements = new Set<string>(), seen = new Set<string>();
@@ -24,6 +24,11 @@ export function prototypeDrawing(model: DesignReviewModel, source: Source | null
     seen.add(id);
   }
   const candidates = value.shapes.filter(shape => elements.has(shape.id));
+  return { value, candidates };
+}
+
+export function prototypeDrawing(model: DesignReviewModel, source: Source | null, rule?: Interaction | null, demo?: Demo | null) {
+  const { value, candidates } = reviewPreview(model, source);
   const targets = new Set(rule?.targets);
   function render(query: string, expanded: boolean) {
     const ids = rule ? model.visibleTargets(source, query, expanded) as string[] : [];
@@ -38,16 +43,16 @@ export function prototypeDrawing(model: DesignReviewModel, source: Source | null
 }
 export type Drawing = ReturnType<typeof prototypeDrawing>;
 
-export function CombinedOrigins(props: { t: Translator; composition: Composition; options: { source: Source }[] }) {
+export function CombinedOrigins(props: { t: Translator; composition: Partial<Composition>; readonly?: boolean; options: { source: Source }[] }) {
   const label = (source: Source, element: string) => {
     const number = String(props.options.findIndex(option => sameSource(option.source, source)) + 1);
     return `${props.t("chat.panel.review_option", { number })} · v${source.revision} · ${element}`;
   };
   return <View class="gap-1">
-    <Text>{props.t("chat.panel.review_combined_readonly")}</Text>
-    <Text>{props.t("chat.panel.review_appearance", { origin: label(props.composition.appearance.source, props.composition.appearance.element_id) })}</Text>
-    <Text>{props.t("chat.panel.review_position", { origin: label(props.composition.layout.source, props.composition.layout.element_id) })}</Text>
-    <Text>{props.t("chat.panel.review_behavior", { origin: label(props.composition.behavior, props.composition.interaction.input) })}</Text>
+    <If when={props.readonly}><Text>{props.t("chat.panel.review_combined_readonly")}</Text></If>
+    <If when={props.composition.appearance}>{origin => <Text>{props.t("chat.panel.review_appearance", { origin: label(origin().source, origin().element_id) })}</Text>}</If>
+    <If when={props.composition.layout}>{origin => <Text>{props.t("chat.panel.review_position", { origin: label(origin().source, origin().element_id) })}</Text>}</If>
+    <If when={props.composition.behavior}>{origin => <Text>{props.t("chat.panel.review_behavior", { origin: label(origin(), props.composition.interaction!.input) })}</Text>}</If>
   </View>;
 }
 
