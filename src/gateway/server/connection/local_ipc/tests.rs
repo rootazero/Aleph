@@ -224,6 +224,26 @@ async fn desktop_ipc_uses_gateway_and_releases_its_connection() {
             assert!(row.verified_user.is_none());
         }
         assert_eq!(response["result"]["limits"]["max_inflight_requests"], 8);
+        let limit = aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize;
+        for method in ["workbench.create", "workbench.get", "workbench.apply"] {
+            let evidence = if method == "workbench.create" {
+                json!([{"session":"session","run":"run","message":"request","call":"call"}])
+            } else {
+                json!(true)
+            };
+            let mut text = json!({
+                "jsonrpc":"2.0", "method":method, "id":method, "params":{"evidence":evidence}
+            }).to_string();
+            text.push_str(&" ".repeat(limit + 1 - text.len()));
+            write_frame(&mut stream, &text).await.unwrap();
+            let rejected = receive(&mut stream).await;
+            assert_eq!(rejected["id"], method);
+            assert_eq!(rejected["error"]["code"], INVALID_PARAMS);
+            assert_eq!(
+                rejected["error"]["message"],
+                crate::workbench::WorkbenchError::TooLarge.to_string()
+            );
+        }
         send(
             &mut stream,
             json!({"jsonrpc":"2.0","method":"health","id":"large","params":{"large":true}}),

@@ -475,13 +475,29 @@ fn query_negotiated(params: &Value, catalog_v2: bool, sheets: bool, trade: bool)
         }
 }
 
-fn check_panel_request(request: &JsonRpcRequest) -> Result<(), Error> {
-    if request
+fn has_evidence(request: &JsonRpcRequest) -> bool {
+    request
         .params
         .as_ref()
-        .and_then(|params| params.get("evidence"))
-        .is_some()
+        .is_some_and(|params| params.get("evidence").is_some())
+}
+
+pub(crate) fn check_desktop_request(request: &JsonRpcRequest, text: &str) -> Result<(), Error> {
+    // Decoding loses whitespace, escape spelling and extra envelope fields.
+    if text.len() > aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize
+        && matches!(
+            request.method.as_str(),
+            "workbench.create" | "workbench.get" | "workbench.apply"
+        )
+        && has_evidence(request)
     {
+        return Err(Error::TooLarge);
+    }
+    Ok(())
+}
+
+fn check_panel_request(request: &JsonRpcRequest) -> Result<(), Error> {
+    if has_evidence(request) {
         crate::workbench::composition::check_wire_budget(request)?;
     }
     Ok(())
@@ -545,6 +561,16 @@ fn parse_panel(
         ));
     }
     Ok((parse(method, params)?, request))
+}
+
+#[cfg(test)]
+pub(crate) fn read_surface_editor(
+    store: &Store,
+    access: &Access,
+    key: &ResourceKey,
+    instance: &str,
+) -> Result<Value, Error> {
+    surface_editor(store, access, key, instance, None)
 }
 
 // Only renderable values leave the read permit. Never attach sources to a stored document.

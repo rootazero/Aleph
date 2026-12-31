@@ -62,8 +62,38 @@ fn evidence_requires_owner_and_live_snapshot_even_on_edit_and_replay() {
         assert_eq!(matches!(commit, Commit::Replay(_)), replay);
     }
     let edit:Edit=serde_json::from_value(json!({"key":doc.key,"request_id":"edit","base_revision":"1","ops":[{"op":"set_input","id":"note","value":"ok"}]})).unwrap();
+    let mut text = json!({"jsonrpc":"2.0","id":"edit","method":"workbench.apply",
+        "params":{"session_instance":"instance","evidence":true,"edit":edit}})
+    .to_string();
+    let limit = aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize;
+    text.push_str(&" ".repeat(limit - text.len()));
+    let whitespace = format!("{text} ");
+    let escaped = text.replace("note", r"n\u006fte");
+    let parse = |wire: &str| {
+        serde_json::from_value(aleph_client::local_ipc::parse_request_payload(wire).unwrap())
+            .unwrap()
+    };
+    use crate::gateway::handlers::workbench::check_desktop_request;
+    let mut ordinary = json!({"jsonrpc":"2.0","id":"edit","method":"workbench.apply",
+        "params":{"session_instance":"instance","edit":edit}})
+    .to_string();
+    ordinary.push_str(&" ".repeat(limit + 1 - ordinary.len()));
+    assert!(check_desktop_request(&parse(&ordinary), &ordinary).is_ok());
+    let unrelated = whitespace.replace("workbench.apply", "example.request");
+    assert!(check_desktop_request(&parse(&unrelated), &unrelated).is_ok());
     for replay in [false, true] {
         let before = store.db.total_changes();
+        for wire in [&whitespace, &escaped] {
+            let request = parse(wire);
+            let result = check_desktop_request(&request, wire).map(|()| {
+                store
+                    .apply_commit_checked(&a, edit.clone(), || Ok(()))
+                    .unwrap()
+            });
+            assert!(matches!(result, Err(WorkbenchError::TooLarge)));
+            assert_eq!(store.db.total_changes(), before);
+        }
+        check_desktop_request(&parse(&text), &text).unwrap();
         assert!(matches!(
             store.apply_commit_checked(&a, edit.clone(), stale),
             Err(WorkbenchError::Denied)
@@ -245,7 +275,7 @@ fn evidence_snapshot_cannot_be_reused_for_a_different_scope_or_surface() {
 
 #[test]
 fn evidence_edits_must_reopen_with_mixed_sources_at_the_wire_limit() {
-    let (_dir, mut store) = setup();
+    let (dir, mut store) = setup();
     let a = access();
     let paragraph = "\"\n文".repeat(40);
     let report = Document {
@@ -329,9 +359,29 @@ fn evidence_edits_must_reopen_with_mixed_sources_at_the_wire_limit() {
         store.apply(&a, last(padding)).unwrap().revision,
         Revision(18)
     );
-    wire["result"]["document"] = json!(store.get(&a, &doc.key).unwrap());
+    drop(store);
+    let fresh = Store::open(dir.path().join("workbench.db"))
+        .unwrap()
+        .with_catalog_access(CatalogAccess { v1: true, v2: true });
+    let plan = fresh.plan_evidence(&a, &doc.key, "instance", None).unwrap();
+    let keys = plan.keys();
+    let proof = plan.resolve(1, vec![(&keys[0], card())]).unwrap();
+    let fresh = fresh.with_evidence(proof);
+    let editor =
+        crate::gateway::handlers::workbench::read_surface_editor(&fresh, &a, &doc.key, "instance")
+            .unwrap();
+    let response =
+        crate::gateway::protocol::JsonRpcResponse::success(Some(wire["id"].clone()), editor);
+    let encoded = serde_json::to_string(&response).unwrap();
     assert_eq!(
-        serde_json::to_vec(&wire).unwrap().len(),
+        encoded.len(),
         aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize
     );
+    let decoded = aleph_client::local_ipc::parse_desktop_response(&encoded, |id| {
+        (id == &wire["id"]).then_some(aleph_client::local_ipc::DesktopReply::Ordinary)
+    })
+    .unwrap();
+    wire["result"]["document"]["body"]["inputs"]["note"] =
+        json!(format!("\n{}", "y".repeat(padding)));
+    assert_eq!(decoded, wire);
 }

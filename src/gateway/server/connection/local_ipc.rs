@@ -35,10 +35,11 @@ use super::{
 use crate::{
     cluster::PendingInvokes,
     gateway::{
-        handlers::system_hello,
+        handlers::{system_hello, workbench},
         lane::ChannelClass,
         protocol::{
-            JsonRpcRequest, JsonRpcResponse, AUTH_REQUIRED, INTERNAL_ERROR, METHOD_NOT_FOUND,
+            JsonRpcRequest, JsonRpcResponse, AUTH_REQUIRED, INTERNAL_ERROR, INVALID_PARAMS,
+            METHOD_NOT_FOUND,
         },
         security::store::OWNER_USER_ID,
         server::{ConnectionState, GatewaySharedState, ServingReadiness},
@@ -557,7 +558,16 @@ async fn execute(
         ));
     };
     match rpc::prepare(request, &caller, false) {
-        Ok(plan) => Ok(executor.execute(text, request, plan, peer, &caller).await),
+        Ok(plan) => {
+            if let Err(error) = workbench::check_desktop_request(request, text) {
+                return serialize(&JsonRpcResponse::error(
+                    request.id.clone(),
+                    INVALID_PARAMS,
+                    error.to_string(),
+                ));
+            }
+            Ok(executor.execute(text, request, plan, peer, &caller).await)
+        }
         Err(error) => serialize(&error),
     }
 }
