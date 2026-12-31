@@ -102,6 +102,16 @@ impl InitProfile {
         })
     }
 
+    fn create_for_process(
+        process: windows_sys::Win32::Foundation::HANDLE,
+        nonce: uuid::Uuid,
+        capabilities: &[String],
+    ) -> Result<AppContainerProfile, LaunchError> {
+        Self::for_process(process, nonce)
+            .and_then(|init| init.create(capabilities))
+            .map_err(LaunchError::AppContainerSetupFailed)
+    }
+
     fn mapping_key(&self) -> Result<Vec<u16>, String> {
         use windows_sys::Win32::Security::{
             FreeSid, Isolation::DeriveAppContainerSidFromAppContainerName,
@@ -121,30 +131,37 @@ impl InitProfile {
         )))
     }
 
-    fn create(&self, capabilities: &[String]) -> Result<AppContainerProfile, String> {
+    fn mapping_exists(key: &[u16]) -> Result<bool, String> {
         use windows_sys::Win32::{
             Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
             System::Registry::{RegCloseKey, RegOpenKeyExW, HKEY_CURRENT_USER, KEY_READ},
         };
-        // Windows can overwrite DisplayName even on ERROR_ALREADY_EXISTS.
-        // Never submit an existing mapping to CreateAppContainerProfile.
-        let key = self.mapping_key()?;
         let mut handle = std::ptr::null_mut();
         // SAFETY: the key is terminated and a successful open owns one handle.
         match unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, KEY_READ, &mut handle) } {
-            ERROR_FILE_NOT_FOUND => AppContainerProfile::create_named(
-                capabilities,
-                INIT_LOG,
-                self.name.clone(),
-                self.display.clone(),
-            ),
+            ERROR_FILE_NOT_FOUND => Ok(false),
             ERROR_SUCCESS => {
                 // SAFETY: the successful open returned this handle.
                 unsafe { RegCloseKey(handle) };
-                Err("init profile already exists".into())
+                Ok(true)
             }
             status => Err(format!("cannot verify init profile absence ({status})")),
         }
+    }
+
+    fn create(&self, capabilities: &[String]) -> Result<AppContainerProfile, String> {
+        // Windows can overwrite DisplayName even on ERROR_ALREADY_EXISTS.
+        // Never submit an existing mapping to CreateAppContainerProfile.
+        let key = self.mapping_key()?;
+        if Self::mapping_exists(&key)? {
+            return Err("init profile already exists".into());
+        }
+        AppContainerProfile::create_named(
+            capabilities,
+            INIT_LOG,
+            self.name.clone(),
+            self.display.clone(),
+        )
     }
 
     /// Normally init's own Drop already removed the mapping.
@@ -169,7 +186,8 @@ impl InitProfile {
                 &mut bytes,
             )
         };
-        if status == ERROR_FILE_NOT_FOUND {
+        // RegGetValueW reports the same error for an absent key and an absent value.
+        if status == ERROR_FILE_NOT_FOUND && !Self::mapping_exists(&key)? {
             return Ok(());
         }
         if status != ERROR_SUCCESS || display != self.display {
@@ -628,13 +646,11 @@ pub(in crate::sandbox::windows_init) fn launch_with_app_container(
         Some(nonce) => {
             // SAFETY: the pseudo-handle is valid for the current process.
             let process = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
-            let init =
-                InitProfile::for_process(process, nonce).map_err(LaunchError::SetupFailed)?;
-            init.create(capabilities)
+            InitProfile::create_for_process(process, nonce, capabilities)
         }
-        None => AppContainerProfile::create(capabilities, INIT_LOG),
-    }
-    .map_err(LaunchError::AppContainerSetupFailed)?;
+        None => AppContainerProfile::create(capabilities, INIT_LOG)
+            .map_err(LaunchError::AppContainerSetupFailed),
+    }?;
 
     // ---------- 3.5. Workspace grant + metadata / secret deny ACEs ----------
     if let Some(ref ws) = parsed.policy.workspace_path {
@@ -914,6 +930,46 @@ fn ensure_deny_read_globs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn init_profile_identity_failure_uses_app_container_setup_policy() {
+        let result =
+            InitProfile::create_for_process(std::ptr::null_mut(), uuid::Uuid::new_v4(), &[]);
+        assert!(matches!(
+            result,
+            Err(LaunchError::AppContainerSetupFailed(_))
+        ));
+    }
+
+    #[test]
+    fn init_profile_cleanup_reports_missing_display_name_and_preserves_mapping() {
+        use windows_sys::Win32::{
+            Foundation::ERROR_SUCCESS,
+            System::Registry::{RegDeleteKeyValueW, HKEY_CURRENT_USER},
+            System::Threading::GetCurrentProcess,
+        };
+        // SAFETY: this pseudo-handle refers to the current test process.
+        let current = unsafe { GetCurrentProcess() };
+        let init = InitProfile::for_process(current, uuid::Uuid::new_v4()).unwrap();
+        let owned = init.create(&[]).unwrap();
+        let key = init.mapping_key().unwrap();
+        // SAFETY: both strings are terminated and the new mapping belongs to this test.
+        let status = unsafe {
+            RegDeleteKeyValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                wide("DisplayName").as_ptr(),
+            )
+        };
+        assert_eq!(status, ERROR_SUCCESS);
+        assert!(init
+            .cleanup()
+            .unwrap_err()
+            .contains("unverified init profile ownership"));
+        assert!(InitProfile::mapping_exists(&key).unwrap());
+        drop(owned);
+        init.cleanup().unwrap();
+    }
 
     #[test]
     fn init_profile_cleanup_preserves_an_existing_profile_on_create_failure() {
