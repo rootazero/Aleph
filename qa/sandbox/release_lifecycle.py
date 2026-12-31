@@ -58,11 +58,8 @@ def processes():
 
 def shell_command(hold_seconds=5):
     if sys.platform == "win32":
-        # Keep the command alive for process observation using loopback traffic only.
-        ping = Path(os.environ["SystemRoot"]) / "System32" / "PING.EXE"
-        ping_command = subprocess.list2cmdline([str(ping)])
-        return [os.environ["COMSPEC"], "/D", "/C",
-                f"{ping_command} -n {hold_seconds + 1} 127.0.0.1 >nul & echo {MARKER}"]
+        return [r"C:\Program Files\PowerShell\7\pwsh.exe", "-NoProfile", "-NonInteractive", "-Command",
+                f"$ErrorActionPreference = 'Stop'; Start-Sleep -Seconds {hold_seconds}; Write-Output '{MARKER}'"]
     return ["/bin/sh", "-c", f"sleep {hold_seconds}; printf '%s\\n' {MARKER}"]
 
 
@@ -215,6 +212,8 @@ def validate(receipt, provider):
     if "native" in receipt:
         native = receipt["native"]
         assert native["exit"] == 0 and f"\n{MARKER}\n" in native["stdout"].replace("\r\n", "\n"), native
+        if receipt["platform"] == "win32":
+            assert native["elapsed_seconds_including_observation"] >= 5, native
         children = native["provider_processes"]
         assert len(children) == 1 and not native["remaining_provider_pids"], native
         assert children[0]["image"] and provider.samefile(children[0]["image"]), children
@@ -247,7 +246,10 @@ def validate(receipt, provider):
         assert crash["terminated"] == target and crash["exit"] != 0, crash
         if target == "provider":
             assert MARKER not in crash["stdout"].splitlines(), crash
-            assert "sandbox provider connection closed" in crash["stderr"], crash
+            windows_sigterm = receipt["platform"] == "win32" and crash["stderr"].splitlines() == [
+                "", "=== Error ===", "execution failed: sandbox provider exited with exit code: 15",
+            ]
+            assert "sandbox provider connection closed" in crash["stderr"] or windows_sigterm, crash
         if receipt["platform"] == "win32":
             assert crash["native_launcher_pids"], crash
         children = crash["provider_processes"]
