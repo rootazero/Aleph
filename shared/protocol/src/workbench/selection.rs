@@ -93,6 +93,41 @@ impl Selection {
                             && valid_file_version(&lines.version)
                     })
             }
+            3 => {
+                (1..=8).contains(&self.items.len())
+                    && self.items.iter().enumerate().all(|(index, item)| {
+                        if item.component != self.items[0].component
+                            || item.revision.0 == 0
+                            || [&item.key.session, &item.key.id, &item.session_instance]
+                                .iter()
+                                .any(|s| s.trim().is_empty())
+                            || self.items[..index].iter().any(|previous| {
+                                previous.key == item.key && previous.range == item.range
+                            })
+                        {
+                            return false;
+                        }
+                        match (&item.component, &item.key.kind, &item.range) {
+                            (
+                                Component::Paragraph,
+                                super::ResourceKind::Document,
+                                SelectionRange::Paragraph { block },
+                            ) => !block.trim().is_empty(),
+                            (
+                                Component::Chart,
+                                super::ResourceKind::Simulation,
+                                SelectionRange::Time { symbol, start, end },
+                            ) => {
+                                !symbol.is_empty()
+                                    && symbol.trim() == symbol
+                                    && !symbol.contains('"')
+                                    && !symbol.chars().any(char::is_control)
+                                    && start <= end
+                            }
+                            _ => false,
+                        }
+                    })
+            }
             _ => false,
         }
     }
@@ -135,6 +170,16 @@ pub enum Side {
 pub enum SelectionRange {
     Cells(CellRange),
     Lines(LineRange),
+    Paragraph {
+        block: String,
+    },
+    Time {
+        symbol: String,
+        #[serde(serialize_with = "timestamp")]
+        start: u64,
+        #[serde(serialize_with = "timestamp")]
+        end: u64,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -152,6 +197,38 @@ pub struct LineRange {
     pub version: String,
     pub start: u32,
     pub end: u32,
+}
+
+fn timestamp<S: serde::Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(value)
+}
+
+// Lines use JSON integers. Market timestamps must survive JS round trips as strings.
+enum Endpoint {
+    Line(u32),
+    Time(u64),
+}
+impl<'de> Deserialize<'de> for Endpoint {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl de::Visitor<'_> for Visitor {
+            type Value = Endpoint;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a line number or canonical decimal timestamp")
+            }
+            fn visit_u64<E: de::Error>(self, n: u64) -> Result<Endpoint, E> {
+                u32::try_from(n).map(Endpoint::Line).map_err(E::custom)
+            }
+            fn visit_str<E: de::Error>(self, s: &str) -> Result<Endpoint, E> {
+                let n = s.parse::<u64>().map_err(E::custom)?;
+                if n.to_string() != s {
+                    return Err(E::custom("invalid timestamp"));
+                }
+                Ok(Endpoint::Time(n))
+            }
+        }
+        d.deserialize_any(Visitor)
+    }
 }
 
 // Decode fields directly. Buffering arbitrary nested content for an internally
@@ -186,13 +263,19 @@ impl<'de> Deserialize<'de> for SelectionRange {
             #[serde(default, deserialize_with = "present")]
             version: Option<String>,
             #[serde(default, deserialize_with = "present")]
-            start: Option<u32>,
+            start: Option<Endpoint>,
             #[serde(default, deserialize_with = "present")]
-            end: Option<u32>,
+            end: Option<Endpoint>,
+            #[serde(default, deserialize_with = "present")]
+            block: Option<String>,
+            #[serde(default, deserialize_with = "present")]
+            symbol: Option<String>,
         }
         match Object::<Fields>::deserialize(d)?.0 {
             Fields {
                 kind: RangeKind::Cells,
+                block: None,
+                symbol: None,
                 rows: Some(rows),
                 columns: Some(columns),
                 reference: None,
@@ -205,6 +288,8 @@ impl<'de> Deserialize<'de> for SelectionRange {
             } => Ok(Self::Cells(CellRange { rows, columns })),
             Fields {
                 kind: RangeKind::Lines,
+                block: None,
+                symbol: None,
                 rows: None,
                 columns: None,
                 reference: Some(reference),
@@ -212,8 +297,8 @@ impl<'de> Deserialize<'de> for SelectionRange {
                 path: Some(path),
                 side: Some(side),
                 version: Some(version),
-                start: Some(start),
-                end: Some(end),
+                start: Some(Endpoint::Line(start)),
+                end: Some(Endpoint::Line(end)),
             } => Ok(Self::Lines(LineRange {
                 reference,
                 owner,
@@ -223,6 +308,34 @@ impl<'de> Deserialize<'de> for SelectionRange {
                 start,
                 end,
             })),
+            Fields {
+                kind: RangeKind::Paragraph,
+                block: Some(block),
+                symbol: None,
+                rows: None,
+                columns: None,
+                reference: None,
+                owner: None,
+                path: None,
+                side: None,
+                version: None,
+                start: None,
+                end: None,
+            } => Ok(Self::Paragraph { block }),
+            Fields {
+                kind: RangeKind::Time,
+                block: None,
+                symbol: Some(symbol),
+                rows: None,
+                columns: None,
+                reference: None,
+                owner: None,
+                path: None,
+                side: None,
+                version: None,
+                start: Some(Endpoint::Time(start)),
+                end: Some(Endpoint::Time(end)),
+            } => Ok(Self::Time { symbol, start, end }),
             _ => Err(de::Error::custom("invalid selection range")),
         }
     }
@@ -239,6 +352,8 @@ pub enum FeedbackKind {
 pub enum Component {
     Grid,
     Diff,
+    Paragraph,
+    Chart,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -246,6 +361,8 @@ pub enum Component {
 pub enum RangeKind {
     Cells,
     Lines,
+    Paragraph,
+    Time,
 }
 
 #[cfg(test)]

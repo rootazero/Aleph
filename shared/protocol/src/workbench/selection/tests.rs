@@ -148,3 +148,78 @@ fn selection_lines_strict_roundtrip() {
     .is_err());
     assert!(serde_json::from_value::<Selection>(json!({"version":2,"items":[]})).is_err());
 }
+
+#[test]
+fn v3_locators_are_strict_and_homogeneous() {
+    let paragraph = json!({"key":{"session":"s","id":"a","kind":"document"},"revision":"1","session_instance":"i","component":"paragraph","range":{"type":"paragraph","block":"chosen"}});
+    let chart = json!({"key":{"session":"s","id":"a","kind":"simulation"},"revision":"1","session_instance":"i","component":"chart","range":{"type":"time","symbol":"AAA","start":"0","end":"18446744073709551615"}});
+    let parse =
+        |items: Value| serde_json::from_value::<Selection>(json!({"version":3,"items":items}));
+    for item in [&paragraph, &chart] {
+        let decoded = parse(json!([item])).unwrap();
+        assert_eq!(serde_json::to_value(&decoded).unwrap()["items"][0], *item);
+        assert!(parse(json!([item, item])).is_err());
+        for version in [1, 2, 4] {
+            assert!(
+                serde_json::from_value::<Selection>(json!({"version":version,"items":[item]}))
+                    .is_err()
+            );
+        }
+        for field in [
+            "text",
+            "rows",
+            "owner",
+            "path",
+            "side",
+            "version",
+            "columns",
+            "reference",
+        ] {
+            let mut bad = item.clone();
+            bad["range"][field] = json!(null);
+            assert!(parse(json!([bad])).is_err());
+        }
+    }
+    assert!(parse(json!([])).is_err());
+    assert!(parse(json!([chart, paragraph])).is_err());
+    for value in [
+        json!(0),
+        json!(["0"]),
+        json!(""),
+        json!("00"),
+        json!("+1"),
+        json!("-1"),
+        json!("1.0"),
+        json!("18446744073709551616"),
+    ] {
+        let mut bad = chart.clone();
+        bad["range"]["start"] = value;
+        assert!(parse(json!([bad])).is_err());
+    }
+    for (path, value) in [
+        ("/revision", json!("0")),
+        ("/key/kind", json!("document")),
+        ("/component", json!("paragraph")),
+        ("/range/symbol", json!(" ")),
+        ("/range", json!(["time", "AAA", "0", "0"])),
+    ] {
+        let mut bad = chart.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(parse(json!([bad])).is_err());
+    }
+    let mut bad = chart.clone();
+    bad["range"]["start"] = json!("10");
+    bad["range"]["end"] = json!("9");
+    assert!(parse(json!([bad])).is_err());
+    let wire = json!({"version":3,"items":[paragraph]}).to_string();
+    for replacement in [
+        r#""block":"b","block":"chosen""#,
+        r#""block":" ""#,
+        r#""block":"chosen","symbol":"AAA""#,
+    ] {
+        assert!(serde_json::from_str::<Selection>(
+            &wire.replace(r#""block":"chosen""#, replacement)
+        )
+        .is_err());
+    }
+}

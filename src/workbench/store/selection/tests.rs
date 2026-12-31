@@ -223,3 +223,182 @@ fn selection_rejects_expanded_markup_but_accepts_equal_size_chinese() {
         }
     }
 }
+
+fn excerpt(kind: &str, component: &str, range: Value) -> Selection {
+    serde_json::from_value(json!({"version":3,"items":[{
+        "key":{"session":"session","kind":kind,"id":"private"},"revision":"1","session_instance":"live",
+        "component":component,"range":range
+    }]})).unwrap()
+}
+
+#[test]
+fn paragraph_excerpt_is_scoped_and_escaped() {
+    use aleph_protocol::workbench::Block;
+    let (dir, mut db) = setup();
+    let mut doc = document();
+    let Body::Sheet(grid) = doc.body else {
+        unreachable!()
+    };
+    doc.key.id = "private".into();
+    doc.key.kind = ResourceKind::Document;
+    doc.body = Body::Document(vec![
+        Block::Title {
+            id: "title".into(),
+            text: "private".into(),
+        },
+        Block::Paragraph {
+            id: "chosen".into(),
+            text: "<重点>".into(),
+        },
+        Block::Paragraph {
+            id: "large".into(),
+            text: "<".repeat(5500),
+        },
+        Block::Grid {
+            id: "grid".into(),
+            grid,
+        },
+    ]);
+    let mut other = access();
+    other.project = Some("another".into());
+    let mut same_name = doc.clone();
+    same_name.body = Body::Document(vec![Block::Paragraph {
+        id: "chosen".into(),
+        text: "other project".into(),
+    }]);
+    db.create(&other, same_name, "other").unwrap();
+    db.create(&access(), doc, "paragraph").unwrap();
+    let pick = |block: &str| {
+        excerpt(
+            "document",
+            "paragraph",
+            json!({"type":"paragraph","block":block}),
+        )
+    };
+    let chosen = pick("chosen");
+    let reader = Store::open_selection(
+        &dir.path().join("workbench.db"),
+        super::super::SourceAccess {
+            documents: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let read = |s: &Selection| reader.read_model_selection(&access(), "live", s, &[]);
+    assert_eq!(read(&chosen).unwrap(), r#"[{"values":"\u003c重点\u003e"}]"#);
+    assert_eq!(
+        reader
+            .read_model_selection(&other, "live", &chosen, &[])
+            .unwrap(),
+        r#"[{"values":"other project"}]"#
+    );
+    let workbench: Value =
+        serde_json::from_str(&reader.read_selection(&access(), "live", &chosen).unwrap()).unwrap();
+    assert_eq!(
+        workbench,
+        json!([{"source":chosen.items[0],"values":"<重点>"}])
+    );
+    for block in ["title", "grid", "missing", "large"] {
+        assert!(read(&pick(block)).is_err());
+    }
+    assert!(read(&selection()).is_err());
+    let mut no_read = access();
+    no_read.actions.remove(&Action::Read);
+    assert!(reader
+        .read_model_selection(&no_read, "live", &chosen, &[])
+        .is_err());
+    let mut batch = chosen.clone();
+    batch.items.extend(pick("title").items);
+    assert!(read(&batch).is_err());
+    let mut locators = chosen.clone();
+    for i in 1..=8 {
+        locators.items.extend(pick(&i.to_string()).items);
+        assert_eq!(
+            Store::validate_selection_locators("session", "live", &locators).is_ok(),
+            i < 8
+        );
+    }
+    assert!(
+        Store::validate_selection_locators("session", "live", &pick(&">".repeat(5500))).is_err()
+    );
+    db.prepare_deletion("session", "live").unwrap();
+    assert!(read(&chosen).is_err());
+    assert!(Store::validate_selection_locators("session", "live", &chosen).is_ok());
+}
+
+#[test]
+fn chart_excerpt_respects_visible_symbol_endpoints_and_total_units() {
+    let (dir, mut db) = setup();
+    let chart = |symbol: &str, start: u64, end: u64| {
+        excerpt(
+            "simulation",
+            "chart",
+            json!({"type":"time","symbol":symbol,"start":start.to_string(),"end":end.to_string()}),
+        )
+    };
+    let key = chart("AAA", 0, 0).items.remove(0).key;
+    let mut csv = String::from("symbol,timestamp,open,high,low,close,volume\nBBB,0,7,7,7,7,2\n");
+    for i in 0..258 {
+        csv.push_str(&format!("AAA,{},1,3,1,2,5\n", i * 2));
+    }
+    let mut trade = |rev: u64, cursor: u64, command: Value| {
+        let request=serde_json::from_value(json!({"key":key,"request_id":format!("trade-{rev}"),"dataset_id":"private","base_revision":rev.to_string(),"cursor":cursor,"command":command})).unwrap();
+        db.trade(&access(), request, || false, || Ok(())).unwrap();
+    };
+    trade(
+        0,
+        0,
+        json!({"type":"create","csv":csv,"initial_cash":"100"}),
+    );
+    let open = |allowed| {
+        Store::open_selection(
+            &dir.path().join("workbench.db"),
+            super::super::SourceAccess {
+                documents: !allowed,
+                trade: allowed,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let reader = open(true);
+    let read = |s: &Selection| reader.read_model_selection(&access(), "live", s, &[]);
+    let first = chart("AAA", 0, 0);
+    assert!(open(false)
+        .read_model_selection(&access(), "live", &first, &[])
+        .is_err());
+    assert_eq!(
+        read(&first).unwrap(),
+        r#"[{"values":[{"timestamp":"0","close":"2"}]}]"#
+    );
+    for bad in [chart("CCC", 0, 0), chart("AAA", 0, 2), chart("AAA", 2, 2)] {
+        assert!(read(&bad).is_err());
+    }
+    for rev in 1..=256 {
+        trade(rev, rev + 1, json!({"type":"advance"}));
+    }
+    assert!(read(&first).is_err());
+    let current = |start, end| {
+        let mut s = chart("AAA", start, end);
+        s.items[0].revision.0 = 257;
+        s
+    };
+    let mut full = current(0, 510);
+    assert_eq!(
+        serde_json::from_str::<Value>(&read(&full).unwrap()).unwrap()[0]["values"]
+            .as_array()
+            .unwrap()
+            .len(),
+        256
+    );
+    full.items.extend(current(512, 512).items);
+    for bad in [
+        full,
+        current(0, 512),
+        current(1, 2),
+        current(0, 3),
+        current(512, 514),
+    ] {
+        assert!(read(&bad).is_err());
+    }
+}

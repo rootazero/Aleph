@@ -1,6 +1,10 @@
-use super::{evidence, load, Access, Action, Body, ResourceKind, Result, Store, WorkbenchError};
+use super::{
+    apply_market_visibility, evidence, load, Access, Action, Body, ResourceKind, Result, Store,
+    WorkbenchError,
+};
 use crate::workbench::office::axis;
 use aleph_protocol::workbench::selection::{Selection, SelectionItem, SelectionRange};
+use aleph_protocol::workbench::{trade::Units, Block};
 use serde::ser::{SerializeSeq, Serializer};
 use WorkbenchError::{Denied, Invalid, TooLarge};
 
@@ -41,7 +45,8 @@ fn check_axis(ids: &[String], available: &[String]) -> Result<()> {
 
 #[derive(serde::Serialize)]
 struct SelectedValues<'a, T> {
-    source: &'a SelectionItem,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<&'a SelectionItem>,
     values: T,
 }
 
@@ -55,6 +60,12 @@ struct ModelLines<'a> {
     values: Vec<String>,
 }
 
+#[derive(serde::Serialize)]
+struct VisibleClose {
+    timestamp: String,
+    close: Units,
+}
+
 enum Audience {
     Workbench,
     Model,
@@ -65,7 +76,7 @@ impl Store {
         path: &std::path::Path,
         source_access: super::SourceAccess,
     ) -> Result<Self> {
-        if !source_access.sheets {
+        if !source_access.sheets && !source_access.documents && !source_access.trade {
             return Err(Denied);
         }
         Self::open_selection_reader(path, source_access)
@@ -114,6 +125,11 @@ impl Store {
                 return Err(Denied);
             }
             let cells = match &item.range {
+                SelectionRange::Paragraph { .. } | SelectionRange::Time { .. } => {
+                    // A time range costs at least one bar. Only the live snapshot knows its size.
+                    remaining = remaining.checked_sub(1).ok_or(TooLarge)?;
+                    continue;
+                }
                 SelectionRange::Lines(lines) => {
                     remaining = remaining
                         .checked_sub((lines.end - lines.start + 1) as usize)
@@ -134,7 +150,7 @@ impl Store {
             axis(rows)?;
             axis(columns)?;
         }
-        if selection.version == 2 {
+        if matches!(selection.version, 2 | 3) {
             // History has no values to render, but locators still pay the escaped byte cost.
             let mut bytes = vec![0; MAX_BYTES];
             let mut serializer =
@@ -230,9 +246,17 @@ impl Store {
         let mut output = serializer
             .serialize_seq(Some(selection.items.len()))
             .map_err(|_| TooLarge)?;
+        let mut remaining_bars = MAX_UNITS;
         for item in &selection.items {
+            match &item.range {
+                SelectionRange::Paragraph { .. } if !self.source_access.documents => {
+                    return Err(Denied)
+                }
+                SelectionRange::Time { .. } if !self.source_access.trade => return Err(Denied),
+                _ => {}
+            }
             let scope = access.authorize(Action::Read, &item.key)?;
-            let doc = load(
+            let mut doc = load(
                 &snapshot,
                 &scope,
                 &item.key,
@@ -242,7 +266,53 @@ impl Store {
             if doc.key != item.key || doc.revision != item.revision {
                 return Err(Denied);
             }
+            let source = matches!(audience, Audience::Workbench).then_some(item);
             let cells = match &item.range {
+                SelectionRange::Paragraph { block } => {
+                    let Body::Document(blocks) = &doc.body else {
+                        return Err(Invalid);
+                    };
+                    let Some(Block::Paragraph { text, .. }) =
+                        blocks.iter().find(|b| b.id() == block)
+                    else {
+                        return Err(Invalid);
+                    };
+                    output
+                        .serialize_element(&SelectedValues {
+                            source,
+                            values: text,
+                        })
+                        .map_err(|_| TooLarge)?;
+                    continue;
+                }
+                SelectionRange::Time { symbol, start, end } => {
+                    apply_market_visibility(&mut doc);
+                    let Body::Simulation(sim) = &doc.body else {
+                        return Err(Invalid);
+                    };
+                    let mut values = Vec::new();
+                    let mut last = None;
+                    for bar in sim.bars.iter().filter(|bar| {
+                        &bar.symbol == symbol && (*start..=*end).contains(&bar.timestamp)
+                    }) {
+                        if last.is_none() && bar.timestamp != *start {
+                            return Err(Invalid);
+                        }
+                        last = Some(bar.timestamp);
+                        remaining_bars = remaining_bars.checked_sub(1).ok_or(TooLarge)?;
+                        values.push(VisibleClose {
+                            timestamp: bar.timestamp.to_string(),
+                            close: bar.close,
+                        });
+                    }
+                    if last != Some(*end) {
+                        return Err(Invalid);
+                    }
+                    output
+                        .serialize_element(&SelectedValues { source, values })
+                        .map_err(|_| TooLarge)?;
+                    continue;
+                }
                 SelectionRange::Lines(range) => {
                     self.catalog.ok_or(Denied)?.check(&doc)?;
                     let values = evidence::selected_lines(
@@ -250,7 +320,7 @@ impl Store {
                     )?;
                     match audience {
                         Audience::Workbench => output.serialize_element(&SelectedValues {
-                            source: item,
+                            source: Some(item),
                             values,
                         }),
                         Audience::Model => output.serialize_element(&ModelLines {
@@ -285,7 +355,7 @@ impl Store {
                 .collect();
             output
                 .serialize_element(&SelectedValues {
-                    source: item,
+                    source: Some(item),
                     values,
                 })
                 .map_err(|_| TooLarge)?;
