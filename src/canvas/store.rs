@@ -320,28 +320,32 @@ impl CanvasStore {
     /// lives on the RPC face (Task 8), not here.
     pub async fn delete(&self, id: &str) -> Result<(), CanvasError> {
         Self::checked_id(id)?;
-        let mut guard = match self.locks.lock(id, self.doc_path(id)).await {
-            Ok(guard) => guard,
-            Err(CanvasError::Internal(_)) => {
-                // The document could not be read (unparseable, over the read
-                // cap, or unreadable). It is still deletable: the lock was
-                // released by the failed read, so reacquire it before removing
-                // the tree.
-                let guard = self.locks.lock_for_delete(id, self.doc_path(id)).await?;
-                let dir = self.root.join(id);
-                tokio::fs::remove_dir_all(&dir).await.map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::NotFound {
-                        CanvasError::NotFound(format!("canvas {id}"))
-                    } else {
-                        CanvasError::Internal(format!("failed to delete corrupt canvas {id}: {e}"))
-                    }
-                })?;
-                drop(guard);
-                return Ok(());
+        let _permit = self.locks.acquire(id).await;
+        // Only the directory entry can establish the exact spelling for a
+        // corrupt or missing document. A path lookup also accepts case aliases.
+        let scan_error = |e: std::io::Error| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                CanvasError::NotFound(format!("canvas {id}"))
+            } else {
+                CanvasError::Internal(format!("failed to check canvas directory {id}: {e}"))
             }
+        };
+        let mut entries = tokio::fs::read_dir(&self.root).await.map_err(scan_error)?;
+        loop {
+            let Some(entry) = entries.next_entry().await.map_err(scan_error)? else {
+                return Err(CanvasError::NotFound(format!("canvas {id}")));
+            };
+            if entry.file_name() == id {
+                break;
+            }
+        }
+        // Explicit deletion also removes unreadable or malformed documents.
+        let missing = match super::doc_io::read(&self.doc_path(id)).await {
+            Ok(None) => true,
+            Ok(Some(_)) | Err(CanvasError::Internal(_)) => false,
             Err(error) => return Err(error),
         };
-        if guard.existing_mut().is_none() {
+        if missing {
             // No document, but the directory may still be a leftover from a
             // partial `create()` (commit failed after `create_dir_all`
             // succeeded). Sweep the directory anyway so a future

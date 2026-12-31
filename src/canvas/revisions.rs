@@ -85,7 +85,7 @@ impl History {
 #[must_use]
 pub(crate) struct PinnedRevisions {
     docs: Vec<CanvasDoc>,
-    _guards: Vec<doc_io::DocGuard>,
+    _guards: Vec<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 impl AsRef<[CanvasDoc]> for PinnedRevisions {
@@ -257,10 +257,11 @@ impl CanvasStore {
             )));
         }
         // A single lock order for all requests, even when versions interleave.
-        let mut grouped = BTreeMap::<&str, Vec<u64>>::new();
+        let mut grouped = BTreeMap::<(String, &str), Vec<u64>>::new();
         for source in sources {
             Self::checked_id(&source.canvas_id)?;
-            let revisions = grouped.entry(&source.canvas_id).or_default();
+            let key = doc_io::DocLocks::key(&source.canvas_id);
+            let revisions = grouped.entry((key, &source.canvas_id)).or_default();
             let revision = source.revision.0;
             if revision == 0 || revisions.contains(&revision) {
                 return Err(CanvasError::Invalid(
@@ -271,12 +272,16 @@ impl CanvasStore {
         }
         let mut guards = Vec::with_capacity(grouped.len());
         let mut docs = Vec::with_capacity(sources.len());
-        for (id, revisions) in grouped {
-            let mut guard = self.locks.lock(id, self.doc_path(id)).await?;
-            let current = guard
-                .existing_mut()
-                .ok_or_else(|| CanvasError::NotFound(format!("canvas {id}")))?;
-            let selected = self.history(id, current, &revisions).await?.selected;
+        // Distinct exact IDs may coexist on case-sensitive volumes. Read each
+        // separately while holding their shared lock exactly once.
+        let mut previous = None;
+        for ((key, id), revisions) in grouped {
+            if previous.as_ref() != Some(&key) {
+                guards.push(self.locks.acquire(id).await);
+                previous = Some(key);
+            }
+            let current = self.get(id).await?;
+            let selected = self.history(id, &current, &revisions).await?.selected;
             if selected.len() != revisions.len() {
                 return Err(CanvasError::NotFound(format!(
                     "missing retained revision for canvas {id}"
@@ -285,7 +290,6 @@ impl CanvasStore {
             self.verify_assets(id, &selected.iter().flat_map(references).collect())
                 .await?;
             docs.extend(selected);
-            guards.push(guard);
         }
         docs.sort_unstable_by_key(|doc| {
             sources
@@ -324,6 +328,66 @@ mod tests {
             canvas_id: id.into(),
             revision: Revision(revision),
         }
+    }
+
+    #[tokio::test]
+    async fn pin_retained_revisions_case_aliases_share_lock_but_keep_exact_ids() {
+        let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/qa/m4");
+        fs::create_dir_all(&target).unwrap();
+        let root = tempfile::tempdir_in(target).unwrap();
+        let store = CanvasStore::new(root.path().into());
+        let mut doc = store.create(None, None, None).await.unwrap();
+        let id = "Cv-Mixed";
+        let alias = "cv-mixed";
+        doc.id = id.into();
+        fs::create_dir(root.path().join(id)).unwrap();
+        fs::write(store.doc_path(id), serde_json::to_vec(&doc).unwrap()).unwrap();
+        store.retain_revision(id, 1).await.unwrap();
+        let insensitive = store.doc_path(alias).exists();
+        eprintln!("case-insensitive canvas volume: {insensitive}");
+        if !insensitive {
+            doc.id = alias.into();
+            fs::create_dir(root.path().join(alias)).unwrap();
+            fs::write(store.doc_path(alias), serde_json::to_vec(&doc).unwrap()).unwrap();
+            store.retain_revision(alias, 1).await.unwrap();
+        }
+        let both = [source(alias, 1), source(id, 1)];
+        let batch = timeout(Duration::from_secs(2), store.pin_retained_revisions(&both))
+            .await
+            .unwrap();
+        if insensitive {
+            assert!(batch.is_err());
+        } else {
+            let pinned = batch.unwrap();
+            assert_eq!(pinned.as_ref()[0].id, alias);
+            assert_eq!(pinned.as_ref()[1].id, id);
+        }
+        let held = store
+            .pin_retained_revisions(&[source(id, 1)])
+            .await
+            .unwrap();
+        assert_pending(store.apply(alias, 1, rename(), None)).await;
+        assert_pending(store.put_asset(alias, "image/png", b"alias")).await;
+        assert_pending(store.delete(alias)).await;
+        drop(held);
+        if insensitive {
+            assert!(store.apply(alias, 1, rename(), None).await.is_err());
+            assert!(store.put_asset(alias, "image/png", b"alias").await.is_err());
+            assert!(store.delete(alias).await.is_err());
+        } else {
+            store.apply(alias, 1, rename(), None).await.unwrap();
+            store.delete(alias).await.unwrap();
+        }
+        assert_eq!(store.get(id).await.unwrap().id, id);
+        store.apply(id, 1, rename(), None).await.unwrap();
+        fs::write(store.doc_path(id), b"broken").unwrap();
+        let held = store.locks.acquire(id).await;
+        assert_pending(store.delete(alias)).await;
+        drop(held);
+        assert!(store.delete(alias).await.is_err());
+        assert!(store.doc_path(id).exists());
+        store.delete(id).await.unwrap();
+        assert!(!root.path().join(id).exists());
     }
 
     #[tokio::test]
@@ -374,6 +438,27 @@ mod tests {
 
     async fn assert_pending(future: impl std::future::Future) {
         assert!(timeout(Duration::from_millis(100), future).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn pin_retained_revisions_orders_by_lock_key_before_exact_spelling() {
+        let root = tempfile::tempdir().unwrap();
+        let store = CanvasStore::new(root.path().into());
+        let id = store.create(None, None, None).await.unwrap().id;
+        store.retain_revision(&id, 1).await.unwrap();
+        // ASCII sorts Z before cv-, but its lock follows the canvas lock.
+        let last = store.locks.acquire("Z").await;
+        let sources = [source("Z", 1), source(&id, 1)];
+        let mut batch = Box::pin(store.pin_retained_revisions(&sources));
+        assert_pending(&mut batch).await;
+        assert_pending(store.locks.acquire(&id)).await;
+        drop(batch);
+        drop(
+            timeout(Duration::from_secs(2), store.locks.acquire(&id))
+                .await
+                .unwrap(),
+        );
+        drop(last);
     }
 
     #[tokio::test]
