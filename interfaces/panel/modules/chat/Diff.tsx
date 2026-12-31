@@ -91,7 +91,7 @@ export function Diff(props: { t: Translator; source: DiffSource; callKey: () => 
           </PanelSection>
         )}
       </Each>
-      <If when={full() || changes().some((change) => change.hidden > 0)}>
+      <If when={changes().length > 0 && (full() || changes().some((change) => change.hidden > 0))}>
         <PanelAction onPress={() => full.update((value) => !value)} tone="quiet" class="self-start" label={full() ? props.t("transcript.panel.show_less_diff") : props.t("transcript.panel.show_full_diff")} />
       </If>
     </View>

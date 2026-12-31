@@ -30266,3 +30266,136 @@ test("workspace evidence remembers only the confirmed catalog key and refuses a 
   await app.waitFor("Evidence unavailable. Check the original conversation.");
   expect(app.shows("let new = 42;")).toBe(false);
 });
+
+
+for (const mode of ["same", "cached", "delayed", "fresh"]) test(`workspace evidence history page ${mode}`, async () => {
+  const permissions = reviewPermissions.slice(), pending = deferredReply<void>();
+  let tail = 0;
+  const app = await openChat(reviewChat([], {
+    "chat.history": async p => {
+      const before = (p as { scrollback?: { before: string } }).scrollback?.before;
+      if (!before) tail++;
+      if (before && mode === "delayed") await pending.wait();
+      const messages = before ? reviewTurn().messages.map(m => ({ ...m, content: m.role === "assistant" ? "Old confirmed review" : m.content })) :
+        [{ role: "assistant", message_id: "s-1:50", source_seq: 50, content: "Earlier answer" },
+          ...tail > 1 ? [{ role: "assistant", message_id: "s-1:51", source_seq: 51, content: "Newest read" }] : []];
+      return { session_key: "s-1", session_instance: "one", messages,
+        scrollback: { requested_before: before ?? null, next_before: before ? null : "boundary", status: "ready" } };
+    },
+  }, permissions), { platform: "web", width: 1320, reducedMotion: true });
+  const click = mode === "fresh" ? undefined : app.press("Load older messages");
+  try {
+    if (mode === "delayed") await pending.started;
+    else if (click) { await click; await app.waitFor(reviewLabel); }
+    if (mode !== "same") {
+      permissions.pop();
+      await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+      await app.waitFor(reviewLabel, { state: "gone" });
+      permissions.push("workbench.create");
+      await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+    }
+    await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+    await app.waitFor("Newest read");
+  } finally { pending.resolve(); await click; }
+  if (mode === "fresh") await app.press("Load older messages");
+  await app.waitFor("Old confirmed review");
+  expect(app.shows(reviewLabel)).toBe(mode === "same" || mode === "fresh");
+  expect(rpcCalls(app, "workbench.create")).toBe(0);
+});
+
+for (const mode of ["same", "replace", "refresh", "save"]) test(`workspace evidence history active ${mode}`, async () => {
+  const turn = reviewTurn(), pending = deferredReply<void>();
+  let create!: ReviewCreate, instance = "one", reads = 0;
+  const app = await openChat(reviewChat([], {
+    "workbench.list": () => ({ session_instance: instance, keys: [create.document.key] }),
+    "chat.history": () => ({ session_instance: instance, session_key: "s-1", messages: instance === "one" ? turn.messages :
+      [{ role: "assistant", content: "New conversation", message_id: "s-1:7", source_seq: 7 }], total: instance === "one" ? 2 : 1 }),
+    "workbench.create": p => {
+      create = p as ReviewCreate;
+      return { request_id: create.request_id, key: create.document.key, revision: "1" };
+    },
+    "workbench.get": async () => {
+      if (++reads === 2 && mode === "refresh") await pending.wait();
+      const { key, body } = create.document;
+      return { session_instance: "one", can_edit: true, document: { key, revision: "1", body: { ...body,
+        references: body.references.map(r => ({ ...r, available: true })) } },
+        sources: [{ ...body.references[0], owner: turn.owner, changes: [turn.change] }] };
+    },
+    "workbench.apply": async p => {
+      await pending.wait();
+      return { request_id: (p as { edit: { request_id: string } }).edit.request_id, key: create.document.key, revision: "2" };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.press(reviewLabel);
+  await app.waitFor("let new = 42;");
+  if (mode === "save") await app.type("label:Review notes", "draft");
+  const save = mode === "save" ? app.press("Save inputs and layout") : undefined;
+  try {
+    if (mode === "refresh") await app.host.send("aleph.event", { topic: "workbench.changed", data: {
+      session_key: "s-1", kind: "surface", id: create.document.key.id, revision: "1" } });
+    if (save || mode === "refresh") await pending.started;
+    if (mode !== "same") instance = "two";
+    await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+    await app.waitFor(mode === "same" ? "Earlier answer" : "New conversation");
+    if (mode !== "same") await app.waitFor("Evidence unavailable. Check the original conversation.");
+  } finally { pending.resolve(); await save; }
+  if (mode !== "same") {
+    await app.waitFor("let new = 42;", { state: "gone" });
+    expect(app.shows("Save inputs and layout")).toBe(false);
+  }
+  expect(app.shows("let new = 42;")).toBe(mode === "same");
+  if (mode === "replace") {
+    await app.press("Back to catalog");
+    await app.waitFor(create.document.key.id);
+    await app.press(create.document.key.id);
+    await app.waitFor("Cannot open this resource");
+    expect(app.shows("let new = 42;")).toBe(false);
+  }
+  expect(reads).toBe(mode === "refresh" ? 2 : 1);
+});
+
+for (const mode of ["same", "added", "revision", "confirmed", "unknown"]) test(`workspace evidence history retry ${mode}`, async () => {
+  const turn = reviewTurn();
+  let changed = false, original!: ReviewCreate;
+  const app = await openChat(reviewChat([], {
+    "chat.history": () => {
+      const messages = !changed ? turn.messages : mode === "revision" ? turn.messages.map(m => ({ ...m,
+        tool_call: m.tool_call ? { ...m.tool_call, observed_through: 23, evidence_revision: "4" } : undefined,
+        content: m.role === "assistant" ? "Added result" : m.content })) : [...turn.messages,
+        ...reviewTurn("one", 12).messages.map(m => ({ ...m, content: m.role === "assistant" ? "Added result" : m.content,
+          tool_call: m.tool_call ? { ...m.tool_call, call_id: "second" } : undefined }))];
+      return { session_instance: "one", session_key: "s-1", messages, total: messages.length };
+    },
+    "workbench.create": p => { original = p as ReviewCreate; throw new Error("lost"); },
+    "workbench.receipt": () => mode === "unknown" ? undefined : mode === "confirmed" ? { request_id: original.request_id, key: original.document.key, revision: "1" } : null,
+    "workbench.get": () => ({ session_instance: "one", document: { ...original.document, revision: "1" }, sources: [] }),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.press(reviewLabel);
+  await app.waitFor("Evidence unavailable. Check the original conversation.");
+  if (mode !== "same") {
+    changed = true;
+    await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+    await app.waitFor("Added result");
+  }
+  await app.press(reviewLabel);
+  await app.waitUntil(() => rpcCalls(app, "workbench.receipt") === 1);
+  expect(rpcParams(app, "workbench.receipt")[0]).toEqual({ key: original.document.key, request_id: original.request_id });
+  if (mode === "confirmed") {
+    await app.waitUntil(() => rpcCalls(app, "workbench.get") === 1);
+    expect(rpcParams(app, "workbench.get")[0]).toMatchObject({ key: original.document.key });
+  } else {
+    await app.waitFor("Evidence unavailable. Check the original conversation.");
+    if (changed && mode !== "unknown") {
+      await app.waitFor("The evidence changed. Review the latest results before creating a new workspace.");
+      await app.waitFor("Create with updated evidence");
+    }
+  }
+  expect(rpcCalls(app, "workbench.create")).toBe(changed ? 1 : 2);
+  if (mode === "added") {
+    await app.press("Create with updated evidence");
+    await app.waitUntil(() => rpcCalls(app, "workbench.create") === 2);
+    const [first, next] = rpcParams(app, "workbench.create") as ReviewCreate[];
+    expect(next.request_id === first.request_id).toBe(false);
+    expect(next.evidence).toHaveLength(2);
+  }
+});

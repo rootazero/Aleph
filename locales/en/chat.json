@@ -871,6 +871,8 @@
     "trade_cursor_value": "Cursor value",
     "trade_cursor_price": "Cursor reference price",
     "catalog_expired": "Confirmation expired. Review again.",
+    "evidence_create_updated": "Create with updated evidence",
+    "evidence_changed": "The evidence changed. Review the latest results before creating a new workspace.",
     "evidence_missing": "Evidence unavailable. Check the original conversation.",
     "evidence_not_run": "Not run",
     "evidence_exited": "Process exited with code {code}",

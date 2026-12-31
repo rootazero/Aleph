@@ -181,7 +181,8 @@ function TranscriptItem(props: {
                 typingSpeed={props.typingSpeed} onRevealPending={props.onRevealPending} layout={props.diagram} />
             </View>
             <If when={body()?.evidence?.length ? props.results.review?.(body()!.key) : null}>{review => <View class="items-start">
-              <PanelAction tone="quiet" label={t("workbench.panel.review_code")} onPress={() => review().open()} />
+              <PanelAction tone="quiet" label={review().changed ? t("chat.panel.evidence_create_updated") : t("workbench.panel.review_code")} onPress={() => review().open()} />
+              <If when={review().changed}><Text class="text-muted-foreground">{t("chat.panel.evidence_changed")}</Text></If>
               <If when={review().failed}><Text class="text-muted-foreground">{t("chat.panel.evidence_missing")}</Text></If>
             </View>}</If>
             <If when={body()?.settled_run_id}>

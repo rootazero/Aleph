@@ -858,6 +858,8 @@
     "trade_cursor_value": "光标数值",
     "trade_cursor_price": "光标参考价",
     "catalog_expired": "确认已失效，请重新核对",
+    "evidence_create_updated": "使用最新证据创建",
+    "evidence_changed": "证据已变更。请核对最新结果后再创建工作空间。",
     "evidence_missing": "未取得证据，请查看原会话记录。",
     "evidence_not_run": "未执行",
     "evidence_exited": "进程退出码 {code}",

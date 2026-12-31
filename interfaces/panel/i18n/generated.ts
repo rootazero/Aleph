@@ -1307,6 +1307,8 @@ export type Args = {
   "chat.panel.edit_draft": undefined;
   "chat.panel.element_screenshot": undefined;
   "chat.panel.empty": undefined;
+  "chat.panel.evidence_changed": undefined;
+  "chat.panel.evidence_create_updated": undefined;
   "chat.panel.evidence_exited": { "code": string };
   "chat.panel.evidence_failed": undefined;
   "chat.panel.evidence_missing": undefined;
@@ -14392,6 +14394,20 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "No messages yet";
           case "zh-Hans": return "暂无消息";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.evidence_changed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "The evidence changed. Review the latest results before creating a new workspace.";
+          case "zh-Hans": return "证据已变更。请核对最新结果后再创建工作空间。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.evidence_create_updated":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Create with updated evidence";
+          case "zh-Hans": return "使用最新证据创建";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.evidence_exited":

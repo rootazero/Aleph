@@ -63,6 +63,7 @@ type Context = {
   session(): string | null;
   project(): string | null;
   ready(): boolean;
+  reviewInstance?(): string | undefined;
   run(): string | null;
   fullscreen(): boolean;
   team(): boolean;
@@ -401,6 +402,8 @@ export function createWorkbench(ctx: Context) {
     const slot: Opening = { scope: origin, minimum };
     const id = openingId(key);
     if (key.kind === "surface" || key.kind === "sheet" || key.kind === "document") opening.set(id, slot);
+    const evidenceInstance = key.kind === "surface" && catalogMemory(sdk, key.session, origin.project, key.id)?.evidenceInstance;
+    const evidenceReplaced = () => evidenceInstance && evidenceInstance !== ctx.reviewInstance?.();
     let data: Read | null = null;
     let status = "denied";
     try {
@@ -413,7 +416,7 @@ export function createWorkbench(ctx: Context) {
         const actual = await reopen();
         if (actual) data = { revision: actual, sheet: active };
         else status = active.status() === "denied" ? "denied" : "failed";
-      } else {
+      } else if (!evidenceReplaced()) {
         data = listed ?? await read(sdk, key, origin.project, run, !!restore || run !== undefined);
       }
       // Coalesce notifications into the existing owner. Never mount the stale first read.
@@ -452,6 +455,7 @@ export function createWorkbench(ctx: Context) {
       settle({ status: "failed" }, false);
       return;
     }
+    if (evidenceReplaced()) status = "replaced";
     const expected = link?.instance ?? restore?.instance;
     if ((link || restore) && status === "granted" && identity !== expected) status = identity ? "replaced" : "denied";
     if (status !== "granted") link?.unavailable?.();

@@ -1756,6 +1756,7 @@ for (const scenario of ["diff", "diagnostic", "verification", "other", "missing"
       const release = f.hold();
       await f.change("surface", "survey", state.revision);
       await app.waitUntil(() => reads.length === 2);
+      expect(app.shows("收起差异")).toBe(false);
       expect(app.shows("let new = 42;")).toBe(false);
       release();
       await app.waitFor("let new = 42;");

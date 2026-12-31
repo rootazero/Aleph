@@ -1621,6 +1621,8 @@
     "chat.panel.edit_draft": {},
     "chat.panel.element_screenshot": {},
     "chat.panel.empty": {},
+    "chat.panel.evidence_changed": {},
+    "chat.panel.evidence_create_updated": {},
     "chat.panel.evidence_exited": {
       "code": "string"
     },

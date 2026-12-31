@@ -130,7 +130,7 @@ type History = {
     | { status: "resync_required" | "unavailable" };
 };
 
-type HistoryRead = { history: History; reviewGrant?: string | null; grant: string | null };
+type HistoryRead = { history: History; reviewGrant: string | null; grant: string | null };
 
 type Occupancy = { used?: number; window: number };
 
@@ -295,7 +295,7 @@ export function Chat(props: {
     pendingSendEvents.set(run, { ...prior, ...event });
   };
   const workbench = createWorkbench({
-    fullTranscript: () => fullTranscript(),
+    reviewInstance, fullTranscript: () => fullTranscript(),
     sdk, t: props.t, session: () => sessionKey(), project: () => roomProjectId() ?? activeProjectId(),
     ready: () => sessionReady(), run: () => activeRun(), fullscreen: () => !!fullscreen(), team: () => !!team(),
     compact: () => horizontalSizeClass() === "compact", hidden: () => !!thoughtTarget(), editing: () => thinking.focused() && !!draft(), composing: () => composing(), dirty: () => !!draft() || attachments.files().length > 0,
@@ -957,11 +957,19 @@ export function Chat(props: {
     return sheetAvailable(sdk, key) ? JSON.stringify([endpoint, subject, sdk.generation, sdk.workspaceGeneration(),
       key, sdk.sheetGrantGeneration()]) : null;
   }
-  function bindHistoryGrant(key: string, { history, grant }: HistoryRead) {
-    const current = historyGrant(key);
+  function reviewInstance() {
+    const key = sessionKey(), history = reviewHistory();
+    return key && history && history.grant === reviewGrant(key) ? history.instance : undefined;
+  }
+  function bindHistoryGrant(key: string, { history, grant, reviewGrant: review }: HistoryRead) {
+    const current = historyGrant(key), catalog = reviewGrant(key);
     model.bindFeedbackGrant(current ?? "");
-    if (current && current === grant) return history;
-    return { ...history, messages: history.messages.map(message => ({ ...message, workspace_feedback: null })) };
+    model.bindReviewGrant(catalog ?? "");
+    const feedback = current && current === grant, evidence = catalog && catalog === review;
+    if (feedback && evidence) return history;
+    return { ...history, messages: history.messages.map(message => ({ ...message,
+      ...(!feedback && { workspace_feedback: null }), ...(!evidence && { tool_call: null }),
+    })) };
   }
   const readLatestHistory = async (key: string, room: string | null, cursor: string | null) => {
     let reserved = false;
@@ -1169,14 +1177,14 @@ export function Chat(props: {
     olderFailed.set(false);
     try {
       const room = roomProjectId();
-      const grant = historyGrant(key);
+      const grant = historyGrant(key), review = reviewGrant(key);
       const history = (await sdk.invoke("chat.history", {
         session_key: key, limit: HISTORY_LIMIT, scrollback: { before },
         ...(room ? { room_project_id: room } : {}),
       })) as History;
       if (!current() || before !== scrolling().nextBefore) return;
       if (history?.session_key !== key || !Array.isArray(history.messages)) throw new MessageError(props.t, { key: "chat.panel.history_invalid", args: undefined });
-      const snapshot = model.prependHistory(bindHistoryGrant(key, { history, grant }), before) as Snapshot | null;
+      const snapshot = model.prependHistory(bindHistoryGrant(key, { history, grant, reviewGrant: review }), before) as Snapshot | null;
       if (!snapshot) throw new MessageError(props.t, { key: "chat.panel.history_mismatch", args: undefined });
       rememberAuthors(history.messages);
       batch(() => {
@@ -3585,6 +3593,7 @@ export function Chat(props: {
   });
   const creatingReviews = new Set<string>();
   const reviewFailure = signal<string | null>(null);
+  const changedReview = signal<string | null>(null);
   function reviewEntry(key: string) {
     const row = rows.get(key)?.(), session = sessionKey(), history = reviewHistory(), owner = resultOwner();
     if (row?.kind !== "text" || row.role !== "assistant" || !row.evidence?.length || !session || !history || !owner) return null;
@@ -3601,7 +3610,7 @@ export function Chat(props: {
     if (refs.some(r => r.owner.session !== session || r.owner.run !== run) ||
       refs.reduce((n, r) => n + r.roles.length, 0) > 255) return null;
     const id = JSON.stringify([owner, epoch, history.instance, run]);
-    return { failed: reviewFailure() === id, async open() {
+    return { failed: reviewFailure() === id, changed: changedReview() === id, async open() {
       const revision = draftRevision, files = attachments.files();
       const current = () => {
         const latest = reviewTurns().get(run);
@@ -3612,10 +3621,16 @@ export function Chat(props: {
       creatingReviews.add(id);
       const project = workbench.scope()!.project, navigation = workbench.navigation(true);
       reviewFailure.set(null);
+      changedReview.set(null);
       try {
         const target = await reviewKey(sdk, session, history.instance, project, run, refs, props.t("workbench.panel.review_notes"),
           () => current() && navigation === workbench.navigation());
         if (!target || !current() || navigation !== workbench.navigation()) return;
+        if (target === "changed") {
+          changedReview.set(id);
+          reviewFailure.set(id);
+          return;
+        }
         const slot = catalogMemory(sdk, session, project, target.id);
         if (!slot) return;
         slot.view = "catalog";
@@ -4106,7 +4121,7 @@ export function Chat(props: {
       </View>
       </PanelBleed>} render={{
         context: () => contextPanel(),
-        catalog: () => <CatalogPanel splitAt={diff.splitAt} openResult={workbench.openResult} setTitle={workbench.editorTitle.set} interact={workbench.interact} t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
+        catalog: () => <CatalogPanel reviewInstance={reviewInstance} splitAt={diff.splitAt} openResult={workbench.openResult} setTitle={workbench.editorTitle.set} interact={workbench.interact} t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
           catalog={workbench.catalog()} project={workbench.scope()?.project}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("catalog")}
           modelOverride={selectedModelOverride} agentBinding={() => projectConversation() ? null : binding()}

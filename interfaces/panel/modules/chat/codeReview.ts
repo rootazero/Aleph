@@ -23,7 +23,12 @@ function request(session: string, session_instance: string, refs: CodeReference[
   return { session_instance, request_id: newIdempotencyKey(), document: { key, revision: "0", body }, evidence: refs.map(r => r.owner) };
 }
 
-export type CodeReview = { create: ReturnType<typeof request>; confirmed?: boolean; pending?: boolean };
+function evidenceSignature(refs: CodeReference[]) {
+  return JSON.stringify(refs.map(({ owner, revision, roles }) =>
+    JSON.stringify([owner.session, owner.run, owner.message, owner.call, revision, [...roles].sort()])).sort());
+}
+
+export type CodeReview = { signature: string; create: ReturnType<typeof request>; confirmed?: boolean; pending?: boolean };
 
 export async function reviewKey(sdk: PanelSdk, session: string, instance: string, project: string, run: string,
   refs: CodeReference[], label: string, current: () => boolean) {
@@ -33,7 +38,8 @@ export async function reviewKey(sdk: PanelSdk, session: string, instance: string
   slot.view = "catalog";
   // Keep the exact request across remounts and uncertain replies. Only Core confirms creation.
   const retry = !!slot.codeReview;
-  const review: CodeReview = slot.codeReview ??= { create: request(session, instance, refs, label) };
+  const signature = evidenceSignature(refs);
+  const review: CodeReview = slot.codeReview ??= { signature, create: request(session, instance, refs, label) };
   const { create } = review, { key } = create.document;
   if (review.pending) return;
   if (review.confirmed) return key;
@@ -41,7 +47,11 @@ export async function reviewKey(sdk: PanelSdk, session: string, instance: string
   try {
     const prior = retry ? await sdk.invokeOnConnection("workbench.receipt", { key, request_id: create.request_id }) : null;
     if (!current() || slot.codeReview !== review) return;
-    const receipt = (prior ?? await sdk.invokeOnConnection("workbench.create", create)) as {
+    if (prior === null && signature !== review.signature) {
+      slot.codeReview = undefined;
+      return "changed";
+    }
+    const receipt = (prior === null ? await sdk.invokeOnConnection("workbench.create", create) : prior) as {
       key: CatalogKey; request_id: string; revision: string };
     if (!current() || slot.codeReview !== review) return;
     if (!receipt?.key || !sameResource(receipt.key, key) || receipt.request_id !== create.request_id ||

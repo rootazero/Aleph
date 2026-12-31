@@ -150,7 +150,7 @@ export function catalogMemory(sdk: PanelSdk, session: string, project: string | 
 }
 
 export type CompositionOrigin = { key: Key; unavailable(revision?: string): void };
-type PanelProps = { splitAt(width: number): boolean; openResult(link: ResultLink & { composition: CompositionOrigin }): void; setTitle?(read: () => string): void; interact?(): void; catalog?: CatalogRead; project?: string; t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
+type PanelProps = { reviewInstance?(): string | undefined; splitAt(width: number): boolean; openResult(link: ResultLink & { composition: CompositionOrigin }): void; setTitle?(read: () => string): void; interact?(): void; catalog?: CatalogRead; project?: string; t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
   modelOverride(): CatalogSend["model_override"];
   agentBinding?(): CatalogSend["binding"];
   send(request: CatalogSend, recovery: boolean): Promise<string> };
@@ -174,11 +174,19 @@ export function CatalogPanel(props: PanelProps) {
       <PanelAction label={props.t("chat.panel.catalog_refresh")} onPress={() => void list()} />
       <Each of={keys()} key={key => key.id}>{key => <PanelAction label={key().id} onPress={() => props.open(key())} />}</Each>
     </If>
-    <Each of={props.id ? [props.id] : []} key={id => id}>{id => <CatalogEditor panel={props} id={id()} />}</Each>
+    <Each of={props.id ? [props.id] : []} key={id => id}>{id => {
+      const instance = catalogMemory(sdk, session, props.project, id())?.evidenceInstance;
+      const grant = instance && sdk.catalogGrantGeneration();
+      const authorized = () => !instance || (instance === props.reviewInstance?.() && grant === sdk.catalogGrantGeneration());
+      return <If when={authorized()} else={<View class="gap-2">
+        <PanelAction label={props.t("chat.panel.catalog_back")} onPress={() => props.directory()} />
+        <Text class="text-foreground">{props.t("chat.panel.evidence_missing")}</Text>
+      </View>}><CatalogEditor panel={props} id={id()} evidenceInstance={instance} authorized={authorized} /></If>;
+    }}</Each>
   </View></Scroll>;
 }
 
-function CatalogEditor(props: { panel: PanelProps; id: string }) {
+function CatalogEditor(props: { panel: PanelProps; id: string; evidenceInstance?: string; authorized(): boolean }) {
   const { sdk, session } = props.panel;
   const key: Key = { session, kind: "surface", id: props.id };
   const generation = sdk.workspaceGeneration();
@@ -213,9 +221,8 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
   }
   let frame: number | undefined;
   const scheduled: Change[] = [];
-  const evidenceInstance = catalogMemory(sdk, session, project, key.id)?.evidenceInstance;
-  const grant = evidenceInstance && sdk.catalogGrantGeneration();
-  const current = () => (!evidenceInstance || (grant === sdk.catalogGrantGeneration() && reviewAllowed(sdk, session))) &&
+  const evidenceInstance = props.evidenceInstance;
+  const current = () => props.authorized() && (!evidenceInstance || reviewAllowed(sdk, session)) &&
     !closed && project === props.panel.project && connection === sdk.connectionScope() && sdk.active() && sdk.workspaceGeneration() === generation && !!subject &&
     sdk.connection().state === "connected" && sdk.connection().subject === subject && sdk.connection().endpoint === endpoint &&
     sdk.workspaceViews().some(v => v.id === "catalog" && v.status === "enabled" && (!v.room || v.room.sessionKey === session)) &&

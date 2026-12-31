@@ -2029,3 +2029,19 @@ fn history_evidence_uses_gateway_canonical_session_only_for_its_own_rows() {
         }
     }
 }
+
+#[test]
+fn history_evidence_grant_suspends_references_without_resetting_watermarks() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    model.bind_review_grant("first".into());
+    model.replace_history(evidence_snapshot(14, false), Value::Null);
+    model.bind_review_grant("first".into());
+    assert!(model.snapshot()["rows"][0]["evidence"].is_array());
+    model.bind_review_grant("second".into());
+    assert!(model.snapshot()["rows"][0]["evidence"].is_null());
+    model.replace_history(evidence_snapshot(12, false), Value::Null);
+    assert!(model.snapshot()["rows"][0]["evidence"].is_null());
+    model.replace_history(evidence_snapshot(14, false), Value::Null);
+    assert!(model.snapshot()["rows"][0]["evidence"].is_array());
+}

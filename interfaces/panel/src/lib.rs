@@ -209,6 +209,11 @@ impl ChatModel {
         self.state.resume_composing()
     }
 
+    /// Binds cached evidence to the catalog grant before merging a history page.
+    pub fn bind_review_grant(&mut self, grant: String) {
+        self.state.bind_review_grant(grant);
+    }
+
     /// Binds cached selection notes to the shell grant before merging a history page.
     pub fn bind_feedback_grant(&mut self, grant: String) {
         self.state.bind_feedback_grant(grant);

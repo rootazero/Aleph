@@ -49,6 +49,7 @@ pub struct ChatState {
     committed: Vec<Message>,
     evidence: evidence::Evidence,
     feedback_grant: String,
+    review_grant: String,
     replay: HashMap<String, ReplayDetail>,
     scrollback: Option<ScrollbackPage>,
     needs_latest: bool,
@@ -763,6 +764,17 @@ impl ChatState {
             self.finish_patch(&mut patch);
         }
         self.encode_patch(patch)
+    }
+
+    /// Keep observation watermarks, but require fresh evidence for the new grant.
+    pub fn bind_review_grant(&mut self, grant: String) {
+        if self.review_grant != grant {
+            self.evidence.suspend();
+            for message in &mut self.committed {
+                message.evidence_call = None;
+            }
+            self.review_grant = grant;
+        }
     }
 
     /// A new grant may reuse the transcript window, but never its selection notes.
