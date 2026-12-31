@@ -338,14 +338,29 @@ class SheetFeedbackTest(unittest.TestCase):
             payload = dict(ticket='SENSITIVE_SENTINEL')
             run.update(changes=[payload], events=[payload], receipts=[payload])
             raise ValueError('SENSITIVE_SENTINEL')
-        with TemporaryDirectory() as temp, patch.object(qa, 'QA', Path(temp)), patch.object(qa, 'exercise', fail), \
+        with TemporaryDirectory() as temp, patch.object(qa, 'QA', Path(temp).resolve()), \
+                patch.object(qa, 'exercise', side_effect=fail) as exercise, \
                 patch('sys.platform', 'darwin'), patch('sys.argv', ['chat_answer.py', '--archive', '.', '--host', 'web',
                                                                    '--version', '2', '--sheet-feedback']):
             with patch('builtins.print'), self.assertRaises(RuntimeError):
                 qa.main()
+            exercise.assert_called_once()
             report, = Path(temp).rglob('report.json')
             self.assertNotIn('SENSITIVE_SENTINEL', report.read_text())
             self.assertFalse(json.loads(report.read_text())['passed'])
+
+    def test_sheet_feedback_rejects_redirected_output_directory(self):
+        with TemporaryDirectory() as temp, patch.object(qa, 'QA', Path(temp).resolve()), \
+                patch.object(qa, 'exercise') as exercise, patch('sys.platform', 'darwin'), \
+                patch('sys.argv', ['chat_answer.py', '--archive', '.', '--host', 'web',
+                                   '--version', '2', '--sheet-feedback']):
+            target = qa.QA / 'redirected'
+            target.mkdir()
+            (qa.QA / 'm2').symlink_to(target, target_is_directory=True)
+            with self.assertRaisesRegex(feedback.CheckFailed, '输出目录不得重定向'):
+                qa.main()
+            exercise.assert_not_called()
+            self.assertEqual(list(target.iterdir()), [])
 
     def test_history_requires_original_answer_selection_and_no_values(self):
         original = tools(26) + [dict(role='assistant', content=qa.MARKDOWN, answer=dict(revision='2'))]

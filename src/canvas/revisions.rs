@@ -1070,6 +1070,15 @@ mod tests {
         assert!(store.retained_revision(id, 2).await.is_err());
     }
 
+    fn backdate_asset(path: &std::path::Path) {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(7200))
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn retained_image_survives_expiry_and_is_verified_on_both_paths() {
         let root = tempfile::tempdir().unwrap();
@@ -1105,10 +1114,7 @@ mod tests {
         assert!(store.retain_revision(id, 2).await.is_err());
         fs::write(&path, b"old").unwrap();
         let selected = store.retain_revision(id, 2).await.unwrap();
-        fs::File::open(&path)
-            .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(7200))
-            .unwrap();
+        backdate_asset(&path);
         store
             .apply(
                 id,
@@ -1130,10 +1136,7 @@ mod tests {
         let next = store.retain_revision(id, 3).await.unwrap();
         let orphan = store.put_asset(id, "image/png", b"unused").await.unwrap();
         let unused = path.with_file_name(orphan);
-        fs::File::open(&unused)
-            .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(7200))
-            .unwrap();
+        backdate_asset(&unused);
         store.apply(id, 3, rename(), None).await.unwrap();
         assert!(!unused.exists());
         assert_eq!(fs::read(&path).unwrap(), b"old");
@@ -1167,10 +1170,7 @@ mod tests {
         let id = &store.create(None, None, None).await.unwrap().id;
         let asset = store.put_asset(id, "image/png", b"old").await.unwrap();
         let path = root.path().join(id).join("assets").join(asset);
-        fs::File::open(&path)
-            .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(7200))
-            .unwrap();
+        backdate_asset(&path);
         store.retain_revision(id, 1).await.unwrap();
         let file = fs::read_dir(root.path().join(id).join("revisions"))
             .unwrap()
