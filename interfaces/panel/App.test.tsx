@@ -46,7 +46,7 @@ const COMMUNITY_TAB = {
 const OVERVIEW_LAYOUT = JSON.stringify({
   version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" },
 });
-const openPanel = (options: OpenOptions) => open("./App.tsx", {
+const openPanel = (options: OpenOptions, entry = "./App.tsx") => open(entry, {
   platform: "macos", width: 1024, height: 768,
   storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT },
   ...options,
@@ -18516,8 +18516,8 @@ test("Chat Design releases a reopened viewer received after leaving Chat", async
     .toEqual([{ action: "close", viewer_id: "late" }]);
 });
 
-async function openChat(handlers: ReturnType<typeof gateway>, options: Partial<OpenOptions> = {}) {
-  const app = await openPanel({ ...options, host: { handlers } });
+async function openChat(handlers: ReturnType<typeof gateway>, options: Partial<OpenOptions> = {}, entry?: string) {
+  const app = await openPanel({ ...options, host: { handlers } }, entry);
   await openModuleTab(app, "Sessions");
   await app.press("label:Open chat Release notes");
   await app.waitFor("Earlier answer");
@@ -29022,6 +29022,7 @@ const sheetRecoveryScenarios = [
 ];
 for (const legacyHistory of [false, true]) for (const scenario of legacyHistory ? [
   ...sheetRecoveryScenarios, "reopen same", "reopen replaced", "reopen revoked", "ordinary pending", "late reopen",
+  "reopen pending file", "reopen pending text", "reopen capacity", "reopen queue", "reopen encoding", "reopen removal", "late agent",
   "late note", "changed instance", "unknown", "new session", "revoked", "mixed", "late success",
   "changed project", "new text", "remove", "missing", "late project", "late revoked", "late switch replaced", "refreshed history",
 ] : sheetRecoveryScenarios) test(`sheet selection protects draft · ${scenario}${legacyHistory && sheetRecoveryScenarios.includes(scenario) ? " · legacy history" : ""}`, async () => {
@@ -29031,12 +29032,21 @@ for (const legacyHistory of [false, true]) for (const scenario of legacyHistory 
   const pending = deferredReply<void>(), directory = deferredReply<void>();
   const switching = scenario.startsWith("late switch");
   let reopening = false;
+  const recovered = JSON.stringify({ message: "Queued words", attachments: [{ name: "queued.txt", mime_type: "text/plain", data: "QUI=" }] });
   const paths = workspacePaths.slice();
   const handlers = projectedChat(paths, {
     ...(!legacyHistory && { "chat.history": () => ({ session_key: "s-1", session_instance: "one",
       messages: [{ role: "assistant", content: "Earlier answer", message_id: "s-1:1" }], total: 1 }) }),
+    ...((scenario === "reopen queue" || scenario === "late agent") && {
+      "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", message_id: "s-1:1" }], total: 1,
+        ...(scenario === "late agent" && { session: { agent_binding: { agent_id: reopening ? "reviewer" : "main", revision: reopening ? 2 : 1 } } }),
+        queue_controls: true, recoverable_drafts: reopening && scenario === "reopen queue" ?
+          [{ run_id: "queued", recovery_id: "recover-queued", byte_len: recovered.length }] : [] }),
+      "chat.queue.recovery.read": () => ({ offset: 0, data_base64: btoa(recovered), next_offset: null }),
+      "chat.queue.recovery.ack": () => ({ status: "acknowledged" }),
+    }),
     "workbench.list": async () => {
-      if (reopening) await directory.wait();
+      if (reopening && scenario !== "late agent") await directory.wait();
       return { session_instance: instance, keys: [key] };
     },
     "workbench.get": async () => {
@@ -29050,7 +29060,9 @@ for (const legacyHistory of [false, true]) for (const scenario of legacyHistory 
   const unsupported = "This service does not support sheet selections. Your draft was kept. Remove the selection to send the message.";
   const refused = { error: { code: -32602, message: "Workspace selection unavailable or expired" } };
   let sends = 0;
+  const delayedRead = scenario === "reopen encoding" || scenario === "reopen removal";
   const app = await openChat({ ...handlers, "aleph.rpc": async (call: { method: string; params: unknown }) => {
+    if (call.method === "test.readAttachment") { await pending.wait(); return { result: null }; }
     if (call.method === "panel.capabilities.snapshot" && project) {
       const response = await base(call);
       if (!response.result || typeof response.result !== "object") return response;
@@ -29075,7 +29087,8 @@ for (const legacyHistory of [false, true]) for (const scenario of legacyHistory 
       return refused;
     }
     return base(call);
-  } }, { platform: "web", width: 1320, height: 844, reducedMotion: true });
+  } }, { platform: "web", width: 1320, height: 844, reducedMotion: true },
+    delayedRead ? "./modules/chat/DelayedAttachmentApp.tsx" : undefined);
   await app.type("label:Message", "Unsent");
   async function refreshWithoutDirectory() {
     const lists = rpcCalls(app, "workbench.list");
@@ -29170,6 +29183,21 @@ for (const legacyHistory of [false, true]) for (const scenario of legacyHistory 
       if (delay) {
         await app.press(remove);
         await app.waitFor(remove, { state: "gone" });
+      } else if (scenario === "late agent") {
+        await app.press("label:Start new conversation");
+        reopening = true;
+        const lists = rpcCalls(app, "workbench.list");
+        await app.press("label:Open chat Release notes");
+        await app.waitFor("Earlier answer");
+        await app.wait(250);
+        expect(rpcCalls(app, "workbench.list")).toBe(lists);
+        expect(app.shows(remove)).toBe(false);
+        let limit = 0;
+        app.onPick(request => { limit = request.limit; return []; });
+        await app.press("label:Attach files");
+        await app.waitUntil(() => limit > 0);
+        expect(limit).toBe(10);
+        return;
       } else if (scenario === "late reopen") {
         await app.press("label:Start new conversation");
         await app.press("label:Open chat Release notes");
@@ -29314,7 +29342,7 @@ for (const legacyHistory of [false, true]) for (const scenario of legacyHistory 
   if (scenario.startsWith("reopen ")) {
     await app.waitFor(remove);
     await app.press("label:Start new conversation");
-    if (scenario === "reopen replaced") instance = "two";
+    if (scenario !== "reopen same" && scenario !== "reopen revoked" && scenario !== "reopen pending file") instance = "two";
     if (scenario === "reopen revoked") {
       const removed = paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
       await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
@@ -29332,19 +29360,71 @@ for (const legacyHistory of [false, true]) for (const scenario of legacyHistory 
       expect(app.shows(remove)).toBe(false);
       expect(app.enabled("Send")).toBe(false);
       expect(sends).toBe(1);
+      if (scenario === "reopen pending file") {
+        let limit = 0;
+        app.onPick(request => {
+          limit = request.limit;
+          return [{ name: "pending.txt", type: "text/plain", data: new Uint8Array([65]) }];
+        });
+        await app.press("label:Attach files");
+        await app.waitFor("label:Remove pending.txt");
+        expect(limit).toBe(10);
+      }
+      if (scenario === "reopen pending text") await app.type("label:Message", "Fresh");
     } finally { directory.resolve(); }
     await app.wait(250);
     expect(rpcCalls(app, "workbench.list")).toBe(lists + (reopening ? 1 : 0));
     await refreshWithoutDirectory();
+    if (scenario.startsWith("reopen pending ")) {
+      expect(app.shows(remove)).toBe(false);
+      expect(app.value("label:Message")).toBe(scenario === "reopen pending text" ? "Fresh" : "");
+      expect(app.shows("label:Remove pending.txt")).toBe(scenario === "reopen pending file");
+      return;
+    }
     if (scenario === "reopen same") {
       await app.waitFor(remove);
       expect(app.value("label:Message")).toBe("Unsent\nReview");
     } else {
       expect(app.shows(remove)).toBe(false);
       expect(app.value("label:Message")).toBe("");
+      if (scenario === "reopen queue") {
+        await app.press("Recover draft");
+        await app.waitFor("label:Remove queued.txt");
+        expect(app.value("label:Message")).toBe("Queued words");
+        expect(rpcCalls(app, "chat.queue.recovery.ack")).toBe(1);
+        return;
+      }
       await app.type("label:Message", "Fresh");
-      await app.press("Send");
-      await app.waitFor("Stop");
+      if (scenario === "reopen capacity" || delayedRead) {
+        const count = scenario === "reopen capacity" ? 10 : 1;
+        app.onPick(() => Array.from({ length: count }, (_, index) => ({
+          name: `note-${index + 1}.txt`, type: "text/plain", data: new Uint8Array([65]),
+        })));
+        await app.press("label:Attach files");
+        await app.waitFor("label:Remove note-1.txt");
+        if (count === 10) {
+          await app.scroll("label:Remove note-1.txt", 800);
+          await app.waitFor("label:Remove note-10.txt");
+          return;
+        }
+        try {
+          await app.press("Send");
+          await app.waitUntil(() => pending.hasStarted());
+          await refreshWithoutDirectory();
+          if (scenario === "reopen removal") await app.press("label:Remove note-1.txt");
+        } finally { pending.resolve(); }
+        if (scenario === "reopen removal") {
+          await app.wait(300);
+          expect(sends).toBe(1);
+          expect(app.value("label:Message")).toBe("Fresh");
+          return;
+        }
+        await app.waitFor("Stop");
+        expect(rpcParams(app, "chat.send")[1].attachments).toEqual([{ name: "note-1.txt", mime_type: "text/plain", data: "QQ==" }]);
+      } else {
+        await app.press("Send");
+        await app.waitFor("Stop");
+      }
       expect(rpcParams(app, "chat.send")[1].message).toBe("Fresh");
       return;
     }

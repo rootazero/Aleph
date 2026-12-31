@@ -488,7 +488,11 @@ export function Chat(props: {
   const draft: Signal<string> = Object.assign(
     () => confirmedFeedback(draftOwner()) ? draftText() : "",
     {
-      set: (text: string) => batch(() => { draftOwner.set(undefined); draftText.set(text); }),
+      set: (text: string) => batch(() => {
+        discardRecovery(owner => !confirmedFeedback(owner));
+        draftOwner.set(undefined);
+        draftText.set(text);
+      }),
       update: (change: (value: string) => string) => draft.set(change(draft())),
     },
   );
@@ -500,12 +504,21 @@ export function Chat(props: {
   }
   const dismissedCommandDraft = signal<string | null>(null);
   const attachmentLimit = { key: "chat_shell.attachment_limit", args: undefined } as const;
-  const retainedAttachments = createDraftAttachments(sdk.active, undefined, () => sdk.chatAttachmentReservations?.(sessionKey()) ?? []);
-  const attachments = { ...retainedAttachments, files: computed(() => {
-    const files = retainedAttachments.files();
-    const visible = (file: DraftFile) => !("selection" in file) || confirmedFeedback(file.recoveryOwner);
-    return files.every(visible) ? files : files.filter(visible);
-  }) };
+  const attachments = createDraftAttachments(sdk.active, undefined,
+    () => sdk.chatAttachmentReservations?.(sessionKey()) ?? [],
+    file => !("selection" in file) || confirmedFeedback(file.recoveryOwner),
+    () => { if (!confirmedFeedback(draftOwner())) restoreComposerText(null); });
+  // Discard only the original recovery. A pending picker and later edits belong to the current draft.
+  function discardRecovery(discard: (owner: string) => boolean) {
+    const owner = draftOwner();
+    if (owner && discard(owner)) restoreComposerText(null);
+    const retained = attachments.retained();
+    const keep = retained.filter(file => !("selection" in file && file.recoveryOwner && discard(file.recoveryOwner)));
+    if (keep.length !== retained.length) attachments.retained.set(keep);
+  }
+  function discardOtherInstances(instance: string) {
+    discardRecovery(owner => JSON.parse(owner)[1] !== instance);
+  }
   const draftSelection = signal(0);
   let observedSession = sessionKey();
   let observedComposer = sdk.chatComposer(observedSession);
@@ -535,7 +548,7 @@ export function Chat(props: {
   const draftTarget = signal<AgentBinding | null>(observedComposer?.binding ?? null);
   const rememberComposer = (key: string | null) => {
     sdk.rememberChatComposer(key, {
-      text: draftText(), textOwner: draftOwner(), files: retainedAttachments.files(), selectedCommand,
+      text: draftText(), textOwner: draftOwner(), files: attachments.retained(), selectedCommand,
       binding: desktopHost && key && !projectConversation() && (draftText() || attachments.files().length)
         ? draftTarget() ?? binding() : null,
       ...(key === null ? { firstTurn: { agent: newChatAgent(), mode: sessionMode(), tier: draftTier()?.value ?? null, directory: initialDirectory() } } : {}),
@@ -568,7 +581,7 @@ export function Chat(props: {
         if (retained.transferred && retained.transferFiles) attachments.transfer(retained.transferFiles);
         else {
           const files = retained.files as DraftFile[];
-          for (const file of untracked(retainedAttachments.files)) {
+          for (const file of untracked(attachments.retained)) {
             if (isWorkspaceSelection(file) && !files.some(item => item.id === file.id)) attachments.remove(file.id);
           }
           attachments.restoreSubmitted(files);
@@ -983,6 +996,7 @@ export function Chat(props: {
     if (!chat || chat.key !== sessionKey() || chat.instance !== undefined) return;
     const grant = historyGrant(chat.key);
     if (grant && (chat.sheetInstance !== sheetInstance || chat.grant !== grant)) {
+      discardOtherInstances(sheetInstance);
       chatInstance.set({ ...chat, sheetInstance, grant });
     }
   }
@@ -1119,6 +1133,7 @@ export function Chat(props: {
       const chat = { key, instance: read.history.session_instance, grant: read.grant,
         sheetInstance: read.history.session_instance === undefined && historyReady() && !recovering() &&
           previousChat?.key === key && read.grant && previousChat.grant === read.grant ? previousChat.sheetInstance : undefined };
+      if (chat.instance) discardOtherInstances(chat.instance);
       chatInstance.set(chat);
       reviewHistory.set(read.reviewGrant && read.history.session_instance && read.reviewGrant === reviewGrant(key)
         ? { grant: read.reviewGrant, instance: read.history.session_instance } : null);
@@ -2161,7 +2176,7 @@ export function Chat(props: {
     return eligible(composer?.textOwner) || composer?.failedFeedback?.some(item => eligible(item.textOwner)) ||
         (composer?.files as DraftFile[] | undefined)?.some(file => "selection" in file && eligible(file.recoveryOwner)) ||
         eligible(sdk.feedbackRequest(key)?.textOwner) || sdk.chatAttachmentReservations?.(key).some(file =>
-          "selection" in file && isSheetSelection(file) && file.owner === sheetOwner());
+          "selection" in file && isSheetSelection(file) && file.owner === sheetOwner() && eligible(file.recoveryOwner));
   }
   const failedFeedback = () => sdk.chatComposer(sessionKey())?.failedFeedback?.find(request =>
     request.textOwner === feedbackTextOwner() && (!("files" in request) || feedbackMatches(request)));
@@ -2185,7 +2200,11 @@ export function Chat(props: {
     if (queueMode === "force_insert" && !canForceInsert()) return "refused";
     if (queueMode ? !key || !canQueue() : !canSend()) return "refused";
     const originalFiles = attachments.files();
-    const submittedFiles = preserveDraft ? [] : [...attachments.files()];
+    const filesUnchanged = () => {
+      const current = attachments.files();
+      return current.length === originalFiles.length && current.every((file, index) => file === originalFiles[index]);
+    };
+    const submittedFiles = preserveDraft ? [] : [...originalFiles];
     const design = !canvasAttachments && submittedFiles.some(isDesignSelection);
     if (design && (submittedFiles.length !== 1 || text !== draft() || queueMode || taskId || text.trimStart().startsWith("/"))) {
       notice.set({ key: "workbench.panel.selection_separate", args: undefined });
@@ -2263,7 +2282,7 @@ export function Chat(props: {
         for (const file of submittedFiles) {
           if ("selection" in file && !await currentSelection(file)) {
             lease.finish("refused");
-            if (!sendIsStale() && originalFiles === attachments.files()) {
+            if (!sendIsStale() && filesUnchanged()) {
               if (!selection) attachments.remove(file.id);
               notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
             }
@@ -2271,7 +2290,7 @@ export function Chat(props: {
           }
         }
         const payload = feedback || design ? [] : await attachments.payload(submittedFiles);
-        if (!attachments.active() || sendIsStale() || originalFiles !== attachments.files() || submittedRevision !== draftRevision || !directoryUnchanged()) {
+        if (!attachments.active() || sendIsStale() || !filesUnchanged() || submittedRevision !== draftRevision || !directoryUnchanged()) {
           lease.finish("refused");
           return "refused";
         }

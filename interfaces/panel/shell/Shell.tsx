@@ -871,7 +871,9 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
             clearedAttachmentRevision = current.attachmentRevision;
             if (submitted.feedback) {
               sends.dispatchFeedback(id);
-              chatSendFiles.set(key, submitted.files);
+              const recoveryOwner = submitted.feedback.textOwner;
+              chatSendFiles.set(key, submitted.files.map(file => "selection" in file && recoveryOwner
+                ? { ...file, recoveryOwner } : file));
             }
             chatComposers.set(key, { ...current, text: "", textOwner: undefined, revision: clearRevision,
               files: submitted.feedback ? [] : current.files });

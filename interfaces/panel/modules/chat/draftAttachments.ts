@@ -1,4 +1,4 @@
-import { cleanup, Picker, signal, untracked } from "nsh";
+import { cleanup, computed, Picker, signal, untracked } from "nsh";
 import { appendFeedback, type SelectionFeedback } from "./workspaceReferences";
 import type { DesignCapture } from "./DesignPreview";
 
@@ -90,15 +90,26 @@ let nextId = 0;
 export function createDraftAttachments(active: () => boolean,
   pickFiles: typeof Picker.pickFiles = (options) => Picker.pickFiles(options),
   reserved: () => DraftFile[] = () => [],
+  visible: (file: DraftFile) => boolean = () => true,
+  onEdit: () => void = () => {},
 ) {
-  const files = signal<DraftFile[]>([]);
+  const retained = signal<DraftFile[]>([]);
+  const files = computed(() => {
+    const entries = retained();
+    return entries.every(visible) ? entries : entries.filter(visible);
+  });
+  function edit(next: DraftFile[]) {
+    onEdit();
+    retained.set(next);
+  }
   const picking = signal(false);
   const error = signal<string | null>(null);
   let generation = 0;
   let disposed = false;
   const transfers = new Map<number, { files: DraftFile[]; receive(files: DraftFile[]): void }>();
   const isCurrent = () => !disposed && active();
-  const occupied = (entries: DraftFile[]) => [...entries, ...reserved().filter((entry) => !entries.some((file) => file.id === entry.id))];
+  const occupied = (entries: DraftFile[]) => [...entries, ...reserved().filter(entry =>
+    visible(entry) && !entries.some(file => file.id === entry.id))];
   const remainingCount = (entries: DraftFile[]) => MAX_ATTACHMENT_COUNT - occupied(entries).length;
   const remainingBytes = (entries: DraftFile[]) => MAX_ATTACHMENT_BYTES -
     occupied(entries).reduce((total, entry) => total + attachmentBytes(entry), 0);
@@ -108,7 +119,7 @@ export function createDraftAttachments(active: () => boolean,
     ++generation;
     // Restored entries keep their ids, so later picks must not reuse one.
     for (const entry of next) if (entry.id > nextId) nextId = entry.id;
-    files.set(next);
+    retained.set(next);
     error.set(null);
   }
 
@@ -142,7 +153,7 @@ export function createDraftAttachments(active: () => boolean,
         added.push({ id: ++nextId, file });
       }
       if (transferred) { transferred.receive(added); return; }
-      if (added.length) files.set([...current, ...added]);
+      if (added.length) edit([...current, ...added]);
       if (omitted) error.set(ATTACHMENT_LIMIT_ERROR);
     } catch {
       if (isCurrent() && started === generation) error.set("Could not open the file picker.");
@@ -153,15 +164,15 @@ export function createDraftAttachments(active: () => boolean,
   }
 
   return {
-    files, error, picking, clear, replace, choose, active: isCurrent,
+    files, retained, error, picking, clear, replace, choose, active: isCurrent,
     transfer: (receive: (files: DraftFile[]) => void) => untracked(() => {
       if (picking()) transfers.set(generation, { files: files(), receive });
       replace([]);
     }),
     restoreSubmitted: (restored: DraftFile[]) => untracked(() => {
-      const current = files();
+      const current = retained();
       const missing = restored.filter((entry) => !current.some((file) => file.id === entry.id));
-      if (missing.length) files.set([...current, ...missing]);
+      if (missing.length) retained.set([...current, ...missing]);
     }),
     available: () => remainingCount(files()) > 0 && remainingBytes(files()) > 0,
     capacity: () => remainingCount(files()) > 0 ? remainingBytes(files()) : -1,
@@ -169,19 +180,19 @@ export function createDraftAttachments(active: () => boolean,
       if (!isCurrent() || picking() || files().length) return false;
       const sizes = payloads.map(payload => atob(payload.data).length);
       if (payloads.length > remainingCount([]) || sizes.reduce((total, size) => total + size, 0) > remainingBytes([])) return false;
-      files.set(payloads.map((encoded, index) => ({ id: ++nextId, encoded, size: sizes[index] })));
+      edit(payloads.map((encoded, index) => ({ id: ++nextId, encoded, size: sizes[index] })));
       return true;
     },
     addEncoded(encoded: DraftPayload, size: number) {
       const saved = files();
       if (!isCurrent() || picking() || remainingCount(saved) <= 0 || size > remainingBytes(saved)) return false;
-      files.set([...saved, { id: ++nextId, encoded, size }]);
+      edit([...saved, { id: ++nextId, encoded, size }]);
       return true;
     },
     addSelection(selection: Omit<SelectionFeedback, "note">, owner: string) {
       const saved = files();
       if (!isCurrent() || picking() || remainingCount(saved) <= 0) return false;
-      files.set([...saved, { id: ++nextId, selection, owner }]);
+      edit([...saved, { id: ++nextId, selection, owner }]);
       return true;
     },
     addDesignCapture(capture: DesignCapture, view: "browser" | "design", owner: string) {
@@ -189,11 +200,11 @@ export function createDraftAttachments(active: () => boolean,
       const saved = files();
       if (!isCurrent() || picking() || remainingCount(saved) <= 0 || attachmentBytes(entry) > remainingBytes(saved)) return false;
       ++nextId;
-      files.set([...saved, entry]);
+      edit([...saved, entry]);
       return true;
     },
     remove: (id: number) => {
-      files.set(files().filter((entry) => entry.id !== id));
+      retained.set(retained().filter((entry) => entry.id !== id));
       error.set(null);
     },
     async payload(entries = files()) {
