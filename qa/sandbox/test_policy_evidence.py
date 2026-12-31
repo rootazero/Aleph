@@ -355,7 +355,37 @@ journal.finish({'status': 'failed'})
         outer = journal.emit('group', 'failed', group=1, error=group)
         evidence = {'status': 'failed'}
         journal.finish(evidence)
+        self.assert_propagation(evidence, seq, outer, 'timeout', ['timeout'] * 16)
+
+    def check_propagation(self, error, propagated, expected_code, expected_errors):
+        journal = prepared(self.out)
+        first = journal.emit('history', 'failed', error=error, **TURN)
+        outer = journal.emit('attempt', 'failed', error=propagated, **TURN)
+        evidence = {'status': 'failed'}
+        journal.finish(evidence)
+        return self.assert_propagation(evidence, first, outer, expected_code, expected_errors)
+
+    def assert_propagation(self, evidence, first, outer, expected_code, expected_errors):
+        rows = self.log.read_bytes().splitlines()
+        source, target = (json.loads(rows[n-1]) for n in (first, outer))
+        self.assertEqual(source['errors'], expected_errors)
         self.assertEqual(evidence['accompanying'], [])
-        event = json.loads(self.log.read_bytes().splitlines()[outer-1])
-        self.assertEqual(event['propagated_from'], [seq])
-        self.assertEqual(event['errors'], [])
+        self.assertEqual(target['propagated_from'], [first])
+        self.assertEqual(target['code'], expected_code)
+        self.assertEqual(target['errors'], [])
+        self.assertNotEqual(inspect_policy(self.out), 0)
+        self.assertEqual(json.loads(self.output.getvalue())['result'], 'failed')
+        return source
+
+    def test_fully_truncated_group_propagates_once(self):
+        error = TimeoutError('private')
+        for _ in range(4):
+            error = ExceptionGroup('private', [error])
+        source = self.check_propagation(error, error, 'unknown', [])
+        self.assertTrue(source['truncated'])
+
+    def test_propagated_member_uses_its_own_classification(self):
+        disconnected = ConnectionError('private')
+        group = ExceptionGroup('private', [TimeoutError(), disconnected])
+        source = self.check_propagation(group, disconnected, 'disconnected', ['timeout', 'disconnected'])
+        self.assertEqual(source['code'], 'timeout')

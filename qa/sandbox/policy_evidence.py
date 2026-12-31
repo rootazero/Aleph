@@ -159,7 +159,7 @@ def _exception_code(error):
 
 def _errors(error, seen, seq, budget):
     codes = []
-    propagated = set()
+    propagated = {}
     truncated = False
     # Also bound visits to repeated objects and deeply nested groups.
     remaining = 64
@@ -170,34 +170,33 @@ def _errors(error, seen, seq, budget):
         if not isinstance(item, BaseException):
             return
         if id(item) in seen:
-            _, first_seq = seen[id(item)]
+            _, first_seq, code = seen[id(item)]
             if first_seq != seq:
-                propagated.add(first_seq)
+                propagated.setdefault(first_seq, code)
             return
         if depth > 4 or remaining < 0:
             truncated = True
             return
+        previous = len(codes)
         if isinstance(item, BaseExceptionGroup):
-            previous = len(codes)
             for child in item.exceptions:
                 if remaining <= 0:
                     truncated = True
                     break
                 visit(child, depth + 1)
-            if len(codes) > previous:
-                # Replaying this group must not reclassify previously truncated leaves.
-                seen[id(item)] = (item, seq)
         else:
             if len(codes) >= budget:
                 truncated = True
                 return
-            # Keep the object alive so its identity cannot be reused during this run.
-            seen[id(item)] = (item, seq)
             codes.append(_exception_code(item))
+        # Keep the object and its own classification, even if all leaves were truncated.
+        if len(codes) > previous or truncated:
+            code = codes[previous] if len(codes) > previous else 'unknown'
+            seen[id(item)] = (item, seq, code)
         visit(item.__cause__ or (None if item.__suppress_context__ else item.__context__), depth + 1)
 
     visit(error, 1)
-    return codes, truncated or len(propagated) > 16, sorted(propagated)[:16]
+    return codes, truncated or len(propagated) > 16, propagated
 
 
 def _encode(data):
@@ -233,7 +232,7 @@ class _Trace:
         self.completed_requests = set()
         self.run_cleaned = False
         self.error_counts = {}
-        self.error_codes = {}
+        self.error_sources = set()
         self.pending = set()
         self.failures = []
         self.cancellations = []
@@ -304,7 +303,7 @@ class _Trace:
                 allowed.add('propagated_from')
                 refs = row['propagated_from']
                 _require(type(refs) is list and 0 < len(refs) <= 16 and row['error_count'] > 0
-                         and all(_number(ref) and ref in self.error_codes for ref in refs)
+                         and all(_number(ref) and ref in self.error_sources for ref in refs)
                          and refs == sorted(set(refs)))
         _require(row.keys() == allowed)
         return ctx, action
@@ -346,7 +345,8 @@ class _Trace:
                            truncated=row['truncated'])
             if row['errors']:
                 self.error_counts[key] = self.error_counts.get(key, 0) + len(row['errors'])
-                self.error_codes[row['seq']] = row['code']
+            if row['errors'] or (row['truncated'] and row['error_count']):
+                self.error_sources.add(row['seq'])
             if 'propagated_from' in row:
                 summary['propagated_from'] = row['propagated_from']
             if state == 'cancelled':
@@ -418,14 +418,14 @@ class PolicyJournal:
                 budget = 16 - trace.error_counts.get(_key(row), 0)
                 errors, truncated, refs = _errors(error, self._seen, seq, budget)
                 if refs:
-                    row['propagated_from'] = refs
+                    row['propagated_from'] = sorted(refs)[:16]
                 row['error_count'] = (len(error.exceptions) if isinstance(error, BaseExceptionGroup)
                                       else int(isinstance(error, BaseException)))
                 fallback = 'cancelled' if state == 'cancelled' else 'unknown'
                 if stage == 'cleanup' and state == 'failed':
                     fallback = 'cleanup_failed'
                 if refs and not errors:
-                    fallback = trace.error_codes[refs[0]]
+                    fallback = refs[min(refs)]
                 code = _enum(fields.get('code'), CODES) or (errors[0] if errors else fallback)
                 row.update(code=code, errors=errors, truncated=truncated)
             trace.accept(row)
