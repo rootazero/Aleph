@@ -1,4 +1,5 @@
-import { computed, signal, Text, View, type JSX } from "nsh";
+import { cleanup, computed, signal, Text, View, type JSX } from "nsh";
+import { SimulationChart, SimulationRisk, type ReadRisk, type RiskQuery } from "./SimulationComposition";
 import type { Translator } from "../../i18n";
 import { PanelAction, PanelInput } from "../../ui";
 import { TradeChart, type Viewport } from "./TradeChart";
@@ -7,6 +8,7 @@ import { canQuote, type Binding, type Range, type Selection } from "./workspaceS
 
 type CurrentSource = CatalogRead["sources"][number] & { binding?: Binding; range?: Range };
 export type CatalogControls = {
+  readRisk?: ReadRisk; marketVersion?: string;
   interact?(): void; draft: ReturnType<typeof catalogDraft>; onReview(id: string): void; refresh(id: string, revision: string): void;
 };
 export type CompositionProps = {
@@ -21,7 +23,7 @@ export function CompositionInput(props: { label: string; value: string; disabled
       onCompositionChange={({ composing }) => props.onComposition?.(composing)} onFocus={props.onFocus} onBlur={props.onBlur} onChange={({ value }) => props.change(value)} /></View>;
 }
 
-export function currentSource<T extends Omit<CurrentSource, "id">>(ref: Reference, source?: T): T | undefined {
+export function currentSource<T extends Omit<CurrentSource, "id" | "rows">>(ref: Reference, source?: T): T | undefined {
   const binding = source?.binding;
   if (binding && (binding.session !== ref.key.session || binding.kind !== ref.key.kind ||
     binding.id !== ref.key.id || binding.revision !== ref.revision)) return undefined;
@@ -79,7 +81,7 @@ function SourceView(props: { t: Translator; reference: Reference; source?: Curre
     const value = row.at(-1);
     if (!value?.trim() || !Number.isFinite(Number(value)) || Math.abs(Number(value)) > Number.MAX_SAFE_INTEGER) return [];
     return [{ symbol: ref().key.kind === "simulation" ? row[0] : ref().key.id, timestamp: ref().key.kind === "simulation" ? row[1] : i + 1,
-      open: value, high: value, low: value, close: value, volume: "0" }];
+      close: value }];
   }));
   const symbols = computed(() => [...new Set(series().map(bar => bar.symbol))]);
   const symbol = computed(() => symbols().includes(selected()) ? selected() : symbols()[0]);
@@ -123,6 +125,8 @@ function SourceView(props: { t: Translator; reference: Reference; source?: Curre
 
 export function WorkspaceComposition(props: CompositionProps): JSX.Element {
   const index = computed(() => indexComposition(props.surface, props.sources));
+  type MarketSelection = Pick<RiskQuery, "symbol" | "start" | "end">;
+  const windows = signal(new Map<string, MarketSelection>());
   const draft = () => props.controls?.draft;
   const layout = () => draft()?.layout() ?? props.surface.layout;
   const inputs = () => draft()?.inputs() ?? props.surface.inputs;
@@ -154,25 +158,48 @@ export function WorkspaceComposition(props: CompositionProps): JSX.Element {
           const pick = { source, component: c.id, range };
           return canQuote(pick, source) ? pick : undefined;
         }
+        function SourceActions() {
+          return <If when={binding() && props.surface.complete}><View class="flex-row flex-wrap gap-1">
+            <PanelAction label={props.t("chat.panel.catalog_open_source")} onPress={() => { const b = binding(); if (b && props.surface.complete) props.open?.(b); }} />
+            <If when={selection()}><PanelAction label={props.t("chat.panel.catalog_select_range")}
+              onPress={() => { const pick = selection(); if (pick) props.select?.(pick); }} /></If>
+          </View></If>;
+        }
+        if (c.type === "embed" && (c.role === "price_chart" || c.role === "risk_table")) {
+          const ref = p.item.ref!;
+          const id = JSON.stringify([props.controls?.marketVersion, ref.id, ref.key, ref.revision]);
+          function select(value?: MarketSelection) {
+            const next = new Map(windows());
+            if (value) next.set(id, value); else next.delete(id);
+            windows.set(next);
+          }
+          if (c.role === "price_chart") cleanup(() => select());
+          return <View class="gap-1">
+            <Text class="text-xs text-muted-foreground">{props.t("chat.panel.catalog_version", { id: ref.key.id, revision: ref.revision })}</Text>
+            <If when={!p.item.source || !props.surface.complete}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_hidden")}</Text></If>
+            <If when={p.item.source && props.surface.complete}>{() => c.role === "price_chart" ?
+              <SimulationChart t={props.t} rows={p.item.source!.rows} selection={windows().get(id)} select={select} /> :
+              <SimulationRisk t={props.t} component={c.id} reference={ref} selection={windows().get(id)} read={props.controls?.readRisk} empty={!p.item.source!.rows.length} />}</If>
+            <SourceActions />
+          </View>;
+        }
         return <View class="gap-1">
           <If when={p.item.source || c.type !== "embed"}>
             <SourceView t={props.t} reference={p.item.ref!} source={p.item.source} readOnly={locked() || c.type === "embed"}
               chart={c.type === "chart" || (c.type === "embed" && c.role === "trend")} refresh={props.controls?.refresh} />
           </If>
           <If when={!p.item.source && c.type === "embed"}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_hidden")}</Text></If>
-          <If when={binding() && props.surface.complete}><View class="flex-row flex-wrap gap-1">
-            <PanelAction label={props.t("chat.panel.catalog_open_source")} onPress={() => { const b = binding(); if (b && props.surface.complete) props.open?.(b); }} />
-            <If when={selection()}><PanelAction label={props.t("chat.panel.catalog_select_range")}
-              onPress={() => { const pick = selection(); if (pick) props.select?.(pick); }} /></If>
-          </View></If>
+          <SourceActions />
         </View>;
       }
     }
   }
   function identity(item: Item) {
     const c = item.component;
+    const market = c.type === "embed" && (c.role === "price_chart" || c.role === "risk_table");
     return JSON.stringify([c.id, c.type, c.type === "embed" ? c.role : undefined,
-      item.ref?.id, item.ref?.key, item.ref?.revision, item.source?.binding, props.readOnly]);
+      item.ref?.id, item.ref?.key, item.ref?.revision, item.source?.binding, props.readOnly,
+      market ? [props.controls?.marketVersion, !!item.source, props.surface.complete] : undefined]);
   }
   return <View class="gap-3">
     <Text class="font-bold text-foreground">{props.surface.surface_kind === "form" ? props.t("chat.panel.catalog_form") : props.t("chat.panel.catalog_dashboard")}{props.surface.complete ? "" : props.t("chat.panel.catalog_generating")}</Text>

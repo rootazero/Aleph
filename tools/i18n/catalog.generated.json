@@ -2154,6 +2154,7 @@
     "chat.panel.trade_clipboard": {
       "error": "string"
     },
+    "chat.panel.trade_closes": {},
     "chat.panel.trade_confirm": {},
     "chat.panel.trade_conflict": {},
     "chat.panel.trade_crosshair": {},
@@ -2188,6 +2189,11 @@
     "chat.panel.trade_limit_value": {
       "limit": "string"
     },
+    "chat.panel.trade_loss": {
+      "count": "string",
+      "loss": "string"
+    },
+    "chat.panel.trade_loss_basis": {},
     "chat.panel.trade_market": {},
     "chat.panel.trade_market_toggle": {},
     "chat.panel.trade_market_value": {
@@ -2204,6 +2210,7 @@
     "chat.panel.trade_pending": {
       "id": "string"
     },
+    "chat.panel.trade_pick_range": {},
     "chat.panel.trade_play": {},
     "chat.panel.trade_playback_failure": {
       "error": "string"
@@ -2215,6 +2222,7 @@
       "total": "string"
     },
     "chat.panel.trade_positions": {},
+    "chat.panel.trade_positive": {},
     "chat.panel.trade_precision": {},
     "chat.panel.trade_prefill": {},
     "chat.panel.trade_progress": {
@@ -2223,22 +2231,28 @@
       "time": "string"
     },
     "chat.panel.trade_quantity": {},
+    "chat.panel.trade_range": {},
     "chat.panel.trade_read_only": {},
     "chat.panel.trade_receipt_pending": {},
     "chat.panel.trade_records": {},
     "chat.panel.trade_retry": {},
     "chat.panel.trade_review": {},
+    "chat.panel.trade_risk_failed": {},
     "chat.panel.trade_sell": {},
     "chat.panel.trade_sell_toggle": {},
     "chat.panel.trade_series": {},
+    "chat.panel.trade_sim_quantity": {},
     "chat.panel.trade_source": {},
     "chat.panel.trade_step": {},
     "chat.panel.trade_title": {},
+    "chat.panel.trade_trim_end": {},
+    "chat.panel.trade_trim_start": {},
     "chat.panel.trade_version": {
       "cursor": "string",
       "source": "string",
       "version": "string"
     },
+    "chat.panel.trade_visible": {},
     "chat.panel.trade_waiting": {},
     "chat.panel.trade_zoom_in": {},
     "chat.panel.trade_zoom_out": {},

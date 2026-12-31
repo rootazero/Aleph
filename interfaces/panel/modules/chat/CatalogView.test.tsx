@@ -42,15 +42,19 @@ const declaration = {
   origin: "builtin", plugin_version: "1.0.0", asset_integrity: null, public_base: "./workspace/", source_revision: 1,
 };
 
-async function survey(width = 1320, manualClock = false) {
+async function survey(width = 1320, manualClock = false, trade = false) {
   const reads: { presentation?: string }[] = [];
+  const queries: Record<string, string>[] = [];
   let gate: Promise<void> | undefined;
   const view = declaration;
+  const tradeView = { ...view, descriptor: { ...view.descriptor, key: { plugin_id: "aleph", tab_id: "trade" }, icon: "trade", label: "trade",
+    entry: "./workspace/trade", permissions: ["workbench.trade"], view_id: "trade", document_kind: "simulation", accepts: ["simulation"], capability: "trade", context: ["session", "project"] } };
   const key = { session: "s", kind: "surface", id: "survey" };
   const state = { revision: "1", instance: "one", unsupported: true, editable: false, error: 0 };
   const requests: string[] = [];
   const receipts: string[] = [];
   const ref = { id: "r", key: { kind: width === 1320 ? "simulation" as const : "sheet" as const, session: "s", id: "data" }, revision: "1", available: true };
+  const other = { ...ref, id: "other", key: { ...ref.key, id: "other-data" } };
   let rows = width === 1320 ? [["AAA", "1700000000", "8"], ["BBB", "1700000000", "6"],
     ["AAA", "1700000060", "10"], ["AAA", "1700000120", "10"], ["BBB", "1700000120", "7"]] : [["42"]];
   let body: Surface = { ...surface, complete: false, inputs: { name: "" } };
@@ -70,7 +74,7 @@ async function survey(width = 1320, manualClock = false) {
       "aleph.rpc": async ({ method, params }: { method: string; params: any }) => {
         const ok = (result: unknown) => ({ result });
         switch (method) {
-          case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: [view], project_context: { project_id: null, generation: 0 } });
+          case "panel.capabilities.snapshot": return ok({ revision: 1, declarations: trade ? [view, tradeView] : [view], project_context: { project_id: null, generation: 0 } });
           case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
           case "sessions.directory": return ok({ state: "default", revision: 0 });
           case "sessions.list": return ok({ sessions: [{ key: "s", label: "Catalog room", message_count: 1 }, { key: "other", label: "Other room", message_count: 1 }], count: 2 });
@@ -83,13 +87,21 @@ async function survey(width = 1320, manualClock = false) {
             const document = { key, revision: state.revision, body: state.unsupported
               ? { kind: "unsupported_surface", catalog_version: 9, original_document: "{}" } : body };
             reads.push(params);
-            const response = ok(params.presentation ? { session_instance: state.instance, document, can_edit: state.editable, sources: ref.available ? [{ ...ref, rows }] : [] } : document);
+            if (params.query) queries.push(params.query);
+            const risk = params.query && { component: params.query.component, reference: ref.id, source_key: ref.key,
+              source_revision: ref.revision, count: 2, downside: params.query.quantity === "3" ? "6" : params.query.quantity === "2" ? "4" : "999" };
+            const sources = ref.available ? [{ ...ref, rows }] : [];
+            if (body.references.includes(other)) sources.push({ ...other, rows });
+            const response = ok(params.presentation ? { session_instance: state.instance, document, can_edit: state.editable, risk, sources } : document);
             if (gate) await gate;
             return state.error ? { error: { code: state.error, message: "read failed" } } : response;
           }
           case "workbench.receipt":
             receipts.push(params.request_id);
             return ok({ key, request_id: params.request_id, revision: "2" });
+          case "workbench.trade":
+            requests.push(method);
+            return { error: { code: -32601, message: "Unexpected trade" } };
           case "workbench.apply":
             requests.push(params.edit.request_id);
             state.revision = String(Number(state.revision) + 1);
@@ -136,7 +148,7 @@ async function survey(width = 1320, manualClock = false) {
     await app.waitFor("survey");
   }
   await directory();
-  return { app, state, reads, change, connection, enterChat, ref, sent, attempts, requests, receipts, edits,
+  return { app, state, reads, queries, change, connection, enterChat, ref, other, sent, attempts, requests, receipts, edits,
     get body() { return body; }, set body(value: Surface) { body = value; }, set rows(value: string[][]) { rows = value; },
     hold() { let release!: () => void; gate = new Promise<void>(resolve => { release = resolve; }); return release; } };
 }
@@ -777,6 +789,7 @@ test("composition chart falls back when the selected symbol disappears", async (
     components: [{ id: "chart", type: "chart", reference: ref.id }] };
   await app.press("survey");
   await app.waitFor("BBB");
+  expect(app.shows("label:数值图") || app.shows("label:Value chart")).toBe(true);
   await app.press("BBB");
   await app.waitFor("1700000120 · 7");
   fixture.rows = [["CCC", "1700000180", "11"], ["DDD", "1700000240", "13"]];
@@ -808,4 +821,109 @@ test("composition blocks a revoked grid retry until its receipt resolves", async
   await app.waitFor("survey · v2");
   expect(requests.length).toBe(1);
   expect(receipts).toEqual(requests);
+});
+
+async function market(separateSources = false) {
+  const fixture = await survey(1320, false, true);
+  const { app, ref, state } = fixture;
+  state.unsupported = false;
+  state.editable = !separateSources;
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  fixture.rows = [["AAA", "9007199254740992", "10"], ["BBB", "9007199254740992", "1"], ["AAA", "9007199254740993", "9"], ["AAA", "9007199254740994", "8"]];
+  fixture.body = { ...surface, catalog_version: 2, surface_kind: "dashboard", inputs: {}, references: separateSources ? [ref, fixture.other] : [ref],
+    layout: [{ id: "prices" }, { id: "risk" }], components: [
+      { type: "embed", id: "prices", reference: "r", role: "price_chart" },
+      { type: "embed", id: "risk", reference: separateSources ? fixture.other.id : "r", role: "risk_table" },
+    ] };
+  await app.press("survey");
+  await app.waitFor("survey · v1");
+  return fixture;
+}
+
+test("risk selection keeps drawings and exact times", async () => {
+  const { app, queries, requests } = await market();
+  expect(app.shows("label:模拟行情图")).toBe(true);
+  await app.press("历史");
+  await app.press("放大");
+  await app.press("画线");
+  await app.drag("label:模拟行情图", { x: -80, y: 20 });
+  await app.press("选择可见区间");
+  await app.type("label:模拟数量", "3");
+  await app.waitFor("模拟损失 6 · 2 根行情");
+  expect(queries[0]).toEqual({ kind: "risk", component: "risk", source_revision: "1", symbol: "AAA", start: "9007199254740992", end: "9007199254740993", quantity: "3" });
+  await app.keyboard.press("Backspace");
+  await app.type("label:模拟数量", "2");
+  await app.waitFor("模拟损失 4 · 2 根行情");
+  expect(queries[1].quantity).toBe("2");
+  await app.press("起点后移一根");
+  await app.waitUntil(() => queries.length === 3);
+  expect(queries[2].start).toBe("9007199254740993");
+  await app.press("选择可见区间");
+  await app.waitUntil(() => queries.length === 4);
+  await app.press("框选时间");
+  await app.drag("label:模拟行情图", { x: 120 });
+  await app.waitUntil(() => queries.length === 5);
+  expect(queries[4].start).toBe("9007199254740993");
+  expect(app.enabled("清线")).toBe(true);
+  expect(app.shows("历史视口 · 框选时间")).toBe(true);
+  await app.press("BBB");
+  expect(app.shows("模拟损失 4 · 2 根行情")).toBe(false);
+  expect(requests.length).toBe(0);
+});
+
+test("late risk responses cannot override quantity or source revocation", async () => {
+  const { app, queries, requests, hold, ref, change } = await market();
+  await app.press("选择可见区间");
+  const release = hold();
+  await app.type("label:模拟数量", "3");
+  await app.waitUntil(() => queries.length === 1);
+  const second = hold();
+  await app.keyboard.press("Backspace");
+  await app.type("label:模拟数量", "2");
+  second();
+  await app.waitFor("模拟损失 4 · 2 根行情");
+  expect(queries[1].quantity).toBe("2");
+  release();
+  await app.wait(100);
+  expect(app.shows("模拟损失 6 · 2 根行情")).toBe(false);
+  const revoked = hold();
+  await app.keyboard.press("Backspace");
+  await app.type("label:模拟数量", "3");
+  await app.waitUntil(() => queries.length === 3);
+  ref.available = false;
+  await change("simulation", "data", "2");
+  await app.waitUntil(() => !app.shows("label:模拟行情图"));
+  revoked();
+  await app.wait(100);
+  expect(app.shows("模拟损失 6 · 2 根行情")).toBe(false);
+  expect(app.shows("模拟损失 4 · 2 根行情")).toBe(false);
+  expect(requests.length).toBe(0);
+});
+
+
+test("risk rejects another instance without publishing its document", async () => {
+  const { app, state, queries, requests } = await market();
+  await app.press("选择可见区间");
+  await app.type("label:模拟数量", "-1");
+  await app.waitFor("请输入正数，最多 8 位小数");
+  expect(queries.length).toBe(0);
+  state.instance = "other";
+  state.revision = "2";
+  await app.keyboard.press("Backspace");
+  await app.keyboard.press("Backspace");
+  await app.type("label:模拟数量", "3");
+  await app.waitFor("未能读取模拟风险，请检查权限、版本和选区后重试");
+  expect(app.shows("survey · v1")).toBe(true);
+  expect(app.shows("模拟损失 6 · 2 根行情")).toBe(false);
+  expect(requests.length).toBe(0);
+});
+
+
+test("read-only risk ignores a different simulation with identical bars", async () => {
+  const { app, queries, requests } = await market(true);
+  await app.press("选择可见区间");
+  await app.type("label:模拟数量", "3");
+  expect(app.shows("请在同一来源的模拟行情图上选择时间区间")).toBe(true);
+  expect(queries.length).toBe(0);
+  expect(requests.length).toBe(0);
 });

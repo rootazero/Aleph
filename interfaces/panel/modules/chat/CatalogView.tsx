@@ -4,6 +4,7 @@ import { covers, createReadQueue, isRevision, type Change } from "./workspaceRea
 import { PanelAction } from "../../ui";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
+import type { ReadRisk, RiskResult } from "./SimulationComposition";
 import { WorkspaceComposition, currentSource, indexComposition, type CatalogControls } from "./WorkspaceComposition";
 import type { CatalogKey as Key, CatalogOp, CatalogReview, CatalogSend, SheetMemory } from "./workbenchDraft";
 
@@ -214,6 +215,25 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     ++sequence; draft()?.invalidate(); draft.set(null); state.set(null);
     conflict.set(false); pending.set(false); attempt.set(undefined);
   }
+  const tradeAvailable = () => current() && sdk.workspaceViews().some(v => v.id === "trade" && v.status === "enabled" && (!v.room || v.room.sessionKey === session));
+  const readRisk: ReadRisk = async (ref, query) => {
+    const read = state();
+    if (!read || !tradeAvailable()) throw new InvalidProjection();
+    const response = await sdk.invokeOnConnection("workbench.get", { key, presentation: "editor", query }) as Projection & {
+      risk: RiskResult & { component: string; reference: string; source_key: SourceKey; source_revision: string };
+    };
+    const { document, session_instance, risk } = response;
+    const body = document.body;
+    if (!tradeAvailable() || state() !== read || session_instance !== read.session_instance || document.revision !== read.document.revision ||
+      document.key.session !== session || document.key.kind !== key.kind || document.key.id !== key.id ||
+      body.kind !== "surface" || body.catalog_version !== 2 || !body.complete ||
+      !body.components.some(c => c.id === query.component && c.type === "embed" && c.role === "risk_table" && c.reference === ref.id) ||
+      !body.references.some(r => r.id === ref.id && r.available && currentSource(ref, r)) ||
+      !currentSource(ref, response.sources.find(source => source.id === ref.id)) || risk.component !== query.component ||
+      risk.reference !== ref.id || !currentSource(ref, { key: risk.source_key, revision: risk.source_revision }) ||
+      !Number.isSafeInteger(risk.count) || risk.count <= 0 || typeof risk.downside !== "string" || !/^\d+(\.\d+)?$/.test(risk.downside)) throw new InvalidProjection();
+    return { count: risk.count, downside: risk.downside };
+  };
   let reviewEpoch = 0;
   let seed = props.panel.catalog;
   if (seed?.consumed || seed?.connection !== connection || seed.generation !== generation || seed.subject !== subject || seed.endpoint !== endpoint ||
@@ -513,7 +533,8 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
       <PanelAction label={props.panel.t("chat.panel.catalog_allow")} disabled={sdk.chatSendPending(session)} onPress={allowNew} /></If>
     <If when={draft()}>{d => <View class="gap-2">
       <If when={!writable()}><Text class="text-muted-foreground">{props.panel.t("chat.panel.sheet_editor_read_only")}</Text></If>
-      <CatalogView interact={props.panel.interact} t={props.panel.t} surface={state()!.document.body as Surface} draft={d()} sources={state()!.sources}
+      <CatalogView marketVersion={JSON.stringify([state()!.session_instance, state()!.document.revision, tradeAvailable()])}
+        readRisk={tradeAvailable() ? readRisk : undefined} interact={props.panel.interact} t={props.panel.t} surface={state()!.document.body as Surface} draft={d()} sources={state()!.sources}
         readOnly={!writable() || pending() || conflict() || unknown() || sending()} onReview={id => void review(d(), id)}
         refresh={(id, revision) => { d().stage({ op: "refresh_reference", id, revision }); void save(); }} />
       <If when={d().dirty()}><PanelAction label={pending() ? props.panel.t("chat.panel.catalog_retry") : props.panel.t("chat.panel.catalog_save")} disabled={!writable() || d().busy() || invalidMove()} onPress={() => void save()} /></If>

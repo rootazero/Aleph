@@ -26,7 +26,7 @@ AAA,1700000120,11,12,9,10,20
 BBB,1700000000,6,7,5,6,100
 BBB,1700000120,7,8,6,7,30`;
 
-function decimal(text = "", scale = 8) {
+export function decimal(text = "", scale = 8) {
   const [whole, fraction = ""] = text.split(".");
   if (!/^\d+(\.\d+)?$/.test(text) || fraction.length > scale || text.length > 64) return 0n;
   const value = BigInt(whole + fraction.padEnd(scale, "0"));

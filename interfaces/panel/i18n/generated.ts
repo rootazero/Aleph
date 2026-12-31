@@ -1735,6 +1735,7 @@ export type Args = {
   "chat.panel.trade_check_first": undefined;
   "chat.panel.trade_clear": undefined;
   "chat.panel.trade_clipboard": { "error": string };
+  "chat.panel.trade_closes": undefined;
   "chat.panel.trade_confirm": undefined;
   "chat.panel.trade_conflict": undefined;
   "chat.panel.trade_crosshair": undefined;
@@ -1759,6 +1760,8 @@ export type Args = {
   "chat.panel.trade_limit": undefined;
   "chat.panel.trade_limit_toggle": undefined;
   "chat.panel.trade_limit_value": { "limit": string };
+  "chat.panel.trade_loss": { "count": string, "loss": string };
+  "chat.panel.trade_loss_basis": undefined;
   "chat.panel.trade_market": undefined;
   "chat.panel.trade_market_toggle": undefined;
   "chat.panel.trade_market_value": { "budget": string };
@@ -1766,27 +1769,35 @@ export type Args = {
   "chat.panel.trade_order": { "price": string, "quantity": string, "side": string, "symbol": string };
   "chat.panel.trade_pan": undefined;
   "chat.panel.trade_pending": { "id": string };
+  "chat.panel.trade_pick_range": undefined;
   "chat.panel.trade_play": undefined;
   "chat.panel.trade_playback_failure": { "error": string };
   "chat.panel.trade_playing": undefined;
   "chat.panel.trade_position": { "frozen": string, "symbol": string, "total": string };
   "chat.panel.trade_positions": undefined;
+  "chat.panel.trade_positive": undefined;
   "chat.panel.trade_precision": undefined;
   "chat.panel.trade_prefill": undefined;
   "chat.panel.trade_progress": { "cursor": string, "source": string, "time": string };
   "chat.panel.trade_quantity": undefined;
+  "chat.panel.trade_range": undefined;
   "chat.panel.trade_read_only": undefined;
   "chat.panel.trade_receipt_pending": undefined;
   "chat.panel.trade_records": undefined;
   "chat.panel.trade_retry": undefined;
   "chat.panel.trade_review": undefined;
+  "chat.panel.trade_risk_failed": undefined;
   "chat.panel.trade_sell": undefined;
   "chat.panel.trade_sell_toggle": undefined;
   "chat.panel.trade_series": undefined;
+  "chat.panel.trade_sim_quantity": undefined;
   "chat.panel.trade_source": undefined;
   "chat.panel.trade_step": undefined;
   "chat.panel.trade_title": undefined;
+  "chat.panel.trade_trim_end": undefined;
+  "chat.panel.trade_trim_start": undefined;
   "chat.panel.trade_version": { "cursor": string, "source": string, "version": string };
+  "chat.panel.trade_visible": undefined;
   "chat.panel.trade_waiting": undefined;
   "chat.panel.trade_zoom_in": undefined;
   "chat.panel.trade_zoom_out": undefined;
@@ -17355,6 +17366,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "请复制 JSON 建议 · symbol, side, type, quantity, limit 或 budget · " + String(args["error"]);
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.trade_closes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Simulation · Last 50 known closes";
+          case "zh-Hans": return "模拟行情 · 最近 50 条已知收盘价";
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.trade_confirm":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -17523,6 +17541,20 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "限价 " + String(args["limit"]);
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.trade_loss":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "count") || typeof args["count"] !== "string" || !Object.hasOwn(args, "loss") || typeof args["loss"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Simulated loss " + String(args["loss"]) + " · " + String(args["count"]) + " bars";
+          case "zh-Hans": return "模拟损失 " + String(args["loss"]) + " · " + String(args["count"]) + " 根行情";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.trade_loss_basis":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Simulated loss = (first close − lowest low in range) × quantity, excluding fees";
+          case "zh-Hans": return "模拟损失 =（区间首根收盘价 − 区间最低价）× 数量，不含费用";
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.trade_market":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -17572,6 +17604,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "结果待核实 · " + String(args["id"]);
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.trade_pick_range":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select a time range on the simulated chart for this source";
+          case "zh-Hans": return "请在同一来源的模拟行情图上选择时间区间";
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.trade_play":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -17607,6 +17646,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "持仓与委托";
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.trade_positive":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Enter a positive number with up to 8 decimal places";
+          case "zh-Hans": return "请输入正数，最多 8 位小数";
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.trade_precision":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -17633,6 +17679,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Quantity";
           case "zh-Hans": return "数量";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.trade_range":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select time range";
+          case "zh-Hans": return "框选时间";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.trade_read_only":
@@ -17670,6 +17723,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "核对委托";
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.trade_risk_failed":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not read simulated risk. Check access, version and range, then retry.";
+          case "zh-Hans": return "未能读取模拟风险，请检查权限、版本和选区后重试";
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.trade_sell":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -17689,6 +17749,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Value chart";
           case "zh-Hans": return "数值图";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.trade_sim_quantity":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Simulated quantity";
+          case "zh-Hans": return "模拟数量";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.trade_source":
@@ -17712,11 +17779,32 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "模拟交易 · 仅虚拟资金";
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.trade_trim_end":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "End one bar earlier";
+          case "zh-Hans": return "终点前移一根";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.trade_trim_start":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Start one bar later";
+          case "zh-Hans": return "起点后移一根";
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.trade_version":
         if (!args || Object.keys(args).length !== 3 || !Object.hasOwn(args, "cursor") || typeof args["cursor"] !== "string" || !Object.hasOwn(args, "source") || typeof args["source"] !== "string" || !Object.hasOwn(args, "version") || typeof args["version"] !== "string") throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
           case "en": return String(args["source"]) + " · Progress " + String(args["cursor"]) + " · Version " + String(args["version"]);
           case "zh-Hans": return String(args["source"]) + " · 进度 " + String(args["cursor"]) + " · 版本 " + String(args["version"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.trade_visible":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select visible range";
+          case "zh-Hans": return "选择可见区间";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.trade_waiting":
