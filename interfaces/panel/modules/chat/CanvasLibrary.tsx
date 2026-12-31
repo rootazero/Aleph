@@ -304,7 +304,7 @@ export function CanvasLibrary(props: {
           <View class="min-h-0 min-w-0 flex-1 gap-2">
             <CanvasEditor t={props.t} setTitle={props.setTitle} intent={session ? "design" : "canvas"} designInstance={props.designInstance}
               readOnly={!writable()} canvasId={id()} initial={props.initial} viewport={props.viewport} interact={props.interact} capture={capture}
-              designSelection={(read, clear) => { designShape.set(read); clearDesign = clear; }}
+              composingNote={composing()} designSelection={(read, clear) => { designShape.set(read); clearDesign = clear; }}
               sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => props.onSelect(null)} />
             <If when={notice()}>{text => <PanelStatus message={text()} />}</If>
             {/* Reserve the row so selecting a shape does not move the drawing under the pointer. */}

@@ -316,9 +316,17 @@ for (const change of ["updated", "unchanged", "recreated", "pending"] as const) 
       }
     } finally { settle(false); await saving; }
     await openChatView(app, "cv-fixture · Design drafts");
+    if (change === "recreated") {
+      await app.waitFor("Cannot open this resource");
+      expect(app.shows("label:Canvas drawing")).toBe(false);
+      await openChatView(app, "Design drafts");
+      await app.press("label:Open canvas Banner");
+    }
     await app.waitFor("label:Canvas drawing");
-    if (change === "recreated") expect(app.shows("label:Image prompt")).toBe(false);
-    else expect(app.value("label:Image prompt")).toBe("Local sunset");
+    if (change === "recreated") {
+      expect(app.shows("label:Image prompt")).toBe(false);
+      expect(app.shows("label:Selection note")).toBe(false);
+    } else expect(app.value("label:Image prompt")).toBe("Local sunset");
     expect(app.shows("The canvas changed. Review your draft before applying it.")).toBe(change === "updated");
     expect(app.shows("Save unconfirmed. Check the latest version before editing.")).toBe(change === "pending");
     expect(writes.length).toBe(saving ? 2 : 1);
@@ -634,12 +642,13 @@ async function openChatView(app: App, view: string) {
   await app.press(`label:Workspace views >> ${view}`);
 }
 
-for (const action of ["send", "remove", "recreate", "unlink", "duplicate", "revision", "before", "session", "kind", "late revision"] as const) test(`design selection ${action}`, async () => {
+for (const action of ["send", "reorder", "remove", "recreate", "unlink", "duplicate", "revision", "before", "session", "kind", "late revision"] as const) test(`design selection ${action}`, async () => {
   const { app, sends, writes, canvas, previews, recreate, unlink, access, settle, reads } = await designFixture();
   await app.waitFor("label:Selection note");
   await app.type("label:Selection note", "复核标题");
   const shape = canvas.shapes[0].id;
   const summary = `Canvas · cv-fixture · ${shape} · v1`;
+  if (action === "reorder") canvas.shapes.push({ ...canvas.shapes[0], id: "second", text: "Other" });
   if (action === "before") recreate();
   await app.press("Return selection to chat");
   const unavailable = "This selection is no longer available. Select it again.";
@@ -656,6 +665,7 @@ for (const action of ["send", "remove", "recreate", "unlink", "duplicate", "revi
   if (action === "remove") await app.press(`label:Remove ${summary}`);
   if (action === "recreate") recreate();
   if (action === "unlink") unlink();
+  if (action === "reorder") canvas.shapes.reverse();
   if (action === "duplicate") canvas.shapes.push({ ...canvas.shapes[0] });
   if (action === "revision") ++canvas.revision;
   if (action === "session") access.session = "other";
@@ -671,7 +681,7 @@ for (const action of ["send", "remove", "recreate", "unlink", "duplicate", "revi
   }
   await sending;
   if (["session", "kind", "unlink", "recreate"].includes(action)) expect(reads.length).toBe(before);
-  if (action === "send" || action === "remove") {
+  if (action === "send" || action === "reorder" || action === "remove") {
     await app.waitUntil(() => sends.length === 1);
     expect(sends[0].session_key).toBe("s");
     const parts = String(sends[0].message).split("\n");
@@ -703,6 +713,10 @@ for (const change of ["switch", "edit", "revision", "late"] as const) test(`desi
     access.other = true;
     await app.compose("label:Selection note", "zhong");
     expect(app.enabled("Return selection to chat")).toBe(false);
+    expect(app.enabled("Back to canvases")).toBe(false);
+    await app.submit("label:Selection note");
+    expect(app.value("label:Selection note")).toBe("核对zhong");
+    expect(app.enabled("Back to canvases")).toBe(true);
   }
   access.delay = change === "late";
   if (access.delay) {
@@ -727,7 +741,7 @@ for (const change of ["switch", "edit", "revision", "late"] as const) test(`desi
     await app.press("Cancel");
   }
   if (change === "revision") expect(app.shows("label:Selection note")).toBe(false);
-  else expect(app.value("label:Selection note")).toBe("核对");
+  else expect(app.value("label:Selection note")).toBe(change === "switch" ? "核对zhong" : "核对");
   expect(sends.length).toBe(0);
   expect(app.value("label:Message")).toBe("");
 });
@@ -743,4 +757,50 @@ test("design selection returns on a narrow Chinese workspace", async () => {
   await app.waitFor("label:消息");
   expect(app.value("label:消息")).toBe("核对");
   expect(sends.length).toBe(0);
+});
+
+for (const change of ["erase", "saved", "away", "later"] as const) test(`design selection prompt ${change}`, async () => {
+  const { app, writes, settle, sends } = await designFixture("pending", "Add image frame");
+  await app.waitFor("label:Selection note");
+  await app.type("label:Image prompt", "x");
+  expect(app.shows("label:Selection note")).toBe(false);
+  if (change === "erase") {
+    await app.keyboard.press("Backspace");
+    expect(app.value("label:Image prompt")).toBe("");
+  } else {
+    const saving = app.press("Generate image");
+    try {
+      await app.waitUntil(() => writes.length === 2);
+      expect(app.shows("label:Selection note")).toBe(false);
+      if (change === "away") await openChatView(app, "Canvas");
+      if (change === "later") await app.type("label:Image prompt", "y");
+    } finally { settle(true); await saving; }
+    if (change === "away") {
+      await openChatView(app, "cv-fixture · Design drafts");
+      await app.waitFor("label:Image prompt");
+      expect(sends.length).toBe(0);
+    } else await app.waitUntil(() => sends.length === 1);
+    if (change === "later") {
+      expect(app.value("label:Image prompt")).toBe("xy");
+      expect(app.shows("label:Selection note")).toBe(false);
+      await app.keyboard.press("Backspace");
+    }
+    expect(app.value("label:Image prompt")).toBe("x");
+  }
+  await app.waitFor("label:Selection note");
+  await openChatView(app, "Canvas");
+  await openChatView(app, "cv-fixture · Design drafts");
+  await app.waitFor("label:Selection note");
+});
+
+test("design selection after removing the last annotation", async () => {
+  const { app, canvas } = await designFixture("pending");
+  await openChatView(app, "Canvas");
+  const text = canvas.shapes[0];
+  canvas.shapes = [{ ...text, type: "image", asset_id: "asset" }, { ...text, id: "mark" }];
+  await openChatView(app, "cv-fixture · Design drafts");
+  await app.press("Use mark Text");
+  expect(app.shows("label:Selection note")).toBe(false);
+  await app.press("Remove mark Text");
+  expect(app.shows("label:Selection note")).toBe(true);
 });

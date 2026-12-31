@@ -111,6 +111,7 @@ export function CanvasEditor(props: {
   sdk: PanelSdk;
   canSend(): boolean;
   send(message: string, attachments: CanvasAttachment[]): Promise<CanvasSendResult>;
+  composingNote?: boolean;
   close(): void;
 }) {
   const design = props.intent === "design";
@@ -348,8 +349,15 @@ export function CanvasEditor(props: {
         if (!model.needsRefresh()) {
           failedAssets.set(new Set());
           publish();
+          const confirmed = pending && model.designBatchVisible(pending);
+          const draft = generationDraft();
+          if (design && draft && (confirmed || (!pending && !unconfirmed())) &&
+              document()?.canvas.shapes.some(shape => shape.type === "ai_image_frame" &&
+                shape.id === draft.frame && (shape.prompt ?? "") === draft.text)) {
+            generationDraft.set(null);
+          }
           if (pending) {
-            if (model.designBatchVisible(pending)) {
+            if (confirmed) {
               pending = null;
               unconfirmed.set(null);
             } else {
@@ -530,6 +538,7 @@ export function CanvasEditor(props: {
     const frame = selected();
     if (frame?.type !== "ai_image_frame" || frame.status === "pending" ||
         !active() || !ready() || saving() || generating() || !props.canSend()) return;
+    const submitted = generationDraft();
     const prompt = promptFor(frame).trim();
     if (!prompt) return;
     const attachments: CanvasAttachment[] = [];
@@ -558,6 +567,7 @@ export function CanvasEditor(props: {
       if (!batch) return;
       publish();
       if (!await submit(batch) || !active()) return;
+      if (design && submitted?.frame === frame.id && generationDraft() === submitted) generationDraft.set(null);
       const message = model.generationMessage(frame.id);
       if (!message) return;
       const result = await props.send(message, attachments);
@@ -829,7 +839,7 @@ export function CanvasEditor(props: {
       </If>
       <View class="flex-row flex-wrap items-center gap-2">
         <If when={!props.setTitle}><Text class="text-lg font-semibold">{document()?.canvas.title ?? props.t("chat.panel.canvas_canvas")}</Text></If>
-        <PanelAction onPress={props.close} label={props.t("chat.panel.canvas_back")} />
+        <PanelAction disabled={props.composingNote} onPress={props.close} label={props.t("chat.panel.canvas_back")} />
         <PanelAction disabled={saving()} onPress={() => void refresh()} label={props.t("chat.panel.canvas_reload")} />
         <PanelAction disabled={!ready()} onPress={() => add("geo")} label={props.t("chat.panel.canvas_rectangle")} />
         <PanelAction disabled={!ready()} onPress={() => add("note")} label={props.t("chat.panel.canvas_add_note")} />
@@ -887,7 +897,8 @@ export function CanvasEditor(props: {
                 const image = target().image.id;
                 const id = item().id;
                 const marks = chosenMarks(image);
-                annotation.set({ image, marks: marks.includes(id) ? marks.filter(mark => mark !== id) : [...marks, id] });
+                const next = marks.includes(id) ? marks.filter(mark => mark !== id) : [...marks, id];
+                annotation.set(next.length ? { image, marks: next } : null);
               }}><Text>{chosenMarks(target().image.id).includes(item().id) ? props.t("chat.panel.canvas_remove_mark") : props.t("chat.panel.canvas_use_mark")} {item().text || item().title || `${item().type} ${index() + 1}`}</Text></PanelAction>
             }</Each>
             <PanelAction disabled={!ready() || saving() || uploading() || generating() || !props.canSend() || !chosenMarks(target().image.id).length}
@@ -904,7 +915,7 @@ export function CanvasEditor(props: {
               const draft = generationDraft();
               // Adding a frame can advance the canvas after the workspace opened.
               const revision = draft?.frame === id ? draft.revision : document()?.canvas.revision;
-              generationDraft.set({ frame: id, text: value, revision });
+              generationDraft.set(design && value === (frame().prompt ?? "") ? null : { frame: id, text: value, revision });
             }} />
           <Text>{props.t("chat.panel.canvas_references", { count: references().length })}</Text>
           <PanelAction disabled={!references().length || generating()} onPress={() => references.set([])} label={props.t("chat.panel.canvas_clear_references")} />
