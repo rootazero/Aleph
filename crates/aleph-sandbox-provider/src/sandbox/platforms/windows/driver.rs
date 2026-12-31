@@ -371,6 +371,8 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
             // JobObject membership we're about to assign below). Skip
             // when policy is absent (use_restricted_token=false) — the
             // target runs directly under the host token.
+            let nonce = (self.options.use_app_container && profile.windows_init_policy.is_some())
+                .then(uuid::Uuid::new_v4);
             let mut cmd = match &profile.windows_init_policy {
                 Some(policy_json) => {
                     let aleph_exe = std::env::current_exe()
@@ -381,8 +383,11 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
                             ))
                         })?;
                     let mut c = tokio::process::Command::new(aleph_exe);
-                    c.arg("sandbox-init-windows")
-                        .arg("--policy")
+                    c.arg("sandbox-init-windows");
+                    if let Some(nonce) = nonce {
+                        c.arg("--profile-nonce").arg(nonce.to_string());
+                    }
+                    c.arg("--policy")
                         .arg(policy_json)
                         .arg("--")
                         .arg(program)
@@ -482,8 +487,11 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
                     unsafe { job.assign_process(handle as _) }
                 };
                 if let Err(e) = assign {
+                    let init = nonce
+                        .and_then(|n| crate::sandbox::windows_init::InitProfile::track(&child, n));
                     let reaped = super::super::common::kill_and_reap(&mut child).await;
                     if reaped.is_ok() {
+                        drop(init);
                         if let Some(control) = lifecycle {
                             control.reaped(false);
                         }
@@ -500,6 +508,8 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
                 }
             }
 
+            let _init =
+                nonce.and_then(|n| crate::sandbox::windows_init::InitProfile::track(&child, n));
             let teardown = job.map_or(ChildTeardown::Direct, ChildTeardown::WindowsJob);
             if let Some(control) = lifecycle {
                 control.ready().await;

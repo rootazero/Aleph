@@ -1324,6 +1324,7 @@ async fn windows_native_output_remains_separate_until_both_eofs() {
 #[cfg(windows)]
 async fn windows_live_child_with_output_credit_withheld(
     mut provider: Provider,
+    require_mapping: bool,
 ) -> (
     Provider,
     ExecutionId,
@@ -1338,7 +1339,17 @@ async fn windows_live_child_with_output_credit_withheld(
         generation: GENERATION,
         sequence: 1,
     };
-    let plan = windows_blocked_output_plan(root.path());
+    let mut plan = windows_blocked_output_plan(root.path());
+    if require_mapping {
+        plan.capabilities.network = NetworkPolicy::None;
+        for key in ["SYSTEMROOT", "WINDIR"] {
+            plan.env.insert(key.into(), std::env::var(key).unwrap());
+        }
+        for key in ["USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP"] {
+            plan.env
+                .insert(key.into(), root.path().display().to_string());
+        }
+    }
     provider
         .send(SandboxRequest::Execute {
             id,
@@ -1399,9 +1410,10 @@ fn windows_child_in_wrapper(wrapper: u32) -> std::os::windows::io::OwnedHandle {
         let snapshot = OwnedHandle::from_raw_handle(snapshot);
         let mut entry = PROCESSENTRY32W::default();
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let console: Vec<_> = "conhost.exe\0".encode_utf16().collect();
         let mut next = Process32FirstW(snapshot.as_raw_handle(), &mut entry);
         while next != 0 {
-            if entry.th32ParentProcessID == wrapper {
+            if entry.th32ParentProcessID == wrapper && !entry.szExeFile.starts_with(&console) {
                 let process = OpenProcess(
                     PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
                     0,
@@ -1438,7 +1450,7 @@ fn assert_windows_process_exited(process: &std::os::windows::io::OwnedHandle) {
 #[tokio::test]
 async fn windows_native_cancel_reaps_a_live_child_with_output_credit_withheld() {
     let (mut provider, id, _root, process) =
-        windows_live_child_with_output_credit_withheld(Provider::start().await).await;
+        windows_live_child_with_output_credit_withheld(Provider::start().await, false).await;
     let start = std::time::Instant::now();
     provider.send(SandboxRequest::Cancel { id }).await;
     for process in &process {
@@ -1491,7 +1503,7 @@ async fn windows_native_cancel_reaps_a_live_child_with_output_credit_withheld() 
 #[tokio::test]
 async fn windows_parent_disconnect_reaps_a_live_child() {
     let (provider, _, _root, process) =
-        windows_live_child_with_output_credit_withheld(Provider::start().await).await;
+        windows_live_child_with_output_credit_withheld(Provider::start().await, false).await;
     let Provider {
         mut child, input, ..
     } = provider;
@@ -1692,14 +1704,99 @@ async fn exact_job_budget_allows_cancel_immediate_reuse_and_stop() {
 }
 
 #[cfg(windows)]
+fn live_app_container_mapping(target: &std::os::windows::io::OwnedHandle) -> Vec<u16> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{
+            Authorization::ConvertSidToStringSidW, GetTokenInformation, TokenAppContainerSid,
+            TOKEN_APPCONTAINER_INFORMATION, TOKEN_QUERY,
+        },
+        System::Threading::OpenProcessToken,
+    };
+    let mut token = std::ptr::null_mut();
+    // SAFETY: the target is live and the token handle is owned on success.
+    let token = unsafe {
+        assert_ne!(
+            OpenProcessToken(target.as_raw_handle(), TOKEN_QUERY, &mut token),
+            0
+        );
+        OwnedHandle::from_raw_handle(token)
+    };
+    let mut data = [0usize; 64];
+    let mut size = 0;
+    let mut text = std::ptr::null_mut();
+    let mut key: Vec<_> = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings\".encode_utf16().collect();
+    // SAFETY: the aligned buffer holds the information header and its inline SID.
+    // The SID remains live and the returned string is LocalAlloc-owned.
+    unsafe {
+        assert_ne!(
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenAppContainerSid,
+                data.as_mut_ptr().cast(),
+                std::mem::size_of_val(&data) as u32,
+                &mut size
+            ),
+            0
+        );
+        let sid = (*data.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer;
+        assert!(!sid.is_null());
+        assert_ne!(ConvertSidToStringSidW(sid, &mut text), 0);
+        let mut cursor = text;
+        while *cursor != 0 {
+            key.push(*cursor);
+            cursor = cursor.add(1);
+        }
+        LocalFree(text.cast());
+    }
+    key.push(0);
+    key
+}
+
+#[cfg(windows)]
+fn mapping_exists(key: &[u16]) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
+        System::Registry::{RegCloseKey, RegOpenKeyExW, HKEY_CURRENT_USER, KEY_READ},
+    };
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: the key is NUL terminated and a successful open owns one handle.
+    match unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, KEY_READ, &mut handle) } {
+        ERROR_FILE_NOT_FOUND => false,
+        ERROR_SUCCESS => {
+            unsafe { RegCloseKey(handle) };
+            true
+        }
+        error => panic!("cannot query AppContainer mapping: {error}"),
+    }
+}
+
+#[cfg(windows)]
 #[tokio::test]
 async fn raw_peer_above_job_budget_fails_closed_and_reaps_live_child() {
+    check_job_budget_termination(false).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn job_budget_termination_removes_live_app_container_mapping() {
+    check_job_budget_termination(true).await;
+}
+
+#[cfg(windows)]
+async fn check_job_budget_termination(require_mapping: bool) {
     use aleph_sandbox_provider_ipc::MAX_IN_FLIGHT_JOBS;
     use tokio::io::AsyncReadExt;
 
     let provider = Provider::start_with_stderr(Stdio::piped()).await;
     let (mut provider, _, root, processes) =
-        windows_live_child_with_output_credit_withheld(provider).await;
+        windows_live_child_with_output_credit_withheld(provider, require_mapping).await;
+    let mapping = require_mapping.then(|| {
+        let key = live_app_container_mapping(&processes[1]);
+        assert!(mapping_exists(&key));
+        key
+    });
     let mut stderr = provider.child.stderr.take().unwrap();
     let mut diagnostic = String::new();
     for sequence in 2..=MAX_IN_FLIGHT_JOBS as u64 + 1 {
@@ -1730,6 +1827,12 @@ async fn raw_peer_above_job_budget_fails_closed_and_reaps_live_child() {
     );
     for process in &processes {
         assert_windows_process_exited(process);
+    }
+    if let Some(mapping) = mapping {
+        assert!(
+            !mapping_exists(&mapping),
+            "live target profile leaked after job termination"
+        );
     }
 }
 

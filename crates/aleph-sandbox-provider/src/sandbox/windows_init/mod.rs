@@ -39,7 +39,7 @@ pub use policy::{capability_names_for_network, WindowsInitPolicy};
 
 /// Shared with the parent-side managed launcher (`platforms::windows`).
 #[cfg(target_os = "windows")]
-pub(crate) use imp::{build_command_line, AppContainerProfile, ProcAttributeList};
+pub(crate) use imp::{build_command_line, AppContainerProfile, InitProfile, ProcAttributeList};
 
 #[cfg(target_os = "windows")]
 use self::args::parse_init_args;
@@ -56,7 +56,17 @@ use self::args::parse_init_args;
 /// - 78 (`EX_CONFIG`) → invoked on a non-Windows host
 #[cfg(target_os = "windows")]
 pub fn run_init(args: Vec<String>) -> ! {
-    let parsed = match parse_init_args(&args) {
+    let (nonce, args) = match args.as_slice() {
+        [flag, value, rest @ ..] if flag == "--profile-nonce" => {
+            let Ok(nonce) = uuid::Uuid::parse_str(value) else {
+                eprintln!("aleph sandbox-init-windows: invalid profile nonce");
+                std::process::exit(66);
+            };
+            (Some(nonce), rest)
+        }
+        args => (None, args),
+    };
+    let parsed = match parse_init_args(args) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("aleph sandbox-init-windows: argv parse failed: {e}");
@@ -68,7 +78,7 @@ pub fn run_init(args: Vec<String>) -> ! {
     // restricted-token path on any AppContainer setup failure (unless
     // require_app_container=true escalates it).
     if parsed.policy.use_app_container {
-        match imp::launch_with_app_container(&parsed) {
+        match imp::launch_with_app_container(&parsed, nonce) {
             Ok(code) => std::process::exit(code),
             Err(imp::LaunchError::AppContainerSetupFailed(msg))
                 if !parsed.policy.require_app_container =>

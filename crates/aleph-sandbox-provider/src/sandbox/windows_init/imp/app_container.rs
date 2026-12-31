@@ -27,6 +27,163 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(once(0)).collect()
 }
 
+/// The provider and init independently bind the launch nonce to the same
+/// kernel process. A direct invocation cannot select another process's SID.
+pub(crate) struct InitProfile {
+    name: Vec<u16>,
+    display: Vec<u16>,
+}
+
+pub(crate) struct InitProfileGuard {
+    process: std::os::windows::io::OwnedHandle,
+    nonce: uuid::Uuid,
+}
+
+impl Drop for InitProfileGuard {
+    fn drop(&mut self) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::{
+            Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject,
+        };
+        let process = self.process.as_raw_handle();
+        // SAFETY: the duplicate stays valid even after Tokio reaps the child.
+        if unsafe { WaitForSingleObject(process, 0) } != WAIT_OBJECT_0 {
+            tracing::warn!("cannot confirm init exit for profile cleanup");
+            return;
+        }
+        if let Err(e) =
+            InitProfile::for_process(process, self.nonce).and_then(|profile| profile.cleanup())
+        {
+            tracing::warn!("cannot reclaim init profile: {e}");
+        }
+    }
+}
+
+impl InitProfile {
+    pub(crate) fn track(
+        child: &tokio::process::Child,
+        nonce: uuid::Uuid,
+    ) -> Option<InitProfileGuard> {
+        use std::os::windows::io::BorrowedHandle;
+        let handle = child.raw_handle()?;
+        // SAFETY: the borrowed handle is duplicated while the child owns it.
+        let process = unsafe { BorrowedHandle::borrow_raw(handle) }
+            .try_clone_to_owned()
+            .map_err(|e| tracing::warn!("cannot retain init handle: {e}"))
+            .ok()?;
+        Some(InitProfileGuard { process, nonce })
+    }
+
+    fn for_process(
+        process: windows_sys::Win32::Foundation::HANDLE,
+        nonce: uuid::Uuid,
+    ) -> Result<Self, String> {
+        use windows_sys::Win32::{
+            Foundation::FILETIME,
+            System::Threading::{GetProcessId, GetProcessTimes},
+        };
+        let zero = FILETIME::default();
+        let (mut creation, mut exit, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: the borrowed process handle is live and each output is writable.
+        let pid = unsafe { GetProcessId(process) };
+        if pid == 0
+            || unsafe { GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) }
+                == 0
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let ticks = (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime);
+        // Keep the numeric moniker within Windows' 64-character limit. The
+        // full nonce in DisplayName independently witnesses successful creation.
+        let suffix = nonce.as_u128() as u64;
+        Ok(Self {
+            name: wide(&format!("aleph-sandbox-{pid}-{ticks:019}{suffix:020}")),
+            display: wide(&format!("Aleph Sandbox {nonce}")),
+        })
+    }
+
+    fn mapping_key(&self) -> Result<Vec<u16>, String> {
+        use windows_sys::Win32::Security::{
+            FreeSid, Isolation::DeriveAppContainerSidFromAppContainerName,
+        };
+        let mut sid = std::ptr::null_mut();
+        // SAFETY: the moniker is terminated and the output is writable.
+        let hr = unsafe { DeriveAppContainerSidFromAppContainerName(self.name.as_ptr(), &mut sid) };
+        if hr != 0 {
+            return Err(format!("derive init SID failed: {hr:#x}"));
+        }
+        let text = AppContainerProfile::format_sid(sid);
+        // SAFETY: DeriveAppContainerSidFromAppContainerName transfers this SID.
+        unsafe { FreeSid(sid) };
+        Ok(wide(&format!(
+            r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings\{}",
+            text?
+        )))
+    }
+
+    fn create(&self, capabilities: &[String]) -> Result<AppContainerProfile, String> {
+        use windows_sys::Win32::{
+            Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
+            System::Registry::{RegCloseKey, RegOpenKeyExW, HKEY_CURRENT_USER, KEY_READ},
+        };
+        // Windows can overwrite DisplayName even on ERROR_ALREADY_EXISTS.
+        // Never submit an existing mapping to CreateAppContainerProfile.
+        let key = self.mapping_key()?;
+        let mut handle = std::ptr::null_mut();
+        // SAFETY: the key is terminated and a successful open owns one handle.
+        match unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, KEY_READ, &mut handle) } {
+            ERROR_FILE_NOT_FOUND => AppContainerProfile::create_named(
+                capabilities,
+                INIT_LOG,
+                self.name.clone(),
+                self.display.clone(),
+            ),
+            ERROR_SUCCESS => {
+                // SAFETY: the successful open returned this handle.
+                unsafe { RegCloseKey(handle) };
+                Err("init profile already exists".into())
+            }
+            status => Err(format!("cannot verify init profile absence ({status})")),
+        }
+    }
+
+    /// Normally init's own Drop already removed the mapping.
+    fn cleanup(&self) -> Result<(), String> {
+        use windows_sys::Win32::{
+            Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
+            Security::Isolation::DeleteAppContainerProfile,
+            System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ},
+        };
+        let key = self.mapping_key()?;
+        let mut display = vec![0u16; self.display.len()];
+        let mut bytes = std::mem::size_of_val(display.as_slice()) as u32;
+        // SAFETY: both strings are terminated and bytes describes the output buffer.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                wide("DisplayName").as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                display.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(());
+        }
+        if status != ERROR_SUCCESS || display != self.display {
+            return Err(format!("unverified init profile ownership ({status})"));
+        }
+        // SAFETY: this is the exact process-bound, nonce-verified profile name.
+        let hr = unsafe { DeleteAppContainerProfile(self.name.as_ptr()) };
+        if hr != 0 {
+            return Err(format!("delete init profile failed: {hr:#x}"));
+        }
+        Ok(())
+    }
+}
+
 /// Workspace ACEs stamped for the profile SID; revoked on profile drop.
 struct WorkspaceGrant {
     path: String,
@@ -59,11 +216,6 @@ impl AppContainerProfile {
         capability_names: &[String],
         log_context: &'static str,
     ) -> Result<Self, String> {
-        use windows_sys::Win32::Foundation::LocalFree;
-        use windows_sys::Win32::Security::DeriveCapabilitySidsFromName;
-        use windows_sys::Win32::Security::Isolation::CreateAppContainerProfile;
-        use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
-
         // ---------- 1. Generate unique per-execution profile name ----------
         let pid = std::process::id();
         let nonce = std::time::SystemTime::now()
@@ -71,8 +223,25 @@ impl AppContainerProfile {
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
         let profile_name = format!("aleph-sandbox-{pid}-{nonce}");
-        let name_w = wide(&profile_name);
-        let display_name_w = wide("Aleph Sandbox");
+        Self::create_named(
+            capability_names,
+            log_context,
+            wide(&profile_name),
+            wide("Aleph Sandbox"),
+        )
+    }
+
+    fn create_named(
+        capability_names: &[String],
+        log_context: &'static str,
+        name_w: Vec<u16>,
+        display_name_w: Vec<u16>,
+    ) -> Result<Self, String> {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::DeriveCapabilitySidsFromName;
+        use windows_sys::Win32::Security::Isolation::CreateAppContainerProfile;
+        use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
+
         let description_w = wide("Per-execution AppContainer for aleph-server sandbox");
 
         // ---------- 2. Derive capability SIDs ----------
@@ -153,13 +322,17 @@ impl AppContainerProfile {
 
     /// `S-1-15-2-...` string form of the container SID.
     pub(crate) fn sid_string(&self) -> Result<String, String> {
+        Self::format_sid(self.sid)
+    }
+
+    fn format_sid(sid: RawSid) -> Result<String, String> {
         use windows_sys::Win32::Foundation::{GetLastError, LocalFree};
         use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 
         let mut out: *mut u16 = std::ptr::null_mut();
-        // SAFETY: `self.sid` is a valid SID; `out` is a valid out-pointer.
+        // SAFETY: `sid` is a valid SID; `out` is a valid out-pointer.
         // rust-doctor-disable-next-line unsafe-block-audit
-        if unsafe { ConvertSidToStringSidW(self.sid, &mut out) } == 0 || out.is_null() {
+        if unsafe { ConvertSidToStringSidW(sid, &mut out) } == 0 || out.is_null() {
             // SAFETY: thread-local error read.
             return Err(format!("ConvertSidToStringSidW failed: {}", unsafe {
                 GetLastError()
@@ -438,6 +611,7 @@ impl AppContainerProfile {
 /// is deleted after the target exits.
 pub(in crate::sandbox::windows_init) fn launch_with_app_container(
     parsed: &ParsedInitArgs,
+    nonce: Option<uuid::Uuid>,
 ) -> Result<i32, LaunchError> {
     use windows_sys::Win32::System::Console::{
         GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -449,9 +623,18 @@ pub(in crate::sandbox::windows_init) fn launch_with_app_container(
     };
 
     // ---------- 1-3. Profile + capability SIDs ----------
-    let mut profile =
-        AppContainerProfile::create(&parsed.policy.app_container_capabilities, INIT_LOG)
-            .map_err(LaunchError::AppContainerSetupFailed)?;
+    let capabilities = &parsed.policy.app_container_capabilities;
+    let mut profile = match nonce {
+        Some(nonce) => {
+            // SAFETY: the pseudo-handle is valid for the current process.
+            let process = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
+            let init =
+                InitProfile::for_process(process, nonce).map_err(LaunchError::SetupFailed)?;
+            init.create(capabilities)
+        }
+        None => AppContainerProfile::create(capabilities, INIT_LOG),
+    }
+    .map_err(LaunchError::AppContainerSetupFailed)?;
 
     // ---------- 3.5. Workspace grant + metadata / secret deny ACEs ----------
     if let Some(ref ws) = parsed.policy.workspace_path {
@@ -726,4 +909,31 @@ fn ensure_deny_read_globs(
         }
     }
     denied
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn init_profile_cleanup_preserves_an_existing_profile_on_create_failure() {
+        // SAFETY: the pseudo-handle remains valid for this test process.
+        let current = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
+        let init = InitProfile::for_process(current, uuid::Uuid::new_v4()).unwrap();
+        let existing = AppContainerProfile::create_named(
+            &[],
+            INIT_LOG,
+            init.name.clone(),
+            wide("Different owner"),
+        )
+        .unwrap();
+        assert!(init.create(&[]).is_err());
+        assert!(init.cleanup().is_err());
+        assert!(
+            init.create(&[]).is_err(),
+            "cleanup removed the existing profile"
+        );
+        drop(existing);
+        init.cleanup().unwrap();
+    }
 }
