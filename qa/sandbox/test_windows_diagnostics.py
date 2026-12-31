@@ -25,8 +25,8 @@ class WindowsDiagnosticsTests(unittest.TestCase):
         for name in ('aleph', 'aleph-server', 'aleph-sandbox-provider'):
             (self.source / f'{name}.exe').write_bytes(name.encode())
 
-    def phase(self, phase, success=True, *, script=SCRIPT, build=False):
-        args = ['pwsh', '-NoProfile', '-File', script, '-Phase', phase, '-Root', self.root]
+    def phase(self, phase, success=True, *, script=SCRIPT, build=False, extra=()):
+        args = ['pwsh', '-NoProfile', '-File', script, '-Phase', phase, '-Root', self.root, *extra]
         if phase == 'Prepare' and not build:
             args.extend(['-BinaryDir', self.source])
         env = dict(os.environ, CARGO_TARGET_DIR=str(self.source / 'other'))
@@ -129,6 +129,48 @@ function cargo {
                     probes.write_text('\n'.join(changed), encoding='utf-8')
                     self.phase('Native', success=False, script=script)
 
+    def test_policy_claim_and_installation_digest(self):
+        script = self.instrument('function Install-Binaries', r"""
+function python {
+    if ($args -notcontains 'Policy') { throw 'wrong phase' }
+    $global:LASTEXITCODE = 0
+}
+""")
+        hashes = self.phase('Prepare', script=script)['sha256']
+        archive = self.root
+        self.root = archive.with_name('work')
+        self.phase('Prepare', script=script)
+        work, self.root = self.root, archive
+        cli = work / 'bin/aleph.exe'
+        cli.write_bytes(b'mismatch')
+        extra = ['-WorkRoot', work]
+        self.phase('Policy', False, script=script, extra=extra)
+        cli.write_bytes(b'aleph')
+        run = self.phase('Policy', script=script, extra=extra)['run']
+        self.assertEqual(json.loads((archive / run / 'installation.json').read_bytes()), hashes)
+        self.assertTrue((work / run).is_dir())
+        self.phase('Policy', False, script=script, extra=extra)
+
+    def test_verify_group_uses_unique_output(self):
+        script = self.instrument('function Install-Binaries', r"""
+function python {
+    if ($args -notcontains 'Full') { throw 'wrong group' }
+    $global:LASTEXITCODE = 0
+}
+""")
+        for relative, name in [('tests/worktree_isolation.rs', 'aleph-h-t5-baseline-'),
+                               ('src/sandbox/worktree.rs', 'aleph-subagent-')]:
+            path = self.source / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('std::env::temp_dir().join(format!("' + name + '{}"))')
+        self.phase('Prepare', script=script)
+        runs = [self.phase('Verify', script=script, extra=['-VerifyGroup', 'Full'])['run'] for _ in range(2)]
+        self.assertNotEqual(*runs)
+        for name in runs:
+            self.assertEqual((self.root / name / 'phase.exit').read_text(), '0')
+        (self.source / 'tests/worktree_isolation.rs').write_text('other_location')
+        self.phase('Verify', False, script=script, extra=['-VerifyGroup', 'Full'])
+
     def test_build_uses_explicit_target(self):
         script = self.instrument('function Install-Binaries', r"""
 function cargo {
@@ -154,10 +196,10 @@ function cargo {
         self.assertFalse((self.source / 'other').exists())
 
     def test_parent_replacement_after_check(self):
-        self.assert_replacement_blocked('    $security =', '$parent.FullName')
+        self.assert_replacement_blocked('    $security = New-PrivateSecurity', '$parent.FullName')
 
     def test_root_replacement_after_check(self):
-        self.assert_replacement_blocked('    foreach ($path in $bin,', '$Root')
+        self.assert_replacement_blocked("    foreach ($path in $bin, (Join-Path $bin 'aleph-providers'), $sandbox, $folder)", '$Root')
 
     def assert_replacement_blocked(self, anchor, path):
         outside = self.source / 'untouched'
@@ -205,3 +247,132 @@ function cargo {
             self.assertTrue((self.root / '.qa-owner').exists())
         finally:
             link.rmdir()
+
+
+class MatrixTests(unittest.TestCase):
+    def fixture(self):
+        origins = ('desktop_ipc', 'gateway_panel')
+
+        def row(origin, tier, reason, approve=False):
+            allowed = not reason and (approve or tier in ('auto', 'full'))
+            return dict(origin=origin, tier=tier, denied_by=reason, effects=int(allowed),
+                        prompts=int(tier == 'ask'), tool_sent=reason != 'live')
+
+        return dict(status='complete', scope='dual_transport', desktop_tcp_samples=[0] * 8,
+                    denied_effects=0, effects=4, prompts=2, desktop_network_listeners=0,
+                    turns=[row(o, t, r) for o in origins for r in (None, 'global', 'agent', 'ingress')
+                           for t in (('full',) if r else ('plan', 'ask', 'auto', 'full'))],
+                    unbound_refusals={o: ['github_login', 'install', 'unlock', 'unpublished_terminal'] for o in origins},
+                    live_changes={o: [row(o, 'full', r) for r in ('live', None)] for o in origins},
+                    approval_checks={o: [row(o, 'ask', r, True) for r in (None, 'restored')] for o in origins})
+
+    def test_matrix_is_not_a_retry_sum(self):
+        from windows_matrix import check_matrix
+        turns, samples, denied_effects = check_matrix(self.fixture())
+        self.assertEqual(len(turns), 14)
+        self.assertEqual(samples, [0] * 8)
+        self.assertEqual(denied_effects, 0)
+        for change in [lambda d: d['turns'].pop(), lambda d: d['turns'].__setitem__(0, d['turns'][1]),
+                       lambda d: d['desktop_tcp_samples'].pop(), lambda d: d['turns'][0].update(effects=1),
+                       lambda d: d['approval_checks']['desktop_ipc'][1].update(effects=1),
+                       lambda d: d['live_changes']['gateway_panel'][0].update(tool_sent=True),
+                       lambda d: d['unbound_refusals'].clear(), lambda d: d.update(cleanup=[dict(state='failed')])]:
+            data = self.fixture()
+            change(data)
+            with self.assertRaises(ValueError):
+                check_matrix(data)
+
+    def test_compare_keeps_reverse_separate(self):
+        from windows_matrix import schedule
+        batches = list(schedule('Compare'))
+        self.assertEqual([side for load, side, width in batches if load == 'normal'], ['baseline', 'candidate'] * 5)
+        self.assertEqual([side for load, side, width in batches if width == 2], ['baseline', 'candidate'])
+        self.assertEqual(batches[-1], ('reverse', 'candidate', 1))
+        self.assertEqual(list(schedule('Policy')), [('first', 'candidate', 1)])
+
+    def test_verify_groups_preserve_exit_and_counts(self):
+        from windows_verify import COMMANDS, counts
+        self.assertEqual(len(COMMANDS), 11)
+        self.assertEqual(COMMANDS['Full'], 'cargo test --locked --offline -j 4 --no-fail-fast')
+        self.assertEqual(counts('Ran 11 tests in 2.3s\nFAILED (failures=1, errors=2, skipped=3)'),
+                         [dict(samples=11, failed=3, skipped=3)])
+        self.assertEqual(counts('test result: ok. 3 passed; 0 failed; 2 ignored; 0 measured; 25 filtered out'),
+                         [dict(samples=5, failed=0, skipped=2)])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'requires Windows process counters')
+    def test_observe_fresh_process_and_check_both_receipts(self):
+        import windows_matrix as matrix
+        QA.mkdir(parents=True, exist_ok=True)
+        fixture = tempfile.TemporaryDirectory(dir=QA)
+        self.addCleanup(fixture.cleanup)
+        root = Path(fixture.name)
+        build = dict.fromkeys(('server_sha256', 'provider_sha256', 'provider_manifest_sha256'), 'a' * 64)
+        source = root / 'fixture.py'
+        source.write_text(f'data = {self.fixture()!r}\nbuild = {build!r}\n' + r'''
+from types import SimpleNamespace
+import nsh_desktop_ipc_smoke as desktop
+import nsh_panel_gateway as panel
+import shell_interaction as qa
+from shell_interaction import milliseconds, policy
+
+qa.build_evidence = lambda server: build
+desktop.desktop_network_listeners = lambda pid: 0
+
+async def call(method, params):
+    pass
+
+async def turn(rpc, model, root, origin, tier, reason, approve_fixture, attempt):
+    with attempt.phase('request'):
+        await rpc('chat.send', {})
+    await rpc('chat.history', {})
+
+async def capture(server, evidence, *, gateway_only, journal, startup_order):
+    assert startup_order == panel.SHELL_ORIGINS[::-1]
+    for i, origin in enumerate(startup_order):
+        for group, reason in enumerate((None, 'ingress', 'global', 'agent'), 1):
+            endpoint = journal.endpoint(group, origin, group * 2 + i)
+            for tier in (('full',) if reason else (*panel.SHELL_TIERS, 'full', 'full', 'ask', 'ask')):
+                model = SimpleNamespace(roundtrip_ns=5000000 if not reason else None)
+                await panel.shell_policy_turn(call, model, (group, i), origin, tier, reason, journal=endpoint)
+            desktop.desktop_network_listeners(0)
+    evidence.update(data)
+    with journal.phase('cleanup'):
+        pass
+
+qa.capture_policy = capture
+panel._policy_turn = turn
+''', encoding='utf-8')
+        out = root / 'trial'
+        result = matrix.measure(source, source, out, out, 'reverse', 'candidate', build)
+        self.assertTrue(result['ok'], (result, (out / 'process.log').read_bytes()))
+        self.assertGreater(result['qa_peak_bytes'], 0)
+        self.assertEqual(len(result['turns']), 22)
+        summary = matrix.summarize([dict(load='reverse', side='candidate', runs=[result], seconds=1)])
+        stats = summary['reverse']['candidate']
+        self.assertEqual(stats['cold']['response_ms']['n'], 8)
+        self.assertEqual(stats['warm']['tool_ms'], dict(n=14, p50=5., p95=5.))
+        first = (out / 'policy/policy.json').read_bytes()
+        self.assertFalse(matrix.measure(source, source, out, out, 'reverse', 'candidate', build)['ok'])
+        self.assertEqual(first, (out / 'policy/policy.json').read_bytes())
+
+    def test_failed_verify_command_does_not_skip_independent_groups(self):
+        from unittest.mock import patch
+        import windows_verify as verify
+        QA.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=QA) as folder, patch.object(verify.subprocess, 'run') as execute:
+            out = Path(folder)
+            execute.return_value.returncode = 0
+
+            def fake(command, **options):
+                if command[1] == 'metadata':
+                    options['stdout'].write(b'{}')
+                elif command[1] == 'test':
+                    self.assertEqual(options['env']['TMP'], str(out / 'temp'))
+                return subprocess.CompletedProcess(command, 7 if 'windows_input' in command else 0)
+
+            execute.side_effect = fake
+            self.assertEqual(verify.run('All', out, out / 'temp', None), 1)
+            self.assertEqual(execute.call_count, 11)
+            self.assertEqual((out / 'Input.exit').read_text(), '7')
+            self.assertEqual((out / 'Full.exit').read_text(), '0')
+            self.assertEqual((out / 'metadata.json').read_bytes(), b'{}')

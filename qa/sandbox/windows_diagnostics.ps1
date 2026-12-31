@@ -5,7 +5,11 @@ param(
     [Parameter(Mandatory)][string]$Root,
     [string]$BinaryDir,
     [string]$WorkRoot,
-    [string]$OriginalPeer
+    [string]$OriginalPeer,
+    [string]$BaselineSource,
+    [ValidateSet('All','Input','Metadata','Audit','Providers','Core','Projection','Server','Cli','Reference','Python','Full')]
+    [string]$VerifyGroup = 'All',
+    [string]$MetadataPath
 )
 
 Set-StrictMode -Version Latest
@@ -58,14 +62,19 @@ function Protect-Ancestors([IO.DirectoryInfo]$Directory) {
         $Directory.GetFileSystemInfos('.qa-owner').Length) { throw 'nested' }
 }
 
-function New-PrivateRoot {
-    $parent = [IO.Directory]::GetParent($Root)
-    Assert-PlainPath $parent.FullName
+function New-PrivateSecurity {
     $security = [Security.AccessControl.DirectorySecurity]::new()
     $security.SetOwner($owner)
     $security.SetAccessRuleProtection($true, $false)
     $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
         $owner, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+    $security
+}
+
+function New-PrivateRoot {
+    $parent = [IO.Directory]::GetParent($Root)
+    Assert-PlainPath $parent.FullName
+    $security = New-PrivateSecurity
     # Publish a protected directory atomically. Move fails if another run claimed the name.
     $stage = [IO.DirectoryInfo]::new((Join-Path $parent.FullName ([guid]::NewGuid().ToString('N'))))
     [IO.FileSystemAclExtensions]::Create($stage, $security)
@@ -161,7 +170,7 @@ function Install-Binaries {
     $hashes
 }
 
-function Invoke-Community {
+function Get-Installation {
     $base = $Root
     if ($WorkRoot) {
         $base = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($WorkRoot))
@@ -189,6 +198,12 @@ function Invoke-Community {
     foreach ($path in $server, $cli, $provider, (Join-Path $folder 'manifest.json')) {
         Assert-PrivateEntry ([IO.FileInfo]::new($path))
     }
+    @{base=$base; server=$server; cli=$cli; provider=$provider; folder=$folder; sandbox=$sandbox; revision=$revision}
+}
+
+function Invoke-Community {
+    $installation = Get-Installation
+    $base, $server, $cli, $provider = $installation.base, $installation.server, $installation.cli, $installation.provider
     $receipt.run = "community-$([guid]::NewGuid().ToString('N'))"
     $receipt.peers = @()
     $run = Join-Path $Root $receipt.run
@@ -270,6 +285,104 @@ function Invoke-Community {
     }
 }
 
+function Confirm-Installation($install) {
+    $paths = [ordered]@{server=$install.server; cli=$install.cli; provider=$install.provider
+        manifest=(Join-Path $install.folder 'manifest.json'); revision=(Join-Path $install.sandbox 'default-revision')}
+    $hashes = [ordered]@{}
+    foreach ($key in $paths.Keys) {
+        $path = $paths[$key]
+        $reference = Join-Path $Root ([IO.Path]::GetRelativePath($install.base, $path))
+        foreach ($file in @($path, $reference) | Select-Object -Unique) {
+            Assert-PrivateEntry ([IO.FileInfo]::new($file))
+            $locks.Add([IO.File]::Open($file, 'Open', 'Read', 'Read'))
+        }
+        $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($hash -ne (Get-FileHash -LiteralPath $reference -Algorithm SHA256).Hash) { throw 'digest' }
+        if ($key -ne 'revision') { $hashes[$key] = $hash }
+    }
+    $manifest = [IO.File]::ReadAllText($paths.manifest) | ConvertFrom-Json
+    if ($install.revision -cne "dev-$($hashes.provider)" -or $manifest.revision -cne $install.revision -or
+        $manifest.protocol -ne 5 -or $manifest.platform -cne 'windows-x86_64' -or
+        $manifest.sha256 -cne $hashes.provider) { throw 'installation' }
+    $hashes
+}
+
+function New-VerificationTemp {
+    foreach ($item in @(@('tests/worktree_isolation.rs','aleph-h-t5-baseline-'), @('src/sandbox/worktree.rs','aleph-subagent-'))) {
+        $path = Join-Path $repo $item[0]
+        Assert-PlainPath $path
+        if (![IO.File]::ReadAllText($path).Contains('std::env::temp_dir().join(format!("' + $item[1])) { throw 'fixture' }
+    }
+    if ($VerifyGroup -in 'Metadata','Audit','Reference','Python') { return $run }
+    $parent = [IO.Directory]::CreateDirectory((Join-Path $repo '.worktrees'))
+    Protect-Directory $parent
+    $dir = [IO.DirectoryInfo]::new((Join-Path $parent.FullName $receipt.run))
+    [IO.FileSystemAclExtensions]::Create($dir, (New-PrivateSecurity))
+    Protect-Directory $dir
+    Assert-PrivateEntry $dir
+    $dir.FullName
+}
+
+function Invoke-Diagnostics {
+    $base = $Root
+    if ($Phase -ne 'Verify') {
+        if (!$WorkRoot) { throw 'private work root required' }
+        $installation = Get-Installation
+        $base = $installation.base
+        if ($base -eq $Root) { throw 'separate installation required' }
+        $hashes = Confirm-Installation $installation
+        if ($Phase -eq 'Compare') {
+            if (!$BaselineSource) { throw 'baseline required' }
+            $baseline = [IO.Path]::GetFullPath((Join-Path $BaselineSource 'qa/sandbox/shell_interaction.py'))
+            Assert-PlainPath $baseline
+            $locks.Add([IO.File]::Open($baseline, 'Open', 'Read', 'Read'))
+            if ((Get-FileHash -LiteralPath $baseline).Hash -eq (Get-FileHash -LiteralPath "$PSScriptRoot/shell_interaction.py").Hash) {
+                throw 'identical baseline'
+            }
+        }
+    }
+    $receipt.run = "$($Phase.ToLowerInvariant())-$([guid]::NewGuid().ToString('N'))"
+    $run = Join-Path $Root $receipt.run
+    $work = Join-Path $base $receipt.run
+    foreach ($path in @($run, $work) | Select-Object -Unique) {
+        $dir = New-Item -ItemType Directory -Path $path
+        Protect-Directory $dir
+        Assert-PrivateEntry $dir
+    }
+    if ($Phase -eq 'Verify') {
+        $temp = New-VerificationTemp
+        $receipt.group = $VerifyGroup
+        $arguments = @("$PSScriptRoot/windows_verify.py", $VerifyGroup, $run, $temp)
+        if ($MetadataPath) {
+            $metadata = [IO.Path]::GetFullPath($MetadataPath)
+            if ($VerifyGroup -ne 'Audit' -or !$metadata.StartsWith("$Root\", [StringComparison]::OrdinalIgnoreCase)) { throw 'metadata' }
+            Assert-PrivateEntry ([IO.FileInfo]::new($metadata))
+            $arguments += @('--metadata', $metadata)
+        }
+    } else {
+        Write-NewFile (Join-Path $run 'installation.json') ($utf8.GetBytes(($hashes | ConvertTo-Json -Compress)))
+        $arguments = @("$PSScriptRoot/windows_matrix.py", $Phase, $run, $work)
+        if ($Phase -eq 'Compare') { $arguments += @('--source', $baseline) }
+        if ($Phase -eq 'Policy') { Write-NewFile (Join-Path $Root 'first-policy') ($utf8.GetBytes($receipt.run)) }
+    }
+    $oldTemp, $oldTmp, $oldTmpDir = $env:TEMP, $env:TMP, $env:TMPDIR
+    Push-Location $repo
+    try {
+        $env:TEMP = $env:TMP = $env:TMPDIR = $work
+        $PSNativeCommandUseErrorActionPreference = $false
+        python -B -X utf8 @arguments *> (Join-Path $run 'phase.log')
+        $receipt.exit = $LASTEXITCODE
+        Write-NewFile (Join-Path $run 'phase.exit') ($utf8.GetBytes("$LASTEXITCODE"))
+        $receipt.ok = $receipt.exit -eq 0
+        if ($Phase -eq 'Verify' -and $temp -ne $run) {
+            $receipt.fixtureEntries = ([IO.DirectoryInfo]::new($temp)).GetFileSystemInfos().Length
+        }
+    } finally {
+        $env:TEMP, $env:TMP, $env:TMPDIR = $oldTemp, $oldTmp, $oldTmpDir
+        Pop-Location
+    }
+}
+
 function Invoke-Native {
     $run = [IO.Directory]::CreateDirectory((Join-Path $Root "native-$([guid]::NewGuid().ToString('N'))"))
     Protect-Directory $run
@@ -346,8 +459,12 @@ public static class QaDirectory {
         Protect-Directory ([IO.DirectoryInfo]::new($Root))
         Assert-PrivateRoot
         $entries = @(Get-PrivateEntries ([IO.DirectoryInfo]::new($Root)))
-        if ($Phase -in 'Native', 'Community') {
-            if ($Phase -eq 'Community') { Invoke-Community } else { Invoke-Native }
+        if ($Phase -in 'Native', 'Community', 'Policy', 'Compare', 'Verify') {
+            switch ($Phase) {
+                'Community' { Invoke-Community }
+                'Native' { Invoke-Native }
+                default { Invoke-Diagnostics }
+            }
             $receipt | ConvertTo-Json -Depth 5 -Compress
             if (!$receipt.ok) { exit 1 }
             return
