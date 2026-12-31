@@ -277,12 +277,12 @@ def blocked_click(panel, toggle):
         raise RuntimeError('工作空间入口被遮挡')
     panel.click(box)
     panel.check()
-def open_sample(panel, zh):
+def open_sample(panel, zh, *, expected='固定工作空间内容'):
     page = panel.page
     chat = page.get_by_role('button', name=('打开聊天 ' if zh else 'Open chat ') + '工作空间样本', exact=True)
     panel.open_sessions(sample=chat)
     panel.click_locator(chat)
-    panel.locate('固定工作空间内容')
+    panel.locate(expected)
     panel.check()
 
 

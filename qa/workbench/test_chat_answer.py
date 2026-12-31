@@ -36,7 +36,8 @@ class AnswerTest(unittest.TestCase):
             turn(messages, ['workspace_document'])
 
     def test_feedback_history_checks_plain_and_returns_scrollback(self):
-        original = [dict(role='assistant', content='original')]
+        original = [dict(tool_call=dict(observed_through=26, id=i)) for i in range(6)] + [
+            dict(role='assistant', content='original')]
         message = dict(text='follow', selection=dict(version=1, items=[]))
         raw = original + [dict(role='user', content='follow', workspace_feedback=message['selection']),
                           dict(role='assistant', content=qa.feedback.REPLY)]
@@ -52,6 +53,7 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(read(raw, paged), paged)
         for plain, scroll in [(raw[:-1], paged), (raw, raw), (raw, paged[:-1]),
                               ([*raw[:-1], raw[-1] | dict(message_id='unexpected')], paged),
+                              (raw, [paged[0] | dict(tool_call=dict(id=0, observed_through=26.0)), *paged[1:]]),
                               (raw, [paged[0] | dict(content='changed'), *paged[1:]]),
                               (raw, [paged[0] | dict(message_id='1'), *paged[1:]])]:
             with self.assertRaises(ValueError):

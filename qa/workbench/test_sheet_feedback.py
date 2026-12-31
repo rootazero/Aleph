@@ -11,6 +11,31 @@ import chat_answer as qa
 import sheet_feedback as feedback
 
 
+EDIT = 'qa-a1-271e49ca1f404723b3ab0b0c17fd46e9'
+IDS = ['answer_' + str(i) * 32 for i in range(3)]
+
+
+def route(current):
+    context = dict(current=current, attachments=[], previous_answer=None, previous_mode=None, previous_user=None)
+    return dict(model='fixture', stream=True, max_tokens=128, tool_choice=dict(type='none'),
+                messages=[dict(role='user', content='Context JSON: ' + json.dumps(context))])
+
+
+def execution(count=3):
+    messages = [dict(role='user', content='initial')]
+    for i in range(count):
+        part = dict(type='tool_use', name='workspace_document', id=IDS[i],
+                    input=dict(action='present_answer', block=qa.block(i == 2)))
+        messages.append(dict(role='assistant', content=[part]))
+        messages.append(dict(role='user', content=[dict(type='tool_result', tool_use_id=IDS[i], content='ok')]))
+    return dict(model='fixture', stream=True, tools=[dict(name='workspace_document', description='edited')],
+                messages=messages)
+
+
+def tools(watermark):
+    return [dict(source_seq=i, tool_call=dict(observed_through=watermark, id=i)) for i in range(1, 7)]
+
+
 class SheetFeedbackTest(unittest.TestCase):
     def setUp(self):
         self.key = dict(session=qa.SESSION, kind='sheet', id='sheet1')
@@ -21,7 +46,7 @@ class SheetFeedbackTest(unittest.TestCase):
         create = dict(session=qa.SESSION, factor=3, presentation='answer_sheet', source=self.source,
                       session_instance='instance', request_id=str(uuid4()))
         edit = dict(key=self.key, base_revision='1', request_id=str(uuid4()),
-                    ops=[dict(op='set_cell', row_id='r1', column_id='name', text='edited')])
+                    ops=[dict(op='set_cell', row_id='r1', column_id='name', text=EDIT)])
         first = dict(session_key=qa.SESSION, message='marker', idempotency_key='first', stream=True, channel='gui:chat')
         second = first | dict(message=self.message, idempotency_key='second')
         self.frames = [dict(method='chat.send', params=first), dict(method='workbench.create', params=create),
@@ -68,13 +93,58 @@ class SheetFeedbackTest(unittest.TestCase):
 
     def test_fixture_associates_disclosure_with_single_streaming_followup(self):
         turn = qa.Turn(sheet=True)
-        text = feedback.PREFIX + json.dumps([dict(source=self.item, values=[['edited', '60'], ['B', '120']])])
-        body = dict(stream=True, messages=[dict(role='user', content=turn.follow + text)])
+        text = feedback.PREFIX + json.dumps([dict(source=self.item, values=[[EDIT, '60'], ['B', '120']])])
+        body = execution()
+        body['messages'].extend([dict(role='user', content=turn.follow), dict(role='user', content=text)])
+        decision = route(turn.follow)
+        self.assertEqual(turn.reply(decision).lower(), 'chat')
         self.assertEqual(turn.reply(body), feedback.REPLY)
-        feedback.verify_provider(turn.disclosures, self.item, turn.follow)
-        turn.reply(body | dict(stream=False))
-        with self.assertRaises(ValueError):
-            feedback.verify_provider(turn.disclosures, self.item, turn.follow)
+        feedback.verify_provider(turn.disclosures, self.item, turn.follow, IDS)
+        for change in [dict(tools=body['tools']), dict(max_tokens=129), dict(tool_choice=None), dict(stream=False),
+                       dict(model='other'), dict(extra=text), dict(extra=EDIT), dict(extra={'C': 90}),
+                       dict(messages=route('other')['messages']), dict(messages=decision['messages'] * 2)]:
+            with self.assertRaises(ValueError):
+                feedback.verify_provider([decision | change, body], self.item, turn.follow, IDS)
+        for calls in [[body], [decision]*2 + [body], [body, decision], [decision, body, body]]:
+            with self.assertRaises(ValueError):
+                feedback.verify_provider(calls, self.item, turn.follow, IDS)
+
+    def test_initial_requests_require_ordered_tool_prefixes(self):
+        calls = [route('initial')] + [execution(i) for i in range(4)]
+        feedback.verify_initial(calls, 'initial', IDS)
+        for bad in [calls[1:], calls + calls[-1:], calls[:2] + [execution(2)] + calls[3:],
+                    [route('follow')] + calls[1:], calls[:-1] + [execution() | dict(extra=EDIT)]]:
+            with self.assertRaises(ValueError):
+                feedback.verify_initial(bad, 'initial', IDS)
+
+    def test_scope_is_limited_to_owned_unscoped_sample(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / 'profile/data/sessions' / qa.SESSION / 'metadata.json'
+            path.parent.mkdir(parents=True)
+            meta = dict(key=qa.SESSION, owner_user_id='u-owner', topic='sample')
+            for change in [dict(key='other'), dict(owner_user_id='other'), dict(scope_id='group')]:
+                qa.a.save(path, meta | change)
+                with self.assertRaises(ValueError):
+                    qa.scope_sheet_sample(root)
+                self.assertEqual(qa.a.read(path), meta | change)
+            qa.a.save(path, meta)
+            qa.scope_sheet_sample(root)
+            self.assertEqual(qa.a.read(path), meta | dict(scope_id='personal:u-owner'))
+
+    def test_tool_watermark_is_shared_monotonic_and_covers_visible_events(self):
+        tail = [dict(role='user', content='follow', workspace_feedback=self.message['selection']),
+                dict(role='assistant', content=feedback.REPLY, source_seq=32)]
+        feedback.verify_history(tools(33) + tail, tools(26), self.message)
+        for old, new in [(tools(34), tools(33)), (tools(26), tools(31)), (tools(26), tools(33)[:-1]),
+                         ([], [])] + [(tools(26), tools(v)) for v in [True, -1, 0, 2**64, 33.0, None]]:
+            with self.assertRaises(ValueError):
+                feedback.verify_history(new + tail, old, self.message)
+        for field in [dict(id=9), dict(observed_through=34)]:
+            new = tools(33)
+            new[0]['tool_call'].update(field)
+            with self.assertRaises(ValueError):
+                feedback.verify_history(new + tail, tools(26), self.message)
 
     def test_frames_require_same_resource_two_writes_unique_send_and_history_read(self):
         def check(frames, changes):
@@ -82,7 +152,7 @@ class SheetFeedbackTest(unittest.TestCase):
         check(self.frames, self.changes)
         for index, patch in [(1, dict(factor=2)), (2, dict(session_instance='other')),
                              (3, dict(idempotency_key='first')), (3, dict(idempotency_key=' ')),
-                             (3, dict(values=['edited'])), (3, dict(expected_revision={'values': [60]})),
+                             (3, dict(values=[EDIT])), (3, dict(expected_revision={'values': [60]})),
                              (3, dict(message=self.message | dict(values=['60']))),
                              (4, dict(session_key='other'))]:
             frames = deepcopy(self.frames)
@@ -121,51 +191,84 @@ class SheetFeedbackTest(unittest.TestCase):
                 check(bad)
 
     def test_provider_only_receives_one_selected_rectangle(self):
-        values = [['edited', '60'], ['B', '120']]
+        values = [[EDIT, '60'], ['B', '120']]
         def payload(grid):
             return feedback.PREFIX + json.dumps([dict(source=self.item, values=grid)])
-        old = dict(type='tool_use', name='workspace_document', input=dict(action='present_answer', block=qa.block(True)))
         def request(text):
-            return dict(stream=True, messages=[dict(role='assistant', content=[old]),
-                        dict(role='user', content=[dict(type='text', text='follow '+text)])], system='C and 90')
+            body = execution()
+            body['messages'].extend([dict(role='user', content='follow'),
+                                     dict(role='user', content=[dict(type='text', text=text)])])
+            return body
+
+        def check(calls):
+            feedback.verify_provider([route('follow'), *calls], self.item, 'follow', IDS)
+
         text = payload(values)
         body = request(text)
-        feedback.verify_provider([body], self.item, 'follow')
+        check([body])
         nested = dict(rows=[dict(cells=[dict(text='C'), dict(text='90')])])
         for extra in ['C', 90, dict(label='C'), dict(value=90), 'C and 90']:
-            feedback.verify_provider([body | dict(extra=extra)], self.item, 'follow')
-        for extra in [nested, {'C': 90}, {'B': {'value': 120}}, ['A', dict(value=60)],
+            check([body | dict(extra=extra)])
+        isolated = deepcopy(body)
+        isolated['messages'][5]['extra'] = 90
+        isolated['messages'][5]['content'].append(dict(type='text', text='90'))
+        check([isolated])
+        for extra in [dict(rows=[['A', 20], ['B', 40], ['C', 30]]), 'row: ' + json.dumps(json.dumps({'C': 90})),
+                      qa.block(True), dict(action='present_answer', block=qa.block(False)), nested, {'C': 90}, {'B': {'value': 120}}, ['A', dict(value=60)],
                       'row: ' + json.dumps(nested), json.dumps({'C': 90}),
                       dict(rows=[nested, nested]), [dict(text='C'), dict(value=90.0)],
                       [dict(text='C'), dict(text='90')], {'cells': ['C', '90']},
                       json.dumps(dict(data=json.dumps(nested))), json.dumps(json.dumps(nested)),
                       '{"C": 90, "C": 30}', '[' * 1000 + ']' * 1000]:
             with self.subTest(extra=extra), self.assertRaises(ValueError):
-                feedback.verify_provider([body | dict(extra=extra)], self.item, 'follow')
+                check([body | dict(extra=extra)])
+        for change in ['role', 'id', 'type', 'name', 'action', 'block', 'copy', 'extra', 'duplicate', 'order']:
+            bad = deepcopy(body)
+            messages = bad['messages']
+            part = messages[1]['content'][0]
+            if change == 'role':
+                messages[1]['role'] = 'user'
+            elif change in ('id', 'type', 'name'):
+                part[change] = 'other'
+            elif change == 'action':
+                part['input']['action'] = 'other'
+            elif change == 'block':
+                part['input']['block']['complete'] = 0
+            elif change == 'copy':
+                messages[5]['extra'] = qa.block(True)
+            elif change == 'extra':
+                part['input']['extra'] = qa.block(False)
+            elif change == 'duplicate':
+                messages.append(messages[1])
+            else:
+                messages[1], messages[3] = messages[3], messages[1]
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check([bad])
         duplicate = text.replace('"values":', '"values": [["C", 90]], "values":')
         with self.assertRaises(ValueError):
-            feedback.verify_provider([request(duplicate)], self.item, 'follow')
+            check([request(duplicate)])
         split = deepcopy(body)
         split['messages'][-1]['content'].extend(dict(type='text', text=v) for v in ('C', '90'))
         with self.assertRaises(ValueError):
-            feedback.verify_provider([split], self.item, 'follow')
+            check([split])
         for calls in [[], [body, body], [request(text + text)], [request(payload(values + [['C', '90']]))],
-                      [body | dict(system='edited')], [body | dict(system='[["B","120"]]')], [request(text + '\n[["C","90"]]')],
+                      [body | dict(system=EDIT)], [body | dict(system='[["B","120"]]')], [request(text + '\n[["C","90"]]')],
                       [body | dict(extra={'data': [['C', 90]]})], [body | dict(extra={'value': '90', 'name': 'C'})],
                       [body | dict(system='data: {"name": "C", "value": 90}')], [body | dict(system='[["C","90"]]')],
                       [body | dict(stream=False)], [body | dict(messages=[dict(role='user', content='follow'),
                                                                dict(role='assistant', content=text)])], [body | dict(messages=[], extra=text)]]:
             with self.assertRaises(ValueError):
-                feedback.verify_provider(calls, self.item, 'follow')
+                check(calls)
         turn = qa.Turn(sheet=True)
         turn.reply(dict(stream=True, messages=[dict(role='user', content=turn.follow + text)]))
         turn.reply(dict(stream=False, messages=[dict(role='user', content='[["C","90"]]')]))
         self.assertEqual(len(turn.disclosures), 2)
         with self.assertRaises(ValueError):
-            feedback.verify_provider(turn.disclosures, self.item, turn.follow)
+            feedback.verify_provider(turn.disclosures, self.item, turn.follow, IDS)
 
     def test_web_history_needs_success_on_reopened_socket_with_actual_rows(self):
-        rows = [dict(role='user', content='follow', workspace_feedback=self.message['selection']),
+        rows = [dict(tool_call=dict(observed_through=33)),
+                dict(role='user', content='follow', workspace_feedback=self.message['selection']),
                 dict(role='assistant', content=feedback.REPLY)]
         raw = rows
         rows = [row | dict(message_id=str(i)) for i, row in enumerate(raw)]
@@ -173,7 +276,8 @@ class SheetFeedbackTest(unittest.TestCase):
         request = dict(jsonrpc='2.0', id=7, method='chat.history', params=params)
         response = dict(jsonrpc='2.0', id=7, result=dict(messages=rows))
         for reply in [None, response | dict(result=dict(messages=raw)),
-                      response | dict(result=dict(messages=[rows[0], rows[1] | dict(message_id='other')])),
+                      response | dict(result=dict(messages=[rows[0] | dict(tool_call=dict(observed_through=33.0)), *rows[1:]])),
+                      response | dict(result=dict(messages=[rows[0], rows[1] | dict(message_id='other'), rows[2]])),
                       response | dict(id=8), dict(id=7, error=dict(code=-1)),
                       response | dict(result=dict(messages=[])), response | dict(result=dict(messages=rows[1:])), response]:
             evidence = qa.WebHistory()
@@ -201,7 +305,7 @@ class SheetFeedbackTest(unittest.TestCase):
                 current['framereceived'](json.dumps(reply))
             current['framesent'](json.dumps(request | dict(id=9, params=dict(session_key=qa.SESSION))))
             current['framereceived'](json.dumps(response | dict(id=9, result=dict(messages=raw))))
-            self.assertEqual(evidence.matched, reply == response)
+            self.assertEqual(evidence.matched, reply is response)
 
     def test_final_report_omits_untrusted_notifications_and_receipts(self):
         def fail(args, folder, run):
@@ -218,7 +322,7 @@ class SheetFeedbackTest(unittest.TestCase):
             self.assertFalse(json.loads(report.read_text())['passed'])
 
     def test_history_requires_original_answer_selection_and_no_values(self):
-        original = [dict(role='assistant', content=qa.MARKDOWN, answer=dict(revision='2'))]
+        original = tools(26) + [dict(role='assistant', content=qa.MARKDOWN, answer=dict(revision='2'))]
         user = dict(role='user', content='follow', workspace_feedback=self.message['selection'])
         reply = dict(role='assistant', content=feedback.REPLY)
         feedback.verify_history(original + [user, reply], original, self.message)
@@ -229,7 +333,7 @@ class SheetFeedbackTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 feedback.verify_history(original + [user, reply | extra], original, self.message)
         for rows in [[{}, user, reply], original + [user | dict(workspace_feedback=None), reply],
-                     original + [user, reply | dict(extra='edited')], original + [user, reply | dict(extra='60')],
+                     original + [user, reply | dict(extra=EDIT)], original + [user, reply | dict(extra='60')],
                      original + [user, reply | dict(context_tokens={'values': [60, 120]})],
                      original + [user | dict(timestamp=['C', '90']), reply],
                      original + [user | dict(values=[[60, 120]]), reply]]:

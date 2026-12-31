@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import adaptive as a
 import sheet_feedback as feedback
-from sheet_feedback import require
+from sheet_feedback import EDIT, block, require
 from workspace_composition import Sends, open_sample, shell
 from nsh_s3_chat.fixture_provider import install
 
@@ -38,16 +38,12 @@ def release(folder, web):
     return source / 'target/release', package, build
 
 
-def block(complete):
-    components = [dict(type='input', id='count', label='Quantity')]
-    series = []
-    if complete:
-        components.extend(dict(type=kind, id=kind, reference='prices') for kind in ('table', 'chart'))
-        series.append(dict(id='prices', multiplier='count', rows=[
-            dict(label='A', value=20), dict(label='B', value=40), dict(label='C', value=30)]))
-    return dict(catalog_version=2, id='estimate', fallback='QA price', complete=complete,
-                layout=[dict(id=c['id']) for c in components], components=components,
-                inputs=dict(count='2'), series=series)
+def scope_sheet_sample(root):
+    path = root / 'profile/data/sessions' / SESSION / 'metadata.json'
+    meta = a.read(path)
+    require(meta.get('key') == SESSION and meta.get('owner_user_id') == 'u-owner' and 'scope_id' not in meta,
+            '隔离样本会话或所有者不符')
+    a.save(path, meta | dict(scope_id='personal:u-owner'))
 
 
 class Turn:
@@ -65,6 +61,8 @@ class Turn:
     def reply(self, body):
         if self.follow:
             self.disclosures.append(body)
+            if not body.get('tools'):
+                return 'chat'
             if self.follow in str(body.get('messages', [])) and body.get('stream'):
                 return feedback.REPLY
         if not body.get('tools'):
@@ -459,7 +457,7 @@ def feedback_history(rpc, original, message):
     ids = [row.get('message_id') for row in rows]
     require(all(isinstance(mid, str) and mid.strip() for mid in ids) and len(set(ids)) == len(ids),
             '滚动历史消息标识缺失或重复')
-    require(len(rows) == len(plain) and all(row == base | dict(message_id=mid)
+    require(len(rows) == len(plain) and all(feedback.same_json(row, base | dict(message_id=mid))
             for row, base, mid in zip(rows, plain, ids)), '普通历史与滚动历史不一致')
     return rows
 
@@ -489,7 +487,7 @@ class WebHistory:
             if reply.get('id') in pending:
                 pending.remove(reply['id'])
                 if ('error' not in reply and isinstance(reply.get('result'), dict)
-                        and reply['result'].get('messages') == self.expected):
+                        and feedback.same_json(reply['result'].get('messages'), self.expected)):
                     self.matched = True
 
         socket.on('framesent', sent)
@@ -535,13 +533,13 @@ def sheet_round_trip(panel, rpc, turn, zh, original, capture, wait_for, sends):
     require(created['revision'] == '1' and len(rows) == 3 and len(columns) == 2
             and [grid['cells'][r][c] for r in rows for c in columns] == list(TABLE), '建表数据与试算不符')
     capture('created')
-    web_edit(panel, cell, 'A', 'edited')
-    web_focus(panel, cell, 'edited')
+    web_edit(panel, cell, 'A', EDIT)
+    web_focus(panel, cell, EDIT)
     page.keyboard.press('Enter')
     panel.check()
     wait_for(lambda: document()['revision'] == '2', '未保存单元格')
     saved = document()
-    require(saved['revision'] == '2' and saved['body']['cells'][rows[0]][columns[0]] == 'edited', 'A1 修改未持久化')
+    require(saved['revision'] == '2' and saved['body']['cells'][rows[0]][columns[0]] == EDIT, 'A1 修改未持久化')
     capture('saved')
     click(control('button', 'Back to original message', '回到原消息'))
     wait_for(lambda: not cell.is_visible() and trigger.is_visible(), '未回到原回答')
@@ -552,7 +550,7 @@ def sheet_round_trip(panel, rpc, turn, zh, original, capture, wait_for, sends):
         click(trigger)
     click(latest)
     wait_for(cell.is_visible, '未重开表格')
-    require(cell.input_value() == 'edited' and document() == saved, '重开内容或版本变化')
+    require(cell.input_value() == EDIT and document() == saved, '重开内容或版本变化')
     capture('reopened')
     click(cell)
     click(control('button', 'Extend selection', '扩展选区'))
@@ -592,7 +590,7 @@ def sheet_round_trip(panel, rpc, turn, zh, original, capture, wait_for, sends):
     panel.check()
     page.reload()
     panel.check()
-    open_sample(panel, zh)
+    open_sample(panel, zh, expected=feedback.REPLY)
     wait_for(lambda: turn.history.matched, '重开后未收到与本机会话一致的 Web 历史')
     check_reference()
     capture('sent')
@@ -781,6 +779,8 @@ def exercise(args, folder, run):
     with a.capture_paths(folder, 'answer') as (root, pipe), (folder / 'server.log').open('wb') as log, ExitStack() as stack:
         port = shell.fixture_port()
         env = a.profile_for_capture(root, port, package)
+        if turn.follow:
+            scope_sheet_sample(root)
         config = root / 'profile/config.toml'
         settings = config.read_text()
         if web:
@@ -836,10 +836,9 @@ def exercise(args, folder, run):
             else:
                 verify_frames(frames, turn.marker)
     if turn.follow:
-        for body in turn.disclosures[:turn.feedback_start]:
-            feedback.check_extra_data(body)
+        feedback.verify_initial(turn.disclosures[:turn.feedback_start], turn.marker, turn.ids)
         calls = turn.disclosures[turn.feedback_start:]
-        feedback.verify_provider(calls, message['selection']['items'][0], turn.follow)
+        feedback.verify_provider(calls, message['selection']['items'][0], turn.follow, turn.ids)
         run.update(feedback_calls=len(calls), web_history_matched=turn.history.matched, history_ranges=1, history_cells=4)
     turn.verify(args.version)
     require(gateway.returncode == 0, '隔离服务异常退出')
