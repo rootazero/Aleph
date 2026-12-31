@@ -1,5 +1,5 @@
 import { Path2D, type CanvasRenderingContext2D } from "nsh";
-import { canvasArrow, canvasLabel, canvasOutline, canvasPaint, type PaintShape } from "./canvasPaint";
+import { CANVAS_LINE_HEIGHT, canvasArrow, canvasLabel, canvasOutline, canvasPaint, type PaintShape } from "./canvasPaint";
 
 export type DrawingShape = PaintShape & {
   id: string; x: number; y: number; z: string; asset_id?: string;
@@ -45,7 +45,7 @@ export function drawShape(cx: CanvasRenderingContext2D, shape: DrawingShape, sel
     cx.textBaseline = "top";
     cx.textAlign = label.center ? "center" : "left";
     for (const [index, line] of label.lines.entries()) {
-      cx.fillText(line, x + label.x, y + label.y + index * 18);
+      cx.fillText(line, x + label.x, y + label.y + index * CANVAS_LINE_HEIGHT);
     }
   }
   if (selected) {

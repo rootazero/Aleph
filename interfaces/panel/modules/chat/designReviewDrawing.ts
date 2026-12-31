@@ -1,12 +1,16 @@
 import type { CanvasModel } from "aleph/panel";
 import { Path2D, type CanvasRenderingContext2D } from "nsh";
 import { canvasLayerOrder, drawShape, type DrawingShape } from "./canvasDrawing";
-import { canvasExportBounds } from "./canvasPaint";
+import { canvasPreviewBounds } from "./canvasPaint";
 
-export function previewFrame(shapes: DrawingShape[], width: number, height: number) {
+function previewShape(shape: DrawingShape, htmlLabel?: string) {
+  return shape.type === "html" && htmlLabel !== undefined ? { ...shape, title: htmlLabel } : shape;
+}
+
+export function previewFrame(shapes: DrawingShape[], width: number, height: number, htmlLabel?: string) {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   for (const shape of shapes) {
-    const box = canvasExportBounds(shape);
+    const box = canvasPreviewBounds(previewShape(shape, htmlLabel));
     left = Math.min(left, box.x);
     top = Math.min(top, box.y);
     right = Math.max(right, box.x + box.w);
@@ -27,14 +31,14 @@ export function preparePreview(shapes: DrawingShape[]) {
     model: CanvasModel, sources: Map<string, string>, htmlLabel: string) {
     cx.fillStyle = "#f5f7fb";
     cx.fillRect(0, 0, size.width, size.height);
-    const frame = previewFrame(ordered, size.width, size.height);
+    const frame = previewFrame(ordered, size.width, size.height, htmlLabel);
     if (!frame) return;
     cx.save();
     cx.translate(frame.x, frame.y);
     cx.scale(frame.scale, frame.scale);
     for (const shape of ordered) {
       const image = shape.type === "image" && shape.asset_id ? sources.get(shape.asset_id) : undefined;
-      drawShape(cx, shape.type === "html" ? { ...shape, title: htmlLabel } : shape, false,
+      drawShape(cx, previewShape(shape, htmlLabel), false,
         (item, clean, width) => new Path2D(item.style?.stroke === "sketch" ? model.sketchPath(clean, item.id, width) ?? clean : clean), image);
     }
     cx.restore();

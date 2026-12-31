@@ -2,6 +2,7 @@ import { CanvasModel } from "aleph/panel";
 import { OffscreenCanvas } from "nsh";
 import { expect, test } from "nsh/test";
 import { readCanvasAsset, type AssetLimits } from "./canvasAsset";
+import { canvasExportBounds, canvasPreviewBounds } from "./canvasPaint";
 import { preparePreview } from "./designReviewDrawing";
 
 for (const width of [390, 1320]) test(`design review draws retained content in layer order ${width}`, () => {
@@ -52,4 +53,47 @@ test("design review reads a complete historical image and rejects inconsistent c
     try { await read(); } catch (error) { failure = String(error); }
     expect(failure.includes("Invalid Canvas asset chunk")).toBe(true);
   } finally { model.dispose(); }
+});
+
+for (const width of [390, 1320]) test(`design review fits painted text in the transformed preview ${width}`, () => {
+  const canvas = new OffscreenCanvas(width, 224);
+  const cx = canvas.getContext("2d");
+  const model = new CanvasModel();
+  const tiny = { type: "text", id: "tiny", z: "a1", x: 52, y: 18, w: 1, h: 1, text: "A" };
+  const htmlLabel = width === 390 ? "画布 HTML 画框" : "Canvas HTML frame";
+  const long = "宽W".repeat(4096);
+  try {
+    for (const [shape, expected] of [
+      [tiny, ["A"]],
+      [{ ...tiny, x: -250, y: -120, h: 52, text: `行\n第二行中文\n${long}` }, ["行", "第二行中文"]],
+      [{ ...tiny, text: long }, [long]],
+      [{ ...tiny, type: "html", text: undefined, title: "X" }, [htmlLabel]],
+    ] as const) {
+      let tx = 0, ty = 0, scale = 0;
+      cx.translate = (x, y) => { if (!scale) { tx = Number(x); ty = Number(y); } };
+      cx.scale = (x) => { scale = Number(x); };
+      const painted: string[] = [];
+      cx.fillText = (line, x, y) => {
+        painted.push(line);
+        const left = tx + Number(x) * scale, top = ty + Number(y) * scale;
+        expect(left >= 8 && top >= 8).toBe(true);
+        expect(top + 14 * scale <= 216).toBe(true);
+        const measured = cx.measureText(line).width;
+        expect(measured > 0 && left + measured * scale <= width - 8).toBe(true);
+      };
+      preparePreview([shape]).draw(cx, canvas, model, new Map(), htmlLabel);
+      expect(painted).toEqual([...expected]);
+      expect(Number.isFinite(scale) && scale > 0).toBe(true);
+      if (shape.h === 52) expect(scale > 1).toBe(true);
+    }
+  } finally { model.dispose(); }
+});
+
+test("design review preserves export bounds and curved arrow labels", () => {
+  const tiny = { type: "text", x: 52, y: 18, w: 1, h: 1, text: "A" };
+  expect(canvasExportBounds(tiny)).toEqual({ x: 47, y: 13, w: 11, h: 11 });
+  expect(canvasPreviewBounds({ ...tiny, text: "" })).toEqual(canvasExportBounds(tiny));
+  const arrow = { type: "arrow", x: -50, y: -60, w: 100, h: 1,
+    start: { x: 0, y: 0 }, end: { x: 100, y: 0 }, bend: 35, label: "Plan <review>" };
+  expect(canvasPreviewBounds(arrow)).toEqual(canvasExportBounds(arrow));
 });
