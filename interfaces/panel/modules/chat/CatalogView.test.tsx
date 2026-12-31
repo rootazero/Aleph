@@ -976,6 +976,67 @@ for (const mode of ["pending", "displayed", "replacement", "duplicate"]) test(`s
   expect(requests.length).toBe(0);
 });
 
+for (const mode of ["retry", "replacement", "direct", "newer"]) test(`surface query cleanup ${mode}`, async () => {
+  const { app, state, queries, reads, change, hold } = await market();
+  await app.press("选择可见区间");
+  await app.type("label:模拟数量", "3");
+  await app.waitFor("模拟损失 6 · 2 根行情");
+  const finish = hold(), count = reads.length;
+  if (mode === "direct") state.instance = "two";
+  await change("surface", "survey", "2");
+  await app.waitUntil(() => reads.length > count);
+  expect(app.shows("label:模拟数量")).toBe(false);
+  expect(queries.length).toBe(1);
+  if (mode !== "direct") state.error = -32009;
+  finish();
+  if (mode !== "direct") {
+    await app.waitFor("无法读取，请检查权限或重新连接");
+    expect(queries.length).toBe(1);
+    expect(app.shows("label:模拟数量")).toBe(false);
+    if (mode === "replacement") state.instance = "two";
+    if (mode === "newer") {
+      await change("surface", "survey", "3");
+      await change("surface", "survey", "2");
+      state.revision = "2";
+    }
+    state.error = 0;
+    const before = reads.length;
+    await app.press("重新读取");
+    await app.waitUntil(() => reads.length > before);
+    if (mode !== "replacement") {
+      await app.wait(100);
+      expect(app.shows("label:模拟数量")).toBe(false);
+      expect(queries.length).toBe(1);
+      state.revision = mode === "newer" ? "3" : "2";
+      await app.press("重新读取");
+    }
+  }
+  await app.waitFor("label:模拟数量");
+  await app.waitFor(`survey · v${state.revision}`);
+  expect(queries.length).toBe(1);
+  await app.press("选择可见区间");
+  await app.type("label:模拟数量", "2");
+  await app.waitFor("模拟损失 4 · 2 根行情");
+  expect(queries.map(query => query.quantity)).toEqual(["3", "2"]);
+});
+
+for (const mode of ["close", "disconnect"]) test(`surface query teardown ${mode}`, async () => {
+  const { app, queries, reads, change, hold, connection } = await market();
+  await app.press("选择可见区间");
+  await app.type("label:模拟数量", "3");
+  await app.waitFor("模拟损失 6 · 2 根行情");
+  const finish = hold(), count = reads.length;
+  await change();
+  await app.waitUntil(() => reads.length > count);
+  if (mode === "close") await app.press("id:workspace-close");
+  else await app.host.send("aleph.connection", { ...connection(), state: "disconnected", subject: null });
+  finish();
+  await app.wait(100);
+  expect(app.shows("label:模拟数量")).toBe(false);
+  expect(app.shows("模拟损失 6 · 2 根行情")).toBe(false);
+  expect(queries.length).toBe(1);
+});
+
 test("surface risk authorization survives an unrelated source refresh", async () => {
   const { app, queries, reads, hold, change, other } = await market("extra");
   await app.press("选择可见区间");

@@ -210,9 +210,18 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
   const writable = (read = state()) => current() && read?.can_edit === true && sdk.workspaceViews().some(v => v.id === "catalog" &&
     v.permissions?.includes("workbench.apply") && v.permissions.includes("workbench.review"));
   // Each surface notification requires a new instance check, even at the same revision.
-  const riskAccess = signal<{ pending: boolean; revision?: string }>({ pending: false });
+  const queryAccess = signal<{ pending: boolean; instance?: string; revision?: string }>({ pending: true });
+  function invalidateQueries(read: CatalogRead | null, event?: Change) {
+    queryAccess.update(access => {
+      const instance = read?.session_instance ?? access.instance;
+      let revision = access.instance === instance ? access.revision : undefined;
+      if (read && !covers(revision, read.document.revision)) revision = read.document.revision;
+      if (isRevision(event?.revision) && !covers(revision, event.revision)) revision = event.revision;
+      return { pending: true, instance, revision };
+    });
+  }
   function clear() {
-    riskAccess.set({ pending: false });
+    invalidateQueries(state());
     if (frame !== undefined) cancelAnimationFrame(frame);
     frame = undefined; scheduled.length = 0; invalidSources.clear(); candidate = undefined;
     ++sequence; draft()?.invalidate(); draft.set(null); state.set(null);
@@ -221,7 +230,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
   const tradeAvailable = () => current() && sdk.workspaceViews().some(v => v.id === "trade" && v.status === "enabled" && (!v.room || v.room.sessionKey === session));
   const readRisk: ReadRisk = async (ref, query) => {
     const read = state();
-    const access = riskAccess();
+    const access = queryAccess();
     function authorized(projection: Projection) {
       const body = projection.document.body;
       return body.kind === "surface" && body.catalog_version === 2 && body.complete &&
@@ -235,7 +244,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     };
     const { document, session_instance, risk } = response;
     const latest = state();
-    if (!tradeAvailable() || riskAccess() !== access || !latest || !authorized(latest) ||
+    if (!tradeAvailable() || queryAccess() !== access || !latest || !authorized(latest) ||
       latest.session_instance !== read.session_instance || latest.document.revision !== read.document.revision ||
       session_instance !== read.session_instance || document.revision !== read.document.revision ||
       document.key.session !== session || document.key.kind !== key.kind || document.key.id !== key.id ||
@@ -290,14 +299,16 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
   function notify(event: Change) {
     const read = state();
     if (!current()) return;
-    if (!read) return deferTarget(event);
+    if (!read) {
+      if (matches(key, event) && queryAccess().instance) invalidateQueries(null, event);
+      return deferTarget(event);
+    }
     if (!relevant(read, event)) return;
     const body = read.document.body;
     ++reviewEpoch;
     draft()?.invalidate();
     if (matches(key, event)) {
-      const prior = riskAccess().revision;
-      riskAccess.set({ pending: true, revision: isRevision(event.revision) && !covers(prior, event.revision) ? event.revision : prior });
+      invalidateQueries(read, event);
     } else if (body.kind === "surface") {
       for (const ref of body.references) if (matches(ref.key, event) && !covers(ref.revision, event.revision)) {
         invalidateSource(ref.id, event);
@@ -322,7 +333,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     const token = ++sequence;
     if (!current()) return [];
     try {
-      const access = riskAccess();
+      const access = queryAccess();
       const initial = seed;
       seed = undefined;
       const checks = new Map([...invalidSources].map(([id, source]) => [id, source.check]));
@@ -351,6 +362,11 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
         if (stalled) {
           message.set({ key: "chat.panel.catalog_access", args: undefined });
         } else queue.push(root);
+        return seen;
+      }
+      // Clearing the editor must not let a stale retry reauthorize the same instance.
+      if (!previous && access.instance === read.session_instance && !covers(revision, access.revision)) {
+        message.set({ key: "chat.panel.catalog_access", args: undefined });
         return seen;
       }
       candidate = undefined;
@@ -408,8 +424,8 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
         pending.set(!!local.pending); attempt.set(local.unknownSend);
         conflict.set(local.revision !== revision);
         publish(read);
-        if (access.pending && riskAccess() === access && (!access.revision || covers(revision, access.revision))) {
-          riskAccess.set({ pending: false });
+        if (access.pending && queryAccess() === access && (access.instance !== read.session_instance || covers(revision, access.revision))) {
+          queryAccess.set({ pending: false });
         }
         if (body.kind !== "surface" || (body.catalog_version !== 1 && body.catalog_version !== 2)) {
           draft.set(null);
@@ -551,7 +567,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     <If when={draft()}>{d => <View class="gap-2">
       <If when={!writable()}><Text class="text-muted-foreground">{props.panel.t("chat.panel.sheet_editor_read_only")}</Text></If>
       <CatalogView marketVersion={JSON.stringify([state()!.session_instance, state()!.document.revision, tradeAvailable()])}
-        readRisk={tradeAvailable() && !riskAccess().pending ? readRisk : undefined} interact={props.panel.interact} t={props.panel.t} surface={state()!.document.body as Surface} draft={d()} sources={state()!.sources}
+        readRisk={tradeAvailable() && !queryAccess().pending ? readRisk : undefined} interact={props.panel.interact} t={props.panel.t} surface={state()!.document.body as Surface} draft={d()} sources={state()!.sources}
         readOnly={!writable() || pending() || conflict() || unknown() || sending()} onReview={id => void review(d(), id)}
         refresh={(id, revision) => { d().stage({ op: "refresh_reference", id, revision }); void save(); }} />
       <If when={d().dirty()}><PanelAction label={pending() ? props.panel.t("chat.panel.catalog_retry") : props.panel.t("chat.panel.catalog_save")} disabled={!writable() || d().busy() || invalidMove()} onPress={() => void save()} /></If>
