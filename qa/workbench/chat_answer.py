@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import adaptive as a
 import sheet_feedback as feedback
-from sheet_feedback import EDIT, block, require
+from sheet_feedback import EDIT, ReopenStage, block, require
 from workspace_composition import Sends, open_sample, shell
 from nsh_s3_chat.fixture_provider import install
 
@@ -494,6 +494,27 @@ class WebHistory:
         socket.on('framereceived', received)
 
 
+def reopen_sheet(panel, zh, history, wait_for, check_reference, capture):
+    stage = ReopenStage.BEFORE
+    try:
+        panel.check()
+        stage = ReopenStage.RELOAD
+        panel.page.reload()
+        stage = ReopenStage.AFTER
+        panel.check()
+        stage = ReopenStage.SAMPLE
+        open_sample(panel, zh, expected=feedback.REPLY)
+        stage = ReopenStage.HISTORY
+        wait_for(lambda: history.matched, '重开后未收到与本机会话一致的 Web 历史')
+        stage = ReopenStage.REFERENCE
+        check_reference()
+        stage = ReopenStage.CAPTURE
+        capture('sent')
+    except Exception as error:
+        error._sheet_reopen_stage = stage
+        raise
+
+
 def sheet_round_trip(panel, rpc, turn, zh, original, capture, wait_for, sends):
     page = panel.page
 
@@ -587,13 +608,7 @@ def sheet_round_trip(panel, rpc, turn, zh, original, capture, wait_for, sends):
                 range=dict(type='cells', rows=rows[:2], columns=columns))
     message = dict(type='workspace_feedback', text=turn.follow, selection=dict(version=1, items=[item]))
     turn.history.reopen(feedback_history(rpc, original, message))
-    panel.check()
-    page.reload()
-    panel.check()
-    open_sample(panel, zh, expected=feedback.REPLY)
-    wait_for(lambda: turn.history.matched, '重开后未收到与本机会话一致的 Web 历史')
-    check_reference()
-    capture('sent')
+    reopen_sheet(panel, zh, turn.history, wait_for, check_reference, capture)
     return message, source
 
 

@@ -78,10 +78,26 @@ class SheetFeedbackTest(unittest.TestCase):
                 qa.main()
 
     def test_report_does_not_echo_external_errors(self):
-        self.assertEqual(feedback.safe_error(ValueError('pairing ticket')), 'ValueError')
+        external = ValueError('pairing ticket')
+        external._sheet_reopen_stage = 'untrusted body'
+        self.assertEqual(feedback.safe_error(external), 'ValueError')
         with self.assertRaises(ValueError) as caught:
             feedback.require(False, '选区草稿不符')
         self.assertEqual(feedback.safe_error(caught.exception), '选区草稿不符')
+
+    def test_reopen_reports_stage_and_original_error_type_only(self):
+        stages = ['重开前检查', '重载页面', '重载后检查', '打开样本', '等待历史', '核对选区', '采集重开结果']
+        for index, stage in enumerate(stages):
+            with self.subTest(stage=stage), patch.object(qa, 'open_sample') as sample:
+                panel, wait_for, reference, capture = Mock(), Mock(), Mock(), Mock()
+                failure = RuntimeError('secret message and session id')
+                steps = [panel.check, panel.page.reload, panel.check, sample, wait_for, reference, capture]
+                step = steps[index]
+                step.side_effect = [None] * steps[:index].count(step) + [failure]
+                with self.assertRaises(RuntimeError) as caught:
+                    qa.reopen_sheet(panel, False, Mock(), wait_for, reference, capture)
+                self.assertIs(caught.exception, failure)
+                self.assertEqual(feedback.safe_error(failure), f'{stage} RuntimeError')
 
     def test_blur_before_action_stops_without_click(self):
         panel = Mock()
@@ -209,6 +225,16 @@ class SheetFeedbackTest(unittest.TestCase):
         nested = dict(rows=[dict(cells=[dict(text='C'), dict(text='90')])])
         for extra in ['C', 90, dict(label='C'), dict(value=90), 'C and 90']:
             check([body | dict(extra=extra)])
+        for complete in (False, True):
+            raw = json.dumps(dict(action='present_answer', block=qa.block(complete)))
+            duplicate = '{"input":' + raw + ',"input":null}'
+            for extra in [raw, '"history" ' + raw, 'history: ' + raw, 'history: ' + json.dumps(raw),
+                          json.dumps('history: ' + raw), duplicate, json.dumps(duplicate), json.dumps(dict(history=[json.loads(raw)]))]:
+                with self.subTest(extra=extra), self.assertRaises(feedback.CheckFailed):
+                    check([body | dict(extra=extra)])
+        for text_only in ['history: {draft}', 'history: ' + json.dumps(json.dumps({'action': 'present_answer'})),
+                          json.dumps({'block': {'complete': False}})]:
+            check([body | dict(extra=text_only)])
         isolated = deepcopy(body)
         isolated['messages'][5]['extra'] = 90
         isolated['messages'][5]['content'].append(dict(type='text', text='90'))

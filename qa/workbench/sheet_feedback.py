@@ -1,6 +1,7 @@
 """Evidence checks for the paired Web answer-to-sheet round trip."""
 import json
 import re
+from enum import Enum
 
 PREFIX = 'spreadsheet data selected for this turn (JSON):'
 REPLY = 'Reviewed successfully'
@@ -16,7 +17,20 @@ def require(condition, message):
         raise CheckFailed(message)
 
 
+class ReopenStage(Enum):
+    BEFORE = '重开前检查'
+    RELOAD = '重载页面'
+    AFTER = '重载后检查'
+    SAMPLE = '打开样本'
+    HISTORY = '等待历史'
+    REFERENCE = '核对选区'
+    CAPTURE = '采集重开结果'
+
+
 def safe_error(error):
+    stage = getattr(error, '_sheet_reopen_stage', None)
+    if isinstance(stage, ReopenStage):
+        return f'{stage.value} {type(error).__name__}'
     return str(error) if isinstance(error, CheckFailed) else type(error).__name__
 
 
@@ -86,17 +100,16 @@ def verify_frames(frames, changes, message, source):
 def check_extra_data(node):
     # Keep only fixture cells, so nested wrappers and object keys cannot split a row.
     cells = set()
-    # Preserve duplicate keys in embedded JSON.
-    decoder = json.JSONDecoder(object_pairs_hook=list)
-
-    partial = block(False)
+    # Reject duplicate keys before decoding can overwrite an earlier value.
+    decoder = json.JSONDecoder(object_pairs_hook=unique_fields)
+    blocks = (block(False), block(True))
     attempts = 0
 
     def visit(value, depth):
         nonlocal attempts
         require(depth <= 64, '额外数据嵌套过深')
         if isinstance(value, dict):
-            require(value != partial, '重复的原始回答块')
+            require(value not in blocks, '重复的原始回答块')
             for key, child in value.items():
                 visit(key, depth + 1)
                 visit(child, depth + 1)
@@ -109,7 +122,8 @@ def check_extra_data(node):
             if value in ('A', 'B', 'C', '60', '120', '90', '20', '40', '30'):
                 cells.add(value)
             end = 0
-            for start in re.finditer(r'"(?=\s*[\[{])|[\[{]', value):
+            # A quoted prefix before raw JSON must not consume its opening brace.
+            for start in re.finditer(r'"(?=\s*[\[{]|[^"\[{]*[\[{][^"]*\\")|[\[{]', value):
                 if start.start() < end:
                     continue
                 attempts += 1
