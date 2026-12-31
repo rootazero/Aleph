@@ -1071,3 +1071,16 @@ test("sheet feedback lookup follows one attempt and never crosses a connection g
   sends.reconnect(true);
   expect(sends.feedbackRequest(sends.composerId("s"))).toBe(undefined);
 });
+
+test("design review follows the current live workspace connection", () => {
+  const raw = { ...CONNECTED, live_events: true, workspace_v1: true, workspace_design_review_v1: true };
+  const current = readConnection(raw)!;
+  expect(current.workspace_design_review_v1).toBe(true);
+  const revoked = readConnection({ ...raw, workspace_design_review_v1: false })!;
+  expect(revoked.workspace_design_review_v1).toBe(false);
+  expect(connectionChanged(current, revoked)).toBe(true);
+  for (const patch of [{ state: "disconnected" }, { live_events: false }, { workspace_v1: false },
+    { workspace_design_review_v1: "true" }, { workspace_design_review_v1: undefined }]) {
+    expect(readConnection({ ...raw, ...patch })?.workspace_design_review_v1).toBe(undefined);
+  }
+});

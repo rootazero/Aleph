@@ -25,6 +25,7 @@ export function projectPanelView(snapshot: unknown, stored: string | null, state
     connected: state.state === "connected",
     workspace_v1: state.workspace_v1,
     workspace_selection_v2: state.workspace_selection_v2,
+    workspace_design_review_v1: state.workspace_design_review_v1,
     workspace_tray: state.workspace_tray,
     native_browser_workspace: state.native_browser_workspace,
     generation, revision,

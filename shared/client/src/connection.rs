@@ -40,6 +40,8 @@ fn valid_feature_grant(requested: &[Feature], granted: &[Feature]) -> bool {
         .iter()
         .enumerate()
         .all(|(index, feature)| requested.contains(feature) && !granted[..index].contains(feature))
+        && (!granted.contains(&Feature::WorkspaceDesignReviewV1)
+            || aleph_protocol::system_hello::admits_design_review(granted))
         && (!granted.contains(&Feature::WorkspaceSelectionV2)
             || [
                 Feature::WorkspaceV1,
@@ -130,6 +132,7 @@ struct Socket {
     retain_sent_requests: bool,
     hello_workspace_v1: std::sync::OnceLock<bool>,
     hello_workspace_selection_v2: std::sync::OnceLock<bool>,
+    hello_workspace_design_review_v1: std::sync::OnceLock<bool>,
     hello_chat_answer: std::sync::OnceLock<bool>,
     stop_io: watch::Sender<bool>,
 }
@@ -168,6 +171,7 @@ impl Socket {
             retain_sent_requests,
             hello_workspace_v1: std::sync::OnceLock::new(),
             hello_workspace_selection_v2: std::sync::OnceLock::new(),
+            hello_workspace_design_review_v1: std::sync::OnceLock::new(),
             hello_chat_answer: std::sync::OnceLock::new(),
             stop_io: watch::channel(false).0,
         })
@@ -629,8 +633,12 @@ impl AlephClient {
         url: &str,
         config: &CliConfig,
         credential: ConnectionCredential,
-        hello: aleph_protocol::system_hello::HelloParams,
+        mut hello: aleph_protocol::system_hello::HelloParams,
     ) -> CliResult<(Self, mpsc::Receiver<StreamEvent>)> {
+        // Device authentication shares the desktop offer, but lacks managed review authority.
+        hello
+            .features
+            .retain(|feature| *feature != Feature::WorkspaceDesignReviewV1);
         let hello = (!matches!(credential, ConnectionCredential::SharedToken(_))).then_some(hello);
         Self::connect_authenticated(url, config, credential, hello).await
     }
@@ -750,6 +758,7 @@ impl AlephClient {
                         | Feature::WorkspaceV1
                         | Feature::WorkspaceSheetV1
                         | Feature::WorkspaceDesignV1
+                        | Feature::WorkspaceDesignReviewV1
                         | Feature::WorkspaceDocumentV1
                         | Feature::WorkspaceCatalogV1
                         | Feature::WorkspaceCatalogV2
@@ -779,6 +788,9 @@ impl AlephClient {
         let _ = socket
             .hello_workspace_selection_v2
             .set(result.features.contains(&Feature::WorkspaceSelectionV2));
+        let _ = socket
+            .hello_workspace_design_review_v1
+            .set(result.features.contains(&Feature::WorkspaceDesignReviewV1));
         let transcript = live_events && result.features.contains(&Feature::ChatTranscript);
         let _ = socket.hello_chat_answer.set(
             transcript
@@ -1468,6 +1480,15 @@ impl AlephClient {
         self.socket().hello_workspace_v1.get().copied()
     }
 
+    /// Review is restricted to the current, ready Desktop IPC connection.
+    pub fn hello_workspace_design_review_v1(&self) -> bool {
+        let socket = self.socket();
+        socket
+            .requests
+            .with_ready(|| socket.hello_workspace_design_review_v1.get() == Some(&true))
+            .unwrap_or(false)
+    }
+
     /// Only the current socket's validated hello can grant line selections.
     pub fn hello_workspace_selection_v2(&self) -> bool {
         self.socket()
@@ -1668,7 +1689,12 @@ mod tests {
             "features": ["workspace_v1", "workspace_catalog_v1", "workspace_catalog_v2",
                          "live_events", "chat_transcript", "workspace_selection_v2"]
         });
-        let request = serde_json::from_value(hello.clone()).unwrap();
+        let mut desktop = hello.clone();
+        desktop["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("workspace_design_review_v1"));
+        let request = serde_json::from_value(desktop).unwrap();
         let server = tokio::spawn(async move {
             for attempt in 0..7 {
                 let (stream, _) = listener.accept().await.unwrap();
@@ -1722,6 +1748,7 @@ mod tests {
         .unwrap();
         assert_eq!(client.hello_workspace_v1(), Some(true));
         assert!(client.hello_workspace_selection_v2());
+        assert!(!client.hello_workspace_design_review_v1());
         for _ in 1..7 {
             client.close().await.unwrap();
             client.reconnect(&config).await.unwrap();

@@ -319,14 +319,14 @@ test("first_frame_is_hello", async () => {
   socket().open();
   assert.deepEqual(socket().sent, [helloPayload(1)]);
   const expected = JSON.parse(frame("hello").payload);
-  expected.params.features.push("chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_selection_v2", "workspace_trade_v1", "workspace_trade_time_v1");
+  expected.params.features.push("chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_design_review_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_selection_v2", "workspace_trade_v1", "workspace_trade_time_v1");
   assert.deepEqual(JSON.parse(helloPayload(1)), expected);
   socket().reply(hello(1, ["live_events", "workspace_tray"]));
   await tick();
   assert.deepEqual(events.at(-1), {
     name: "aleph.connection",
     data: { state: "connected", endpoint: "https://aleph.test:18790", subject: "0123abcd", pairing: false,
-      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, max_message_bytes: golden.max_payload, workspace_v1: false, workspace_selection_v2: false, can_disconnect: true },
+      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, max_message_bytes: golden.max_payload, workspace_v1: false, workspace_selection_v2: false, workspace_design_review_v1: false, can_disconnect: true },
   });
   socket().close();
   assert.equal((await host.call("aleph.connection")).workspace_tray, undefined);
@@ -2090,4 +2090,25 @@ test("a late valid hello cannot qualify a legacy online connection for offline r
   assert.equal((await host.call("aleph.connection")).state, "connected");
   current.drop();
   assert.equal((await host.call("aleph.connection")).transportInterrupted, undefined);
+});
+
+test("design review requires this socket's complete grant without transcript or selection", async () => {
+  const review = ["live_events", "workspace_v1", "workspace_design_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_design_review_v1"];
+  const { player, env, socket } = harness();
+  const host = await createHost(player, env);
+  const state = () => host.call("aleph.connection");
+  for (const features of [review, ...review.map(missing => review.filter(f => f !== missing)),
+    [...review, review[5]], [...review, "unrequested"], [...review, "workspace_selection_v2"]]) {
+    socket().open();
+    socket().reply(hello(1, features));
+    await tick();
+    assert.equal((await state()).workspace_design_review_v1 === true, features === review, features.join(","));
+    const old = socket();
+    old.close();
+    assert.equal((await state()).workspace_design_review_v1, undefined);
+    await host.call("aleph.connect", null);
+    old.reply(hello(1, review));
+    await tick();
+    assert.equal((await state()).workspace_design_review_v1, undefined);
+  }
 });

@@ -754,6 +754,13 @@ impl Shared {
                         .or_else(|| matches!(self.target, Target::Remote(_)).then_some(false))
                     {
                         state["workspace_v1"] = json!(granted);
+                        if self.target.uses_desktop_ipc() {
+                            state["workspace_design_review_v1"] = json!(
+                                link.live_events
+                                    && granted
+                                    && client.hello_workspace_design_review_v1()
+                            );
+                        }
                         state["workspace_selection_v2"] = json!(
                             link.live_events && granted && client.hello_workspace_selection_v2()
                         );
@@ -1228,6 +1235,7 @@ pub(crate) fn hello() -> HelloParams {
             Feature::WorkspaceV1,
             Feature::WorkspaceSheetV1,
             Feature::WorkspaceDesignV1,
+            Feature::WorkspaceDesignReviewV1,
             Feature::WorkspaceDocumentV1,
             Feature::WorkspaceCatalogV1,
             Feature::WorkspaceCatalogV2,
@@ -1540,6 +1548,9 @@ mod tests {
         assert!(hello().features.contains(&Feature::WorkspaceV1));
         assert!(hello().features.contains(&Feature::WorkspaceCatalogV2));
         assert!(hello().features.contains(&Feature::WorkspaceSelectionV2));
+        assert!(aleph_protocol::system_hello::admits_design_review(
+            &hello().features
+        ));
         assert!(hello().features.contains(&Feature::LiveEvents));
         assert!(hello().features.contains(&Feature::WorkspaceCatalogV1));
         assert!(hello().features.contains(&Feature::WorkspaceTradeV1));
