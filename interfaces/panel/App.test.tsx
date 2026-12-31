@@ -29019,14 +29019,18 @@ test("controller sheet A1:B2 sends full actual range and untouched user text", a
 for (const scenario of [
   "late note", "changed instance", "unknown", "refused", "old server", "new session", "revoked", "mixed", "late success",
   "changed project", "new text", "remove", "no changes", "late refused", "late legacy", "late file", "late removed file", "late same",
-  "unknown refused", "missing", "legacy", "different code", "late switch", "late project", "late revoked",
+  "unknown refused", "missing", "legacy", "legacy without instance", "different code", "late switch", "late project", "late revoked",
 ]) test(`sheet selection protects draft · ${scenario}`, async () => {
   const key = { session: "s-1", kind: "sheet", id: "weekly" };
   const document = { key, revision: "1", body: { kind: "sheet", rows: ["r1", "r2"], columns: ["c1", "c2"], cells: {} } };
   let instance = "one", delay = false, project = false;
   const pending = deferredReply<void>();
   const paths = workspacePaths.slice();
+  const restores = ["refused", "old server", "no changes", "late refused", "late legacy", "late file", "late removed file",
+    "late same", "unknown refused", "legacy", "different code", "late switch"].includes(scenario);
   const handlers = projectedChat(paths, {
+    ...(restores && { "chat.history": () => ({ session_key: "s-1", session_instance: "one",
+      messages: [{ role: "assistant", content: "Earlier answer", message_id: "s-1:1" }], total: 1 }) }),
     "workbench.list": () => ({ session_instance: instance, keys: [key] }),
     "workbench.get": async () => {
       if (delay) await pending.wait();
@@ -29055,7 +29059,7 @@ for (const scenario of [
       if (sends !== 1) return base(call);
       if (late) await pending.wait();
       if (scenario === "different code") return { error: { code: -32001, message: legacy } };
-      if (scenario === "legacy" || scenario === "late legacy") return { error: { code: -32602, message: legacy } };
+      if (scenario === "legacy" || scenario === "legacy without instance" || scenario === "late legacy") return { error: { code: -32602, message: legacy } };
       if (scenario === "late success") {
         return base(call);
       }
@@ -29246,6 +29250,14 @@ for (const scenario of [
     const calls = rpcParams(app, "chat.send");
     expect(calls[sends - 1].message).toEqual(calls[0].message);
     expect(calls[sends - 1].idempotency_key === calls[0].idempotency_key).toBe(false);
+    return;
+  }
+  if (scenario === "legacy without instance") {
+    await app.waitFor(unavailable);
+    expect(sends).toBe(1);
+    expect(app.value("label:Message")).toBe("");
+    expect(app.shows(restore)).toBe(false);
+    expect(app.shows(unsupported)).toBe(false);
     return;
   }
   await app.waitFor(scenario === "old server" ? "Invalid structured chat message" : scenario === "legacy" ? unsupported : scenario === "different code" ? legacy : unavailable);
@@ -29711,11 +29723,14 @@ test("workspace recent limits old sheets while keeping distinguishable suffixes 
   expect(app.shows(`label:Workspace views >> label:${pair[1]} · Sheets`)).toBe(true);
 });
 
-for (const [scenario, order, grant] of [
+for (const [scenario, order, grant, historyOwner = "one"] of [
+  ["denied", undefined, undefined, "missing"], ["denied", undefined, undefined, "two"],
+  ["late auto", undefined, undefined, "missing"], ["late auto", undefined, undefined, "two"],
+  ["late revoke", undefined, undefined, "missing"], ["late revoke", undefined, undefined, "two"],
   ["draft"], ["remounted"], ["receipt"], ["denied"], ["edited"], ["late revoke"], ["late auto"], ["changed", "last", "same"], ["unrelated", "last", "same"],
   ["draft", "first"], ["draft", "last"], ["receipt", "first"], ["receipt", "last"],
   ["draft", "last", "same"], ["remounted", "last", "same"],
-] as const) test(`sheet selection lifetime · ${scenario} ${order ?? "sequential"} ${grant ?? "revoked"}`, async () => {
+] as const) test(`sheet selection lifetime · ${scenario} ${order ?? "sequential"} ${grant ?? "revoked"}${historyOwner === "one" ? "" : ` history ${historyOwner}`}`, async () => {
   const paths = workspacePaths.slice();
   const keys = ["weekly", "monthly"].map(id => ({session: "s-1", kind: "sheet", id}));
   const pending = deferredReply<void>();
@@ -29723,7 +29738,7 @@ for (const [scenario, order, grant] of [
   const late = scenario === "late revoke" || scenario === "late auto";
   const denied = scenario === "denied" || scenario === "edited" || late;
   const handlers = projectedChat(paths, {
-    ...(denied && { "chat.history": () => ({ session_key: "s-1", session_instance: "one",
+    ...(denied && { "chat.history": () => ({ session_key: "s-1", session_instance: historyOwner === "missing" ? undefined : historyOwner,
       messages: [{ role: "assistant", content: "Earlier answer", message_id: "s-1:1" }], total: 1 }) }),
     "workbench.list": () => ({ session_instance: "one", keys }),
     "workbench.get": async params => {
@@ -29761,9 +29776,22 @@ for (const [scenario, order, grant] of [
       if (!late) await refreshGrants(paths);
       if (edited) await app.type("label:Message", "New draft");
     } finally { pending.resolve(); }
+    if (historyOwner !== "one") {
+      await app.waitFor("This selection is no longer available. Select it again.");
+      expect(app.value("label:Message")).toBe(edited ? "New draft" : "");
+      expect(app.shows("label:Restore failed draft")).toBe(false);
+      if (late) await refreshGrants(paths);
+      expect(app.shows("Sheet · weekly · A 1 · v1")).toBe(false);
+      expect(app.value("label:Message")).toBe(edited ? "New draft" : "");
+      expect(sends).toBe(1);
+      return;
+    }
     if (late) {
       if (edited) await app.waitFor("label:Restore failed draft");
-      else await app.waitUntil(() => app.value("label:Message") === "Keep me\nweekly");
+      else {
+        await app.waitUntil(() => app.value("label:Message") === "Keep me\nweekly");
+        expect(app.shows("Sheet · weekly · A 1 · v1")).toBe(true);
+      }
       await refreshGrants(paths);
     }
     await verifyDeniedSelection(app, edited, "Keep me\nweekly");
@@ -30546,7 +30574,7 @@ async function openLineReview(width: number, scenario: string) {
   return { app, turn, create, permissions, paths, pending, history, delayReopen() { delayHistory = true; return reopen; } };
 }
 
-for (const width of [390, 1320]) for (const scenario of ["late revoke", "late auto", "same", "replaced", "user edit"]) {
+for (const width of [390, 1320]) for (const scenario of ["late revoke", "late auto", "same", "replaced", "retry same", "retry replaced", "retry manual", "user edit"]) {
   test(`workspace evidence rejection order ${scenario} ${width}`, async () => {
     const { app, permissions, pending, history, delayReopen } = await openLineReview(width, "denial");
     const revoke = async () => {
@@ -30561,14 +30589,14 @@ for (const width of [390, 1320]) for (const scenario of ["late revoke", "late au
     await app.press("Send");
     try {
       await app.waitUntil(() => pending.hasStarted());
-      if (scenario === "late revoke") await app.type("label:Message", "New draft");
+      if (scenario === "late revoke" || scenario === "retry manual") await app.type("label:Message", "New draft");
       else if (scenario !== "late auto") await revoke();
     } finally { pending.resolve(); }
-    if (scenario === "late revoke") {
+    if (scenario === "late revoke" || scenario === "retry manual") {
       await app.waitFor("label:Restore failed draft");
       await revoke();
       await verifyDeniedSelection(app, true, "Keep this");
-      return;
+      if (scenario === "late revoke") return;
     }
     await app.waitUntil(() => app.value("label:Message") === "Keep this");
     if (scenario === "late auto") {
@@ -30577,9 +30605,15 @@ for (const width of [390, 1320]) for (const scenario of ["late revoke", "late au
       await verifyDeniedSelection(app, false, "Keep this");
       return;
     }
+    const retry = scenario.startsWith("retry ");
+    if (retry && scenario !== "retry manual") {
+      await verifyDeniedSelection(app, false, "Keep this");
+      await app.waitUntil(() => app.value("label:Message") === "Keep this");
+    }
+    const same = scenario.endsWith("same");
     if (scenario === "user edit") await app.type("label:Message", " edited");
     await app.press("label:Start new conversation");
-    if (scenario !== "same") history.session_instance = "two";
+    if (!same) history.session_instance = "two";
     if (width === 390) await app.press("label:Back to sessions");
     const reopen = delayReopen();
     try {
@@ -30589,8 +30623,8 @@ for (const width of [390, 1320]) for (const scenario of ["late revoke", "late au
       expect(app.shows("Send") && app.enabled("Send")).toBe(false);
     } finally { reopen.resolve(); }
     await app.waitFor("Earlier answer");
-    expect(app.value("label:Message")).toBe(scenario === "replaced" ? "" : scenario === "same" ? "Keep this" : "Keep this edited");
-    if (scenario === "same") {
+    expect(app.value("label:Message")).toBe(same ? "Keep this" : scenario === "user edit" ? "Keep this edited" : "");
+    if (same) {
       history.session_instance = "two";
       await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
       await app.waitUntil(() => app.value("label:Message") === "");
@@ -30599,7 +30633,7 @@ for (const width of [390, 1320]) for (const scenario of ["late revoke", "late au
       expect(app.shows("Send") && app.enabled("Send")).toBe(false);
       await app.submit("label:Message");
     }
-    expect(rpcCalls(app, "chat.send")).toBe(1);
+    expect(rpcCalls(app, "chat.send")).toBe(retry ? 2 : 1);
   });
 }
 

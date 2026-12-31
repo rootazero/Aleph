@@ -491,7 +491,7 @@ export function Chat(props: {
   );
   function restoreComposerText(state: ChatComposerState | null) {
     batch(() => {
-      draftOwner.set(state?.textOwner);
+      if (untracked(draftOwner) !== state?.textOwner) draftOwner.set(state?.textOwner);
       draftText.set(state?.text ?? "");
     });
   }
@@ -2115,7 +2115,7 @@ export function Chat(props: {
       ? JSON.stringify([owner, chat.instance, agent?.agent_id, agent?.revision]) : null;
   }
   const failedFeedback = () => sdk.chatComposer(sessionKey())?.failedFeedback?.find(request =>
-    "files" in request ? feedbackMatches(request) : request.textOwner === feedbackTextOwner());
+    request.textOwner === feedbackTextOwner() && (!("files" in request) || feedbackMatches(request)));
   const canRestoreFeedback = () => canRecoverDraft() && !targetBlocked() && !sdk.chatSendUnknown(sessionKey());
   function restoreFeedback() {
     const key = sessionKey(), request = failedFeedback();
@@ -2193,7 +2193,7 @@ export function Chat(props: {
       attempt: feedback ? String(params.idempotency_key) : retry?.catalogRequest?.idempotency_key,
       feedback: request,
       canRestoreFeedback: request && ((textOnly) => sdk.active() && submittedEpoch === conversationEpoch && key === sessionKey() &&
-        (textOnly ? request.textOwner === feedbackTextOwner() && !targetBlocked() : feedbackMatches(request)) &&
+        request.textOwner === feedbackTextOwner() && (textOnly ? !targetBlocked() : feedbackMatches(request)) &&
         !composing() && !attachments.picking()),
       text: canvasAttachments ? "" : preserveDraft ? text : submittedText,
       files: canvasAttachments ? [] : submittedFiles,
@@ -2352,7 +2352,9 @@ export function Chat(props: {
       if (!queueMode) apply(model.resolveSend(key ?? "", null, Date.now()) as Patch);
       if (failure instanceof RpcError && failure.code !== HOST_UNAVAILABLE) {
         if (feedback && failure.code === -32602 && failure.message === "Invalid params: invalid type: map, expected a string") {
-          notice.set({ key: lines ? "chat.panel.evidence_unsupported" : "workbench.panel.selection_unsupported", args: undefined });
+          // The unsupported-service notice promises a retained draft, which requires a verified owner.
+          notice.set({ key: !request?.textOwner ? "workbench.panel.selection_unavailable"
+            : lines ? "chat.panel.evidence_unsupported" : "workbench.panel.selection_unsupported", args: undefined });
           return "refused";
         }
         if (feedback && selectionDenied(failure)) {

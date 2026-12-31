@@ -34,7 +34,7 @@ import { isNativeDesktop } from "./windowBackground";
 import { appearanceController } from "./appearance";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
-import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type FailedFeedback, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type OfflineReader, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, type ResearchDrafts, readDashboardSection, type ShellAccess, selectionDenied } from "./sdk";
+import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type FailedFeedback, type FeedbackRequest, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type OfflineReader, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, type ResearchDrafts, readDashboardSection, type ShellAccess, selectionDenied } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import type { EmbeddingDraftRecovery } from "./GatewayEmbeddingProviders";
 import type { GenerationDraftRecovery } from "./GatewayGeneration";
@@ -410,7 +410,13 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   const sheetGrantGeneration = signal(0);
   const sheetGranted = (panel: PanelView | null) => !!panel?.workspace.some(row => row.id === "sheet" && row.status === "enabled");
   function feedbackText(request: FailedFeedback) {
-    return request.textOwner ? { text: request.text, textOwner: request.textOwner } : null;
+    return { text: request.text, textOwner: request.textOwner };
+  }
+  function recoverableFeedback(request: FeedbackRequest, revoked: boolean): FailedFeedback | null {
+    // Legacy history can still send feedback, but cannot establish ownership for recovery.
+    if (!request.textOwner) return null;
+    const owned = { ...request, textOwner: request.textOwner };
+    return revoked ? feedbackText(owned) : owned;
   }
   function invalidateFeedbackGrant(view: "sheet" | "catalog") {
     const revoked = view === "catalog" ? isLineSelection : isSheetSelection;
@@ -420,8 +426,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       if (files.length === state.files.length && !state.failedFeedback?.some(item => "files" in item && item.files.some(revoked))) continue;
       const failedFeedback = state.failedFeedback?.flatMap<FailedFeedback>(item => {
         if (!("files" in item) || !item.files.some(revoked)) return [item];
-        const text = feedbackText(item);
-        return text ? [text] : [];
+        return [feedbackText(item)];
       });
       chatComposers.set(key, { ...state, files, failedFeedback });
       composerSettlements.get(key)?.update(value => value + 1);
@@ -820,7 +825,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       if (connection().state !== "connected" || sends.chatSendPending(id) || sends.chatSendUnknown(id) ||
           !current?.failedFeedback?.includes(request) || current.text || current.files.length) return;
       chatComposers.set(key, {
-        ...current, text: request.text, textOwner: request.textOwner ?? undefined, files: "files" in request ? request.files : [], revision: (current.revision ?? 0) + 1,
+        ...current, text: request.text, textOwner: request.textOwner, files: "files" in request ? request.files : [], revision: (current.revision ?? 0) + 1,
         failedFeedback: current.failedFeedback.filter(item => item !== request),
       });
       composerSettlements.get(key)?.update(value => value + 1);
@@ -851,6 +856,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
         chatComposers.set(key, { ...composer, files: composer.files.filter((file) => !ids.has((file as { id: number }).id)) });
       }
       let clearRevision: number | null = null;
+      let clearedTextOwner: string | undefined;
       let clearedAttachmentRevision: number | undefined;
       let done = false;
       const lease: ChatSendLease = {
@@ -859,6 +865,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           const current = chatComposers.get(key);
           if (current && (current.revision ?? 0) === revision && current.text === submitted.text) {
             clearRevision = revision + 1;
+            clearedTextOwner = current.textOwner;
             // The composer has handed off submitted files. Only subsequent edits block auto-restore.
             clearedAttachmentRevision = current.attachmentRevision;
             if (submitted.feedback) {
@@ -910,11 +917,11 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           if (current && failed) {
             const revoked = grant !== untracked(grantGeneration);
             // A revoked selection must never enter the recovery queue, even after a regrant.
-            const draft = revoked ? feedbackText(failed) : failed;
+            const draft = recoverableFeedback(failed, revoked);
             if (draft && current.revision === clearRevision && current.attachmentRevision === clearedAttachmentRevision &&
                 !current.text && !current.files.length && submitted.canRestoreFeedback?.(revoked)) {
               chatComposers.set(key, {
-                ...current, text: draft.text, textOwner: draft.textOwner ?? undefined, files: "files" in draft ? draft.files : [],
+                ...current, text: draft.text, textOwner: draft.textOwner, files: "files" in draft ? draft.files : [],
                 binding: submitted.binding, revision: current.revision + 1,
               });
             } else if (draft) {
@@ -926,7 +933,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
             const restoreTarget = (restoreText && submitted.text.length > 0) || submitted.files.length > 0;
             chatComposers.set(key, {
               ...current, files,
-              ...(restoreText ? { text: submitted.text, revision: (clearRevision ?? 0) + 1 } : {}),
+              ...(restoreText ? { text: submitted.text, textOwner: clearedTextOwner, revision: (clearRevision ?? 0) + 1 } : {}),
               ...(restoreTarget && submitted.binding ? { binding: submitted.binding } : {}),
             });
           }

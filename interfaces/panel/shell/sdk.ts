@@ -157,7 +157,7 @@ export type ChatComposerState = {
   transferred?: boolean;
   transferFiles?: (files: unknown[]) => void;
 };
-export type FailedFeedback = FeedbackRequest | { text: string; textOwner: string };
+export type FailedFeedback = (FeedbackRequest & { textOwner: string }) | { text: string; textOwner: string };
 export type FeedbackRequest = {
   textOwner: string | null;
   params: Record<string, unknown>; owner: string; binding: AgentBinding | null;
