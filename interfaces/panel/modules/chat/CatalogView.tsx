@@ -1,3 +1,4 @@
+import { sourceGrant, type SourceFeedback } from "./workspaceSelection";
 import { reviewAllowed } from "./codeReview";
 import type { ResultLink, SelectionFeedback, LineRange } from "./workspaceReferences";
 import { trendValues, type ReadCells, type Trend } from "./GridTrend";
@@ -150,7 +151,8 @@ export function catalogMemory(sdk: PanelSdk, session: string, project: string | 
 }
 
 export type CompositionOrigin = { key: Key; unavailable(revision?: string): void };
-type PanelProps = { feedback?(feedback: SelectionFeedback): void; reviewInstance?(): string | undefined; splitAt(width: number): boolean; openResult(link: ResultLink & { composition: CompositionOrigin }): void; setTitle?(read: () => string): void; interact?(): void; catalog?: CatalogRead; project?: string; t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
+type PanelProps = { timeFeedback?(instance: string): SourceFeedback | undefined;
+  feedback?(feedback: SelectionFeedback): void; reviewInstance?(): string | undefined; splitAt(width: number): boolean; openResult(link: ResultLink & { composition: CompositionOrigin }): void; setTitle?(read: () => string): void; interact?(): void; catalog?: CatalogRead; project?: string; t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
   modelOverride(): CatalogSend["model_override"];
   agentBinding?(): CatalogSend["binding"];
   send(request: CatalogSend, recovery: boolean): Promise<string> };
@@ -259,6 +261,23 @@ function CatalogEditor(props: { panel: PanelProps; id: string; evidenceInstance?
     conflict.set(false); pending.set(false); attempt.set(undefined);
   }
   const tradeAvailable = () => current() && sdk.workspaceViews().some(v => v.id === "trade" && v.status === "enabled" && (!v.room || v.room.sessionKey === session));
+  function timeFeedback(): CatalogControls["timeFeedback"] {
+    const read = state(), access = queryAccess();
+    const feedback = read?.session_instance && props.panel.timeFeedback?.(read.session_instance);
+    if (!feedback || !read || access.pending || !tradeAvailable()) return;
+    return (ref, selection, selected) => {
+      const body = read.document.body;
+      if (ref.key.kind !== "simulation" || ref.key.session !== session || !ref.key.id.trim() ||
+          !isRevision(ref.revision) || ref.revision === "0" || body.kind !== "surface" || body.catalog_version !== 2) return;
+      const references = body.references.filter(r => r.id === ref.id), sources = read.sources.filter(s => s.id === ref.id);
+      if (references.length !== 1 || sources.length !== 1) return;
+      const current = () => read === state() && access === queryAccess() && tradeAvailable() && selected() && body.complete &&
+        references[0].available && !!currentSource(ref, references[0]) && sources[0].available !== false && !!currentSource(ref, sources[0]);
+      if (!current()) return;
+      return () => feedback({ key: { ...ref.key, kind: "simulation" }, revision: ref.revision, selection },
+        `${selection.symbol} · ${selection.start}–${selection.end} · ${ref.key.id} · v${ref.revision}`, current);
+    };
+  }
   const readRisk: ReadRisk = async (ref, query) => {
     const read = state();
     const access = queryAccess();
@@ -682,8 +701,8 @@ function CatalogEditor(props: { panel: PanelProps; id: string; evidenceInstance?
       <PanelAction label={props.panel.t("chat.panel.catalog_allow")} disabled={sdk.chatSendPending(session)} onPress={allowNew} /></If>
     <If when={draft()}>{d => <View class="gap-2">
       <If when={!writable()}><Text class="text-muted-foreground">{props.panel.t("chat.panel.sheet_editor_read_only")}</Text></If>
-      <CatalogView lineFeedback={lineFeedback()} evidenceSession={current() && !queryAccess().pending && state()?.session_instance ? session : undefined}
-        splitAt={props.panel.splitAt} sourceAvailable={sourceAvailable} openSource={queryAccess().pending ? undefined : openSource} marketVersion={JSON.stringify([state()!.session_instance, state()!.document.revision, tradeAvailable()])}
+      <CatalogView timeFeedback={timeFeedback()} lineFeedback={lineFeedback()} evidenceSession={current() && !queryAccess().pending && state()?.session_instance ? session : undefined}
+        splitAt={props.panel.splitAt} sourceAvailable={sourceAvailable} openSource={queryAccess().pending ? undefined : openSource} marketVersion={JSON.stringify([state()!.session_instance, state()!.document.revision, tradeAvailable(), sourceGrant(sdk, session, "trade")])}
         sheetVersion={JSON.stringify([state()!.session_instance, key, state()!.document.revision])}
         readCells={sheetsAvailable() && !queryAccess().pending ? readCells : undefined}
         readRisk={tradeAvailable() && !queryAccess().pending ? readRisk : undefined} interact={props.panel.interact} t={props.panel.t} surface={state()!.document.body as Surface} draft={d()} sources={state()!.sources}

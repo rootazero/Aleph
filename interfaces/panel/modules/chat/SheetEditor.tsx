@@ -180,9 +180,10 @@ export function SheetEditor(props: Editor) {
   </View>;
 }
 
+import type { SourceFeedback } from "./workspaceSelection";
 import type { SelectionFeedback } from "./workspaceReferences";
 
-type Props = { answerSheets?: AnswerSheets; interact?(): void; kind?: ResourceKey["kind"]; sdk: PanelSdk; session: string; t: Translator; draft?: Draft;
+type Props = { paragraphFeedback?: SourceFeedback; answerSheets?: AnswerSheets; interact?(): void; kind?: ResourceKey["kind"]; sdk: PanelSdk; session: string; t: Translator; draft?: Draft;
   open(key: ResourceKey): void; directory(): void; beginFeedback?(): (feedback: SelectionFeedback) => void };
 export function SheetPane(props: Props) {
   const { sdk, session } = props;
@@ -424,7 +425,7 @@ export function SheetPane(props: Props) {
         <PanelAction label={t("chat.panel.sheet_editor_return_selection_to_chat")} disabled={!ready() || composingNote() || !note().trim()} onPress={() => void check("feedback")} />
       </View>}</If>
       </View>}>
-        <OfficeEditor interact={props.interact} sdk={sdk} draft={draft} t={props.t} readOnly={!draft.writable() || busy()} />
+        <OfficeEditor feedback={busy() ? undefined : props.paragraphFeedback} interact={props.interact} sdk={sdk} draft={draft} t={props.t} readOnly={!draft.writable() || busy()} />
       </If>
     </View>}</If>
   </View>;

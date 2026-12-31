@@ -1225,10 +1225,12 @@ async function openChatView(app: Awaited<ReturnType<typeof open>>, view: string)
   await app.press(`label:Workspace views >> ${view}`);
 }
 
-async function openReport(delay?: Promise<void>, rejectTable = false, files = false, loseImport = false) {
+async function openReport(delay?: Promise<void>, rejectTable = false, files = false, loseImport = false,
+  feedback?: { granted: boolean; width?: number; mixed?: boolean; readOnly?: boolean }) {
+  const grant = feedback?.granted, width = feedback?.width ?? 1300;
   let unavailableExport = false;
   const source = { instance: "one", duplicate: false, value: "999" };
-  const endpoint = "https://aleph.test", subject = "0123456789abcdef0123456789abcdef", width = 1300;
+  const endpoint = "https://aleph.test", subject = "0123456789abcdef0123456789abcdef";
   const exports: any[] = [];
   let sheetRevision = 0;
   const reportDeclaration = JSON.parse(JSON.stringify(declaration).replaceAll("sheet", "document"));
@@ -1236,12 +1238,15 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
   const fileDeclaration = JSON.parse(JSON.stringify(declaration).replaceAll("sheet", "files"));
   Object.assign(fileDeclaration.descriptor, { document_kind: "file", accepts: ["file"], permissions: [] });
   const imports: any[] = [], checks: any[] = [];
-  const writes: any[] = [];
+  const writes: any[] = [], sends: any[] = [];
+  let reads = 0;
   let doc: any;
   const app = await open("../../App.tsx", { platform: "macos", width, height: 800,
     storage: { [`aleph.panel.layout.v1:${endpoint}:${subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
     host: { handlers: {
-      "aleph.connection": () => ({ state: "connected", endpoint, subject, pairing: false, workspace_v1: true }),
+      "aleph.connection": () => ({ state: "connected", endpoint, subject, pairing: false, workspace_v1: true,
+        ...(grant !== undefined && { live_events: true, workspace_selection_v3: true,
+          workspace_selection_v3_paragraph: grant, workspace_selection_v3_time: !grant }) }),
       "aleph.rpc": async ({ method, params }: { method: string; params: any }) => {
         const ok = (result: unknown) => ({ result });
         switch (method) {
@@ -1249,7 +1254,8 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
           case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
           case "sessions.directory": return ok({ state: "default", revision: 0 });
           case "sessions.list": return ok({ sessions: [{ key: "s", label: "Sheet room", message_count: 1 }], count: 1 });
-          case "chat.history": return ok({ session_key: "s", messages: [{ role: "assistant", content: "Sheet ready", timestamp: "t0" }], total: 1, active_run: null });
+          case "chat.send": sends.push(params); return ok({ session_key: "s", run_id: "feedback" });
+          case "chat.history": return ok({ ...(grant !== undefined && { session_instance: "one" }), session_key: "s", messages: [{ role: "assistant", content: "Sheet ready", timestamp: "t0" }], total: 1, active_run: null });
           case "artifacts.summary": return ok({ session_key: "s", items: [
             { id: "source", filename: "report.md", size: 16 }, { id: "published", filename: "report.html", size: 50 }
           ] });
@@ -1260,6 +1266,8 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
           case "workbench.import":
             imports.push(params);
             doc = { key: params.key, revision: "1", body: { kind: "document", blocks: [{ id: "p", kind: "paragraph", text: "Original" }] } };
+            if (feedback?.mixed) doc.body.blocks.push({ id: "t", kind: "title", text: "private title" },
+              { id: "l", kind: "list", items: ["private item"] }, { id: "blank", kind: "paragraph", text: " " });
             if (loseImport && imports.length === 1) return { error: { code: -32000, message: "Lost response" } };
             return ok({ key: doc.key, revision: doc.revision, request_id: params.request_id });
           case "workbench.export":
@@ -1272,7 +1280,10 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
             if (delay) doc.body.blocks.push({ kind: "grid", id: "existing", grid: { rows: ["1"], columns: ["A"], cells: {} } });
             return ok({ key: doc.key, revision: doc.revision, request_id: params.request_id });
           case "workbench.get": {
-            if (params.key.kind !== "sheet") return ok({ session_instance: source.instance, document: doc, can_edit: true });
+            if (params.key.kind !== "sheet") {
+              reads++;
+              return ok({ session_instance: source.instance, document: doc, can_edit: !feedback?.readOnly });
+            }
             const sheet = presentation(String(++sheetRevision));
             sheet.document.body.cells = { r: { c: source.value } };
             return ok(sheet);
@@ -1302,6 +1313,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
   await app.press("label:Open sessions");
   await app.press("label:Open chat Sheet room");
   await app.waitFor("Sheet ready");
+  if (grant) await app.type("label:Message", "Keep draft");
   if (files) {
     await openChatView(app, "Files");
     await app.waitFor("Import to edit");
@@ -1312,7 +1324,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
   }
   if (loseImport) await app.waitFor("Import failed. Check the file and retry.");
   else await app.waitFor("label:Paragraph");
-  return { app, writes, exports, imports, checks, source, advance: ({ evictExport = false } = {}) => {
+  return { app, writes, exports, imports, checks, source, sends, reads: () => reads, key: doc?.key, advance: ({ evictExport = false } = {}) => {
     unavailableExport = evictExport;
     doc.revision = "2";
   } };
@@ -1985,4 +1997,52 @@ test("report snapshot stays independent when the linked sheet advances", async (
   await app.waitFor("label:A 1");
   expect(app.value("label:A 1")).toBe("1001");
   expect(writes.length).toBe(1);
+});
+
+for (const granted of [true, false]) test(`workspace feedback paragraph grant ${granted}`, async () => {
+  const { app, writes, sends, reads, key } = await openReport(undefined, false, true, false, { granted, mixed: true });
+  const label = "Return paragraph to chat";
+  if (granted) await app.waitFor(label);
+  expect([app.shows(label), writes.length, reads()]).toEqual([granted, 0, 1]);
+  if (!granted) return;
+  await app.press(label);
+  await app.waitFor("Paragraph · p · v1");
+  expect([app.value("label:Message"), sends.length, reads()]).toEqual(["Keep draft", 0, 2]);
+  await app.press("Send");
+  await app.waitUntil(() => sends.length === 1);
+  expect(sends[0].message).toEqual({ type: "workspace_feedback", text: "Keep draft", selection: { version: 3, items: [
+    { key, session_instance: "one", revision: "1", component: "paragraph", range: { type: "paragraph", block: "p" } },
+  ] } });
+  expect(reads()).toBe(3);
+});
+
+test("workspace feedback hides paragraph while composing on narrow editor", async () => {
+  const { app, writes } = await openReport(undefined, false, true, false, { granted: true, width: 540 });
+  await app.waitFor("Return paragraph to chat");
+  await app.compose("label:Paragraph", "草");
+  expect([app.shows("Return paragraph to chat"), writes.length]).toEqual([false, 0]);
+});
+
+test("workspace feedback hides a dirty paragraph while the save is pending", async () => {
+  let release!: () => void;
+  const saving = new Promise<void>(resolve => { release = resolve; });
+  const { app, writes, reads } = await openReport(saving, false, true, false, { granted: true, width: 540 });
+  await app.waitFor("Return paragraph to chat");
+  await app.type("label:Paragraph", " edit");
+  expect(app.shows("Return paragraph to chat")).toBe(false);
+  const save = app.press("Save report");
+  try {
+    await app.waitUntil(() => writes.length === 1);
+    expect([app.shows("Return paragraph to chat"), reads()]).toEqual([false, 1]);
+  } finally { release(); await save; }
+  await app.waitFor("Return paragraph to chat");
+});
+
+test("workspace feedback removes a read-only paragraph without changing the draft", async () => {
+  const { app, writes, sends, reads } = await openReport(undefined, false, true, false, { granted: true, readOnly: true, width: 540 });
+  await app.press("Return paragraph to chat");
+  await app.waitFor("Paragraph · p · v1");
+  await app.press("label:Remove Paragraph · p · v1");
+  expect([app.shows("Paragraph · p · v1"), app.value("label:Message"), reads(), writes.length, sends.length])
+    .toEqual([false, "Keep draft", 2, 0, 0]);
 });

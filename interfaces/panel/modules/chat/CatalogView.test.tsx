@@ -43,7 +43,7 @@ const declaration = {
   origin: "builtin", plugin_version: "1.0.0", asset_integrity: null, public_base: "./workspace/", source_revision: 1,
 };
 
-async function survey(width = 1320, manualClock = false, trade = false, sheet = false) {
+async function survey(width = 1320, manualClock = false, trade = false, sheet = false, grant?: boolean) {
   const reads: { presentation?: string }[] = [];
   const queries: Record<string, string>[] = [];
   let gate: Promise<void> | undefined, queryOnly = false;
@@ -58,7 +58,7 @@ async function survey(width = 1320, manualClock = false, trade = false, sheet = 
   const state = { revision: "1", instance: "one", unsupported: true, editable: false, error: 0, cellsError: 0, grouped: false, wrongColumn: false, values: ["11", "999"] };
   const requests: string[] = [];
   const receipts: string[] = [];
-  const ref = { id: "r", key: { kind: width === 1320 ? "simulation" as const : "sheet" as const, session: "s", id: "data" }, revision: "1", available: true };
+  const ref = { id: "r", key: { kind: trade || width === 1320 ? "simulation" as const : "sheet" as const, session: "s", id: "data" }, revision: "1", available: true };
   const other = { ...ref, id: "other", key: { ...ref.key, id: "other-data" } };
   let rows = width === 1320 ? [["AAA", "1700000000", "8"], ["BBB", "1700000000", "6"],
     ["AAA", "1700000060", "10"], ["AAA", "1700000120", "10"], ["BBB", "1700000120", "7"]] : [["42"]];
@@ -71,7 +71,9 @@ async function survey(width = 1320, manualClock = false, trade = false, sheet = 
   const edits: { id: string; value: string }[][] = [];
   const endpoint = "https://aleph.test";
   const subject = "0123456789abcdef0123456789abcdef";
-  const connection = () => ({ state: "connected", endpoint: endpoint, subject: subject, pairing: false, workspace_v1: true });
+  const connection = () => ({ state: "connected", endpoint: endpoint, subject: subject, pairing: false, workspace_v1: true,
+    ...(grant !== undefined && { live_events: true, workspace_selection_v3: true,
+      workspace_selection_v3_time: grant, workspace_selection_v3_paragraph: !grant }) });
   const app = await open("../../App.tsx", { platform: "macos", width, height: 800, clock: manualClock ? {} : null,
     storage: { [`aleph.panel.layout.v1:${endpoint}:${subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
     host: { handlers: {
@@ -86,13 +88,19 @@ async function survey(width = 1320, manualClock = false, trade = false, sheet = 
           case "chat.models.list": return ok({ items: ["First", "Second"].map(model => ({
             provider: "fixture", provider_label: "Fixture", model, model_label: model,
           })) });
-          case "chat.history": return ok({ session_key: params.session_key, messages: [{ role: "assistant", content: params.session_key === "s" ? "Catalog ready" : "Other ready", timestamp: "t0" }], total: 1, active_run: null });
+          case "chat.history": return ok({ ...(grant !== undefined && { session_instance: "one" }), session_key: params.session_key, messages: [{ role: "assistant", content: params.session_key === "s" ? "Catalog ready" : "Other ready", timestamp: "t0" }], total: 1, active_run: null });
           case "workbench.list": return ok({ session_instance: state.instance, keys: [key] });
           case "workbench.get": {
             const document = { key, revision: state.revision, body: state.unsupported
               ? { kind: "unsupported_surface", catalog_version: 9, original_document: "{}" } : body };
             reads.push(params);
             if (params.query) queries.push(params.query);
+            if (params.key.kind === "simulation" && trade) {
+              const response = ok({ session_instance: state.instance, can_edit: false, document: { key: ref.key, revision: ref.revision,
+                body: { kind: "simulation", cursor: rows.length, bars: rows.map(([symbol, timestamp]) => ({ symbol, timestamp })) } } });
+              if (gate) await gate;
+              return state.error ? { error: { code: state.error, message: "read failed" } } : response;
+            }
             if (params.key.kind === "document" && sheet) {
               report.reads++;
               const response = ok({ session_instance: state.instance, can_edit: report.writable,
@@ -870,11 +878,13 @@ test("composition blocks a revoked grid retry until its receipt resolves", async
   expect(receipts).toEqual(requests);
 });
 
-async function market(sources: "shared" | "separate" | "extra" = "shared") {
-  const fixture = await survey(1320, false, true);
+async function market(sources: "shared" | "separate" | "extra" | "other session" = "shared", grant?: boolean, width = 1320) {
+  const fixture = await survey(width, false, true, false, grant);
   const { app, ref, state } = fixture;
   state.unsupported = false;
   state.editable = sources !== "separate";
+  if (grant) ref.revision = "9007199254740993";
+  if (sources === "other session") ref.key.session = "other";
   await app.setLocaleSettings({ languages: ["zh-CN"] });
   fixture.rows = [["AAA", "9007199254740992", "10"], ["BBB", "9007199254740992", "1"], ["AAA", "9007199254740993", "9"], ["AAA", "9007199254740994", "8"]];
   fixture.body = { ...surface, catalog_version: 2, surface_kind: "dashboard", inputs: {}, references: sources === "shared" ? [ref] : [ref, fixture.other],
@@ -1766,3 +1776,57 @@ for (const scenario of ["diff", "diagnostic", "verification", "other", "missing"
     }
   });
 }
+
+for (const granted of [true, false]) test(`workspace feedback market grant ${granted}`, async () => {
+  const { app, queries, requests, attempts, reads, ref } = await market("separate", granted);
+  const label = "将选区带回对话";
+  expect(app.shows(label)).toBe(false);
+  await app.press("选择可见区间");
+  if (granted) await app.waitFor(label);
+  expect([app.shows(label), requests.length, queries.length, reads.length]).toEqual([granted, 0, 0, 1]);
+  if (!granted) return;
+  await app.press(label);
+  await app.waitFor("AAA · 9007199254740992–9007199254740994 · data · v9007199254740993");
+  expect([app.value("label:消息"), attempts.length, reads.length]).toEqual(["untouched draft", 0, 2]);
+  await app.press("发送");
+  await app.waitUntil(() => attempts.length === 1);
+  expect(attempts[0].message).toEqual({ type: "workspace_feedback", text: "untouched draft", selection: { version: 3, items: [
+    { key: ref.key, session_instance: "one", revision: ref.revision, component: "chart",
+      range: { type: "time", symbol: "AAA", start: "9007199254740992", end: "9007199254740994" } },
+  ] } });
+  expect(reads).toHaveLength(3);
+});
+
+test("workspace feedback discards a stale selection on narrow chart", async () => {
+  const { app, hold, attempts, reads } = await market("shared", true, 540);
+  await app.press("选择可见区间");
+  const release = hold();
+  await app.press("将选区带回对话");
+  await app.waitUntil(() => reads.length === 2);
+  await app.press("BBB");
+  release();
+  await app.wait(100);
+  expect([app.shows("将选区带回对话"), app.shows("选择可见区间"), attempts.length]).toEqual([false, true, 0]);
+});
+
+test("workspace feedback ignores an older successful read after a denied market check", async () => {
+  const { app, state, hold, allowNewReads, attempts, reads } = await market("shared", true);
+  await app.press("选择可见区间");
+  const release = hold();
+  await app.press("将选区带回对话");
+  await app.waitUntil(() => reads.length === 2);
+  allowNewReads();
+  state.error = -32008;
+  await app.press("将选区带回对话");
+  await app.waitUntil(() => reads.length === 3);
+  state.error = 0;
+  release();
+  await app.wait(100);
+  expect([app.shows("选择可见区间"), attempts.length, reads.length]).toEqual([true, 0, 3]);
+});
+
+test("workspace feedback excludes a chart reference to another session", async () => {
+  const { app, reads } = await market("other session", true);
+  await app.press("选择可见区间");
+  expect([app.shows("将选区带回对话"), reads.length]).toEqual([false, 1]);
+});

@@ -1922,6 +1922,7 @@
     "chat.panel.retry_history": {},
     "chat.panel.retry_older": {},
     "chat.panel.retry_prompt": {},
+    "chat.panel.return_paragraph": {},
     "chat.panel.return_to_saved_draft": {},
     "chat.panel.review_add_annotation": {},
     "chat.panel.review_adopt": {},

@@ -1553,6 +1553,7 @@ export type Args = {
   "chat.panel.retry_history": undefined;
   "chat.panel.retry_older": undefined;
   "chat.panel.retry_prompt": undefined;
+  "chat.panel.return_paragraph": undefined;
   "chat.panel.return_to_saved_draft": undefined;
   "chat.panel.review_add_annotation": undefined;
   "chat.panel.review_adopt": undefined;
@@ -16189,6 +16190,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Retry last prompt";
           case "zh-Hans": return "重试上一条提示";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.return_paragraph":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Return paragraph to chat";
+          case "zh-Hans": return "将段落带回对话";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.return_to_saved_draft":

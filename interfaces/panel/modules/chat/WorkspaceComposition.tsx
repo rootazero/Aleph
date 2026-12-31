@@ -7,7 +7,7 @@ import type { Translator } from "../../i18n";
 import { PanelAction, PanelInput } from "../../ui";
 import { TradeChart, type Viewport } from "./TradeChart";
 import type { CatalogRead, Component, Reference, Surface, catalogDraft } from "./CatalogView";
-import { canQuote, type Binding, type Range, type Selection } from "./workspaceSelection";
+import { validTime, type TimeRange, canQuote, type Binding, type Range, type Selection } from "./workspaceSelection";
 
 type CurrentSource = CatalogRead["sources"][number] & { binding?: Binding; range?: Range };
 export type CatalogControls = {
@@ -16,6 +16,7 @@ export type CatalogControls = {
   openSource?(ref: Reference): void;
   sourceAvailable?(ref: Reference): boolean;
   readCells?: ReadCells; sheetVersion?: string;
+  timeFeedback?(ref: Reference, selection: TimeRange, selected: () => boolean): (() => void) | undefined;
   readRisk?: ReadRisk; marketVersion?: string;
   interact?(): void; draft: ReturnType<typeof catalogDraft>; onReview(id: string): void; refresh(id: string, revision: string): void;
 };
@@ -208,12 +209,18 @@ export function WorkspaceComposition(props: CompositionProps): JSX.Element {
             if (value) next.set(id, value); else next.delete(id);
             windows.set(next);
           }
+          function quoteWindow() {
+            const selected = windows().get(id), feedback = props.controls?.timeFeedback;
+            if (!feedback || !selected || ref.key.kind !== "simulation") return;
+            const range = { type: "time" as const, ...selected };
+            if (validTime(range)) return feedback(ref, range, () => windows().get(id) === selected);
+          }
           if (c.role === "price_chart") cleanup(() => select());
           return <View class="gap-1">
             <Text class="text-xs text-muted-foreground">{props.t("chat.panel.catalog_version", { id: ref.key.id, revision: ref.revision })}</Text>
             <If when={!p.item.source || !props.surface.complete}><Text class="text-muted-foreground">{props.t("chat.panel.catalog_hidden")}</Text></If>
             <If when={p.item.source && props.surface.complete}>{() => c.role === "price_chart" ?
-              <SimulationChart t={props.t} rows={p.item.source!.rows ?? []} selection={windows().get(id)} select={select} /> :
+              <SimulationChart quote={quoteWindow()} t={props.t} rows={p.item.source!.rows ?? []} selection={windows().get(id)} select={select} /> :
               <SimulationRisk t={props.t} component={c.id} reference={ref} selection={windows().get(id)} read={props.controls?.readRisk} empty={!p.item.source!.rows?.length} />}</If>
             <SourceActions />
           </View>;

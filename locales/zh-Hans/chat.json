@@ -326,6 +326,7 @@
     "office_editor_no_sheets": "暂无表格",
     "office_editor_cannot_read_sheet": "无法读取表格",
     "office_editor_title": "标题",
+    "return_paragraph": "将段落带回对话",
     "office_editor_paragraph": "段落",
     "office_editor_list": "列表",
     "office_editor_new_table": "新建表格",

@@ -5,8 +5,9 @@ import type { PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { SheetEditor, cellInput } from "./SheetEditor";
 import { readSheet, type Block, type Draft, type ResourceKey } from "./workbenchDraft";
+import type { SourceFeedback } from "./workspaceSelection";
 
-type Props = { interact?(): void; sdk: PanelSdk; draft: Draft; t: Translator; readOnly: boolean };
+type Props = { feedback?: SourceFeedback; interact?(): void; sdk: PanelSdk; draft: Draft; t: Translator; readOnly: boolean };
 type Prose = Exclude<Block, { kind: "grid" }>;
 function ProseInput(props: { interact?(): void; block: Prose; label: string; draft: Draft; readOnly: boolean }) {
   const { draft } = props;
@@ -41,6 +42,14 @@ export function OfficeEditor(props: Props) {
     const body = draft.document()?.body;
     return body?.kind === "document" ? body.blocks : [];
   };
+  function paragraph(block: Block) {
+    const doc = draft.document(), feedback = props.feedback;
+    if (!feedback || !doc || block.kind !== "paragraph" || !block.id.trim() || !block.text.trim()) return;
+    const ready = () => draft.current() && draft.document() === doc && draft.status() === "saved" && !draft.composing();
+    if (!ready()) return;
+    return () => feedback({ key: draft.key, revision: doc.revision, selection: { type: "paragraph", block: block.id } },
+      `${t("chat.panel.office_editor_paragraph")} · ${block.id} · v${doc.revision}`, ready);
+  }
   const choices = signal<ResourceKey[]>([]);
   const choice = signal<{ source: ResourceKey; revision: string } | null>(null);
   const message = messageSignal(props.t);
@@ -100,6 +109,7 @@ export function OfficeEditor(props: Props) {
         label={block().kind === "title" ? t("chat.panel.office_editor_title") : block().kind === "list" ? t("chat.panel.office_editor_list_one_item_per_line") : t("chat.panel.office_editor_paragraph")} />}>
         <View class="h-72"><SheetEditor interact={props.interact} grid={{ ...(block() as Extract<Block, {kind:"grid"}>).grid, kind:"sheet" }} draft={draft.grid(block().id)} readOnly={props.readOnly} t={props.t} /></View>
       </If>
+      <If when={paragraph(block())}>{quote => <PanelAction label={t("chat.panel.return_paragraph")} onPress={() => quote()()} />}</If>
     </View>}</Each>
   </View></Scroll>;
 }

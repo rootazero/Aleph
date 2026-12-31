@@ -14,6 +14,7 @@ export type Range =
   | { type: "paragraph"; block: string }
   | { type: "lines"; file: string; side: "old" | "new"; first: number; last: number }
   | { type: "shape"; elements: string[] };
+export type SourceFeedback = (ref: SelectionRef, summary: string, current: () => boolean) => void;
 export type ParagraphRange = Extract<Range, { type: "paragraph" }>;
 export type TimeRange = Extract<Range, { type: "time" }>;
 export type Selection = { source: Binding; component: string; range: Range };
@@ -34,7 +35,7 @@ function validIds(ids: string[]) {
 function uint64(value: string) {
   return isRevision(value) && (value.length < 20 || (value.length === 20 && value <= "18446744073709551615"));
 }
-function validTime({ symbol, start, end }: TimeRange) {
+export function validTime({ symbol, start, end }: TimeRange) {
   return typeof symbol === "string" && !!symbol && symbol.trim() === symbol && !/["\x00-\x1f\x7f-\x9f]/.test(symbol) &&
     uint64(start) && uint64(end) && (start.length < end.length || (start.length === end.length && start <= end));
 }
@@ -113,16 +114,18 @@ export async function currentSource(sdk: PanelSdk, { key, revision, selection }:
     const read = await readSheet(sdk, { session, id, kind: "document" }, "editor");
     const body = read.document.body;
     return current() && read.session_instance === instance && read.document.revision === revision && body.kind === "document" &&
-      body.blocks.some(block => block.kind === "paragraph" && block.id === selection.block);
+      body.blocks.some(block => block.kind === "paragraph" && block.id === selection.block && !!block.text.trim());
   }
   if (key.kind !== "simulation" || !("type" in selection) || selection.type !== "time") return false;
   const read = await sdk.invokeOnConnection("workbench.get", { key: { session, id, kind }, presentation: "editor" }) as {
     session_instance: string; document: { key: SelectionRef["key"]; revision: string;
-      body: { kind: string; bars: { symbol: string; timestamp: string }[] } } };
+      body: { kind: string; cursor: number; bars: { symbol: string; timestamp: string }[] } } };
   const { document } = read;
   if (!current() || !sameResource(document.key, key) || read.session_instance !== instance || document.revision !== revision ||
       document.body.kind !== "simulation") return false;
-  const has = (time: string) => document.body.bars.some(bar => bar.symbol === selection.symbol && bar.timestamp === time);
+  const { bars, cursor } = document.body;
+  if (!Number.isSafeInteger(cursor) || cursor < 1 || cursor > bars.length) return false;
+  const has = (time: string) => bars.some((bar, i) => i < cursor && bar.symbol === selection.symbol && bar.timestamp === time);
   return has(selection.start) && has(selection.end);
 }
 

@@ -1,4 +1,4 @@
-import { canQuote, designPick, includesRange, currentSource, selectionView, sourceGrant, isSheetSelection, isWorkspaceSelection, workspaceFeedback, watchSelectionRevisions } from "./chat/workspaceSelection";
+import { canQuote, designPick, includesRange, type SourceFeedback, currentSource, selectionView, sourceGrant, isSheetSelection, isWorkspaceSelection, workspaceFeedback, watchSelectionRevisions } from "./chat/workspaceSelection";
 import { receiptMessage, type ReceiptFields, MessageError, terminationReason, type MessageRef, type Translator } from "../i18n";
 import { TradePanel } from "./chat/TradePanel";
 import { readSheet, type CatalogSend, sheetAvailable } from "./chat/workbenchDraft";
@@ -2049,16 +2049,36 @@ export function Chat(props: {
     if (valid) returnSelection(feedback);
     return valid;
   }
-  function returnSelection({ ref, summary, instance, note }: SelectionFeedback) {
+  let sourceRead = 0;
+  function sourceFeedback(view: "document" | "trade", instance?: string): SourceFeedback | undefined {
+    const owner = sourceOwner(view, instance), origin = workbench.resource();
+    if (!owner || !instance || !origin) return;
+    return async (ref, summary, current) => {
+      const token = ++sourceRead, epoch = conversationEpoch, revision = recoveryDraftRevision;
+      const valid = () => token === sourceRead && epoch === conversationEpoch && revision === recoveryDraftRevision &&
+        origin === workbench.resource() && owner === sourceOwner(view, instance) && current();
+      if (!valid()) return;
+      const available = await currentSource(sdk, ref, instance).catch(() => false);
+      if (!valid()) return;
+      if (!available) {
+        notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+        return;
+      }
+      returnSelection({ ref, summary, instance, note: "" }, view === "trade" ? origin.key : undefined);
+    };
+  }
+
+  function returnSelection({ ref, summary, instance, note }: SelectionFeedback, surface?: SelectionFeedback["ref"]["key"]) {
     const lines = ref.key.kind === "surface", design = ref.key.kind === "design_draft";
     const files = attachments.files();
     const source = ref.key.kind === "simulation" ? "trade" : ref.key.kind === "document" ? "document" : null;
     const loaded = workbench.loaded();
-    const loadedInstance = design ? loaded?.designInstance : lines ? reviewInstance() : source === "trade" ? loaded?.recordInstance : loaded?.sheet?.instance();
+    const loadedInstance = surface ? loaded?.catalog?.session_instance : design ? loaded?.designInstance : lines ? reviewInstance() : source === "trade" ? loaded?.recordInstance : loaded?.sheet?.instance();
     const owner = source ? sourceOwner(source, instance) : lines ? lineOwner() : ref.key.kind === "sheet" ? sheetOwner() : resultOwner();
-    if (!owner || ref.key.session !== sessionKey() || visibleWorkspace() !== (source ?? (lines ? "catalog" : ref.key.kind)) || composing() || sending() ||
+    if (!owner || ref.key.session !== sessionKey() || visibleWorkspace() !== (surface || lines ? "catalog" : source ?? ref.key.kind) || composing() || sending() ||
         (design ? files.length > 0 : files.some(isDesignSelection)) ||
-        !sameResource(workbench.resource()?.key, ref.key) || ((lines || design || instance) && loadedInstance !== instance) ||
+        (surface && (surface.kind !== "surface" || source !== "trade")) ||
+        !sameResource(workbench.resource()?.key, surface ?? ref.key) || ((lines || design || instance) && loadedInstance !== instance) ||
         !attachments.addSelection({ ref, instance, summary }, owner)) {
       notice.set({ key: "workbench.panel.cannot_attach_feedback_to_the_current_draft", args: undefined });
       return;
@@ -4335,7 +4355,7 @@ export function Chat(props: {
       </View>
       </PanelBleed>} render={{
         context: () => contextPanel(),
-        catalog: () => <CatalogPanel feedback={returnSelection} reviewInstance={reviewInstance} splitAt={diff.splitAt} openResult={workbench.openResult} setTitle={workbench.editorTitle.set} interact={workbench.interact} t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
+        catalog: () => <CatalogPanel timeFeedback={instance => sourceFeedback("trade", instance)} feedback={returnSelection} reviewInstance={reviewInstance} splitAt={diff.splitAt} openResult={workbench.openResult} setTitle={workbench.editorTitle.set} interact={workbench.interact} t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
           catalog={workbench.catalog()} project={workbench.scope()?.project}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("catalog")}
           modelOverride={selectedModelOverride} agentBinding={() => projectConversation() ? null : binding()}
@@ -4348,7 +4368,7 @@ export function Chat(props: {
         trade: () => <TradePanel t={props.t} sdk={sdk} key={sessionKey()!} recordId={workbench.resource()?.key.id} recordInstance={workbench.loaded()?.recordInstance}
           onSelectRecord={workbench.selectRecord} onRecord={workbench.recordLoaded}
           onDirectory={() => workbench.directory("trade")} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
-        document: () => <SheetPane interact={workbench.interact} kind="document" sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
+        document: () => <SheetPane paragraphFeedback={sourceFeedback("document", workbench.loaded()?.sheet?.instance())} interact={workbench.interact} kind="document" sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("document")} />,
         sheet: () => <SheetPane answerSheets={answerSheets} interact={workbench.interact} sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("sheet")}

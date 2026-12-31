@@ -10,7 +10,7 @@ export type RiskQuery = Selection & { kind: "risk"; component: string; source_re
 export type RiskResult = { count: number; downside: string };
 export type ReadRisk = (ref: Reference, query: RiskQuery) => Promise<RiskResult>;
 
-export function SimulationChart(props: { t: Translator; rows: string[][]; selection?: Selection; select(value?: Selection): void }) {
+export function SimulationChart(props: { quote?(): void; t: Translator; rows: string[][]; selection?: Selection; select(value?: Selection): void }) {
   const selected = signal("");
   const series = computed(() => props.rows.slice(-50).flatMap(([symbol, timestamp, close]) =>
     symbol && /^\d+$/.test(timestamp) && decimal(close) ? [{ symbol, timestamp, close }] : []));
@@ -35,6 +35,9 @@ export function SimulationChart(props: { t: Translator; rows: string[][]; select
       </View>
       <Text class="text-foreground">{props.t("chat.panel.catalog_symbol", { symbol: symbol() })}</Text>
       <Each of={[symbol()]} key={s => s}>{() => <Chart />}</Each>
+      <If when={props.quote && props.selection?.symbol === symbol()}>
+        <PanelAction label={props.t("chat.panel.sheet_editor_return_selection_to_chat")} onPress={() => props.quote?.()} />
+      </If>
     </If>
   </View>;
 }

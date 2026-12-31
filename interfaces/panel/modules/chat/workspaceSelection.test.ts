@@ -126,9 +126,9 @@ for (const view of ["document", "trade"] as const) test(`workspaceFeedback v3 ${
   const { ref } = sourceFile(isDocument ? "document" : "simulation").selection;
   const state = { state: "connected", subject: "me", endpoint: "ipc", live_events: true, workspace_v1: true,
     workspace_selection_v3: true, workspace_selection_v3_paragraph: !isDocument, workspace_selection_v3_time: isDocument };
-  const blocks = [{ kind: "paragraph", id: paragraph.block }];
+  const blocks = [{ kind: "paragraph", id: paragraph.block, text: "Selected" }];
   const bars = [time.start, time.end].map(timestamp => ({ symbol: time.symbol, timestamp }));
-  const document = { key: ref.key, revision: ref.revision, body: { kind: ref.key.kind, blocks, bars } };
+  const document = { key: ref.key, revision: ref.revision, body: { kind: ref.key.kind, blocks, bars, cursor: bars.length } };
   let generation = 0, enabled = true, reads = 0, revoke = false;
   const sdk = { connection: () => state, active: () => true, generation: 1, workspaceGeneration: () => 1,
     sourceGrantGeneration: () => generation, workspaceViews: () => enabled ? [{ id: view, status: "enabled" }] : [],
@@ -159,6 +159,11 @@ for (const view of ["document", "trade"] as const) test(`workspaceFeedback v3 ${
   revoke = true;
   expect(await currentSource(sdk, ref, "one")).toBe(false);
   revoke = false;
+  blocks[0].text = " ";
+  document.body.cursor = 1;
+  expect(await currentSource(sdk, ref, "one")).toBe(false);
+  blocks[0].text = "Selected";
+  document.body.cursor = bars.length;
   blocks[0].kind = "title";
   bars[0].symbol = "BBB";
   expect(await currentSource(sdk, ref, "one")).toBe(false);
