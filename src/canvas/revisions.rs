@@ -1,8 +1,15 @@
 //! Explicit review snapshots share the live canvas lock and asset directory.
 //! The filename binds each revision to the exact persisted bytes without an index.
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::PathBuf,
+};
 
 use aleph_protocol::canvas::{CanvasDoc, MAX_DOCUMENT_BYTES};
+use aleph_protocol::workbench::{
+    design_review::{Source, MAX_SOURCES},
+    Revision,
+};
 use sha2::{Digest, Sha256};
 use tokio::fs;
 
@@ -52,7 +59,7 @@ struct History {
     versions: HashSet<u64>,
     bytes: u64,
     assets: HashSet<String>,
-    selected: Option<CanvasDoc>,
+    selected: Vec<CanvasDoc>,
 }
 
 impl History {
@@ -74,6 +81,19 @@ impl History {
     }
 }
 
+/// Move this value into the blocking transaction and keep it until commit.
+#[must_use]
+pub(crate) struct PinnedRevisions {
+    docs: Vec<CanvasDoc>,
+    _guards: Vec<doc_io::DocGuard>,
+}
+
+impl AsRef<[CanvasDoc]> for PinnedRevisions {
+    fn as_ref(&self) -> &[CanvasDoc] {
+        &self.docs
+    }
+}
+
 impl CanvasStore {
     fn revisions_dir(&self, id: &str) -> PathBuf {
         self.root.join(id).join("revisions")
@@ -84,7 +104,7 @@ impl CanvasStore {
         &self,
         id: &str,
         current: &CanvasDoc,
-        selected: Option<u64>,
+        selected: &[u64],
     ) -> Result<History, CanvasError> {
         if current.id != id {
             return Err(storage_error("live canvas id mismatch"));
@@ -131,8 +151,8 @@ impl CanvasStore {
                 return Err(storage_error("revision conflicts with live canvas"));
             }
             history.assets.extend(references(&doc));
-            if selected == Some(revision) {
-                history.selected = Some(doc);
+            if selected.contains(&revision) {
+                history.selected.push(doc);
             }
         }
         Ok(history)
@@ -185,8 +205,8 @@ impl CanvasStore {
                 current_revision: current.revision,
             });
         }
-        let mut history = self.history(id, current, Some(revision)).await?;
-        if let Some(existing) = history.selected {
+        let mut history = self.history(id, current, &[revision]).await?;
+        if let Some(existing) = history.selected.pop() {
             self.verify_assets(id, &references(&existing).collect())
                 .await?;
             return Ok(existing);
@@ -215,18 +235,67 @@ impl CanvasStore {
         id: &str,
         revision: u64,
     ) -> Result<CanvasDoc, CanvasError> {
-        Self::checked_id(id)?;
-        let mut guard = self.locks.lock(id, self.doc_path(id)).await?;
-        let current = guard
-            .existing_mut()
-            .ok_or_else(|| CanvasError::NotFound(format!("canvas {id}")))?;
-        let doc = self
-            .history(id, current, Some(revision))
-            .await?
-            .selected
-            .ok_or_else(|| CanvasError::NotFound(format!("canvas {id} revision {revision}")))?;
-        self.verify_assets(id, &references(&doc).collect()).await?;
-        Ok(doc)
+        self.pin_retained_revisions(&[Source {
+            canvas_id: id.to_owned(),
+            revision: Revision(revision),
+        }])
+        .await?
+        .docs
+        .pop()
+        .ok_or_else(|| storage_error("missing selected revision"))
+    }
+
+    /// Authorize each source against its live scope. History checks that the
+    /// owner and project in each returned document still match under lock.
+    pub(crate) async fn pin_retained_revisions(
+        &self,
+        sources: &[Source],
+    ) -> Result<PinnedRevisions, CanvasError> {
+        if !(1..=MAX_SOURCES).contains(&sources.len()) {
+            return Err(CanvasError::Invalid(format!(
+                "expected 1..={MAX_SOURCES} review sources"
+            )));
+        }
+        // A single lock order for all requests, even when versions interleave.
+        let mut grouped = BTreeMap::<&str, Vec<u64>>::new();
+        for source in sources {
+            Self::checked_id(&source.canvas_id)?;
+            let revisions = grouped.entry(&source.canvas_id).or_default();
+            let revision = source.revision.0;
+            if revision == 0 || revisions.contains(&revision) {
+                return Err(CanvasError::Invalid(
+                    "invalid or duplicate review revision".into(),
+                ));
+            }
+            revisions.push(revision);
+        }
+        let mut guards = Vec::with_capacity(grouped.len());
+        let mut docs = Vec::with_capacity(sources.len());
+        for (id, revisions) in grouped {
+            let mut guard = self.locks.lock(id, self.doc_path(id)).await?;
+            let current = guard
+                .existing_mut()
+                .ok_or_else(|| CanvasError::NotFound(format!("canvas {id}")))?;
+            let selected = self.history(id, current, &revisions).await?.selected;
+            if selected.len() != revisions.len() {
+                return Err(CanvasError::NotFound(format!(
+                    "missing retained revision for canvas {id}"
+                )));
+            }
+            self.verify_assets(id, &selected.iter().flat_map(references).collect())
+                .await?;
+            docs.extend(selected);
+            guards.push(guard);
+        }
+        docs.sort_unstable_by_key(|doc| {
+            sources
+                .iter()
+                .position(|s| s.canvas_id == doc.id && s.revision.0 == doc.revision)
+        });
+        Ok(PinnedRevisions {
+            docs,
+            _guards: guards,
+        })
     }
 
     pub(super) async fn sweep_unreferenced_assets(
@@ -234,7 +303,7 @@ impl CanvasStore {
         id: &str,
         current: &CanvasDoc,
     ) -> Result<usize, CanvasError> {
-        let mut referenced = self.history(id, current, None).await?.assets;
+        let mut referenced = self.history(id, current, &[]).await?.assets;
         referenced.extend(references(current));
         self.sweep_assets_with(id, &referenced).await
     }
@@ -242,12 +311,161 @@ impl CanvasStore {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{CanvasError, CanvasStore};
+    use super::{CanvasError, CanvasStore, Revision, Source, MAX_SOURCES};
     use aleph_protocol::canvas::{CanvasOp, FracIndex, Shape, ShapeCommon};
     use std::{
         fs,
         time::{Duration, SystemTime},
     };
+    use tokio::time::timeout;
+
+    fn source(id: &str, revision: u64) -> Source {
+        Source {
+            canvas_id: id.into(),
+            revision: Revision(revision),
+        }
+    }
+
+    #[tokio::test]
+    async fn pin_retained_revisions_holds_delete_and_apply_through_blocking_work() {
+        let root = tempfile::tempdir().unwrap();
+        let store = CanvasStore::new(root.path().into());
+        let a = store.create(None, None, None).await.unwrap();
+        let b = store.create(None, None, None).await.unwrap();
+        store.retain_revision(&a.id, 1).await.unwrap();
+        store.retain_revision(&b.id, 1).await.unwrap();
+        store.apply(&a.id, 1, rename(), None).await.unwrap();
+        let next = store.retain_revision(&a.id, 2).await.unwrap();
+        let sources = [source(&a.id, 2), source(&b.id, 1), source(&a.id, 1)];
+        let pinned = timeout(
+            Duration::from_secs(2),
+            store.pin_retained_revisions(&sources),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(pinned.as_ref(), &[next, b.clone(), a.clone()]);
+        let (release, wait) = std::sync::mpsc::channel();
+        let (started, running) = tokio::sync::oneshot::channel();
+        let worker = tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            let _ = wait.recv();
+            drop(pinned);
+        });
+        running.await.unwrap();
+        // Cancelling a caller cannot release locks from a running transaction.
+        worker.abort();
+        let mut delete = Box::pin(store.delete(&a.id));
+        let mut apply = Box::pin(store.apply(&b.id, 1, rename(), None));
+        assert_pending(&mut delete).await;
+        assert_pending(&mut apply).await;
+        release.send(()).unwrap();
+        worker.await.unwrap();
+        timeout(Duration::from_secs(2), delete)
+            .await
+            .unwrap()
+            .unwrap();
+        timeout(Duration::from_secs(2), apply)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(store.pin_retained_revisions(&sources).await.is_err());
+    }
+
+    async fn assert_pending(future: impl std::future::Future) {
+        assert!(timeout(Duration::from_millis(100), future).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn pin_retained_revisions_orders_locks_and_releases_partial_batch_on_cancel() {
+        let root = tempfile::tempdir().unwrap();
+        let store = CanvasStore::new(root.path().into());
+        let mut ids = [
+            store.create(None, None, None).await.unwrap().id,
+            store.create(None, None, None).await.unwrap().id,
+        ];
+        ids.sort();
+        let [a, b] = ids;
+        store.retain_revision(&a, 1).await.unwrap();
+        store.retain_revision(&b, 1).await.unwrap();
+        let held = store
+            .pin_retained_revisions(&[source(&b, 1)])
+            .await
+            .unwrap();
+        let reverse = [source(&b, 1), source(&a, 1)];
+        let mut pending = Box::pin(store.pin_retained_revisions(&reverse));
+        assert_pending(&mut pending).await;
+        let first = [source(&a, 1)];
+        let mut read = Box::pin(store.pin_retained_revisions(&first));
+        assert_pending(&mut read).await;
+        drop(pending);
+        drop(
+            timeout(Duration::from_secs(2), read)
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+        drop(held);
+        let forward = [source(&a, 1), source(&b, 1)];
+        let store = &store;
+        let check = |sources| async move {
+            let pinned = store.pin_retained_revisions(sources).await.unwrap();
+            assert_eq!(pinned.as_ref()[0].id, sources[0].canvas_id);
+        };
+        timeout(Duration::from_secs(2), async {
+            tokio::join!(check(&forward), check(&reverse));
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn pin_retained_revisions_rejects_invalid_or_unavailable_sources_atomically() {
+        let root = tempfile::tempdir().unwrap();
+        let store = CanvasStore::new(root.path().into());
+        let a = store.create(None, None, None).await.unwrap();
+        let b = store.create(None, None, None).await.unwrap();
+        let valid = source(&a.id, 1);
+        for invalid in [
+            vec![],
+            vec![source("../a", 1)],
+            vec![source(&a.id, 0)],
+            vec![valid.clone(); 2],
+            (1..=MAX_SOURCES as u64 + 1)
+                .map(|r| source(&a.id, r))
+                .collect(),
+        ] {
+            assert!(matches!(
+                store.pin_retained_revisions(&invalid).await,
+                Err(CanvasError::Invalid(_))
+            ));
+        }
+        store.retain_revision(&a.id, 1).await.unwrap();
+        let sources = [valid, source(&b.id, 1)];
+        assert!(matches!(
+            store.pin_retained_revisions(&sources).await,
+            Err(CanvasError::NotFound(_))
+        ));
+        store.retain_revision(&b.id, 1).await.unwrap();
+        let mut changed = b.clone();
+        changed.owner_user_id = Some("another".into());
+        changed.revision = 2;
+        fs::write(store.doc_path(&b.id), serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert!(store.pin_retained_revisions(&sources).await.is_err());
+        fs::write(store.doc_path(&b.id), serde_json::to_vec(&b).unwrap()).unwrap();
+        let path = fs::read_dir(store.revisions_dir(&b.id))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        fs::write(path, b"{}").unwrap();
+        assert!(store.pin_retained_revisions(&sources).await.is_err());
+        timeout(Duration::from_secs(2), store.delete(&a.id))
+            .await
+            .unwrap()
+            .unwrap();
+    }
 
     fn rename() -> Vec<CanvasOp> {
         vec![CanvasOp::SetDocMeta {
@@ -441,7 +659,10 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"old");
         assert_eq!(fs::read(partial.path()).unwrap(), b"{");
         assert_eq!(store.retained_revision(id, 3).await.unwrap(), next);
+        let sources = [source(id, 3), source(id, 2)];
+        assert!(store.pin_retained_revisions(&sources).await.is_ok());
         fs::write(&path, b"bad").unwrap();
+        assert!(store.pin_retained_revisions(&sources).await.is_err());
         assert!(store.retained_revision(id, 2).await.is_err());
         fs::remove_file(&path).unwrap();
         assert!(store.retained_revision(id, 2).await.is_err());
@@ -538,6 +759,16 @@ mod tests {
             Err(CanvasError::Invalid(_))
         ));
         assert_eq!(store.retained_revision(id, 1).await.unwrap(), original);
+        let sources: Vec<_> = (1..=MAX_SOURCES as u64)
+            .rev()
+            .map(|r| source(id, r))
+            .collect();
+        let pinned = store.pin_retained_revisions(&sources).await.unwrap();
+        assert!(pinned
+            .as_ref()
+            .iter()
+            .map(|d| d.revision)
+            .eq((1..=MAX_SOURCES as u64).rev()));
     }
 
     #[test]
