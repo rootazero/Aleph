@@ -6,12 +6,11 @@ import { PanelAction, PanelInput, PanelSection, PanelStatus } from "../../ui";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { covers, isRevision } from "./workspaceReads";
 import { readCanvasAsset, type AssetLimits } from "./canvasAsset";
-import type { DrawingShape } from "./canvasDrawing";
-import { preparePreview } from "./designReviewDrawing";
+import { CombinedOrigins, PrototypeControls, prototypeDrawing, sameSource,
+  type Composition, type Drawing, type Interaction, type Source } from "./DesignPrototype";
 
 const SUMMARY_SIZE = 24;
 type Entry = { review_id: string; revision: string };
-type Source = { canvas_id: string; revision: string };
 type Draft = Source & { title: string };
 type Create = { review_id: string; request_id: string; sources: Source[] };
 type Decision = "adopt" | "keep" | "discard";
@@ -21,13 +20,10 @@ type Apply = { review_id: string; request_id: string; base_revision: string; cha
 type Request = Create | Apply;
 const isApply = (request: Request): request is Apply => "change" in request;
 export type ReviewRetry = { pending?: { session: string; instance: string; canvasId: string; generation: number; request: Request } };
-type Option = { source: Source; decision: Decision | null; annotations: { id: string; text: string; anchor: { kind: string; element_id?: string } }[] };
-const sameSource = (a: Source, b: Source) => a.canvas_id === b.canvas_id && a.revision === b.revision;
+type Option = { source: Source; interaction: Interaction | null; decision: Decision | null; annotations: { id: string; text: string; anchor: { kind: string; element_id?: string } }[] };
 // Valid review IDs cannot contain the separator, including in element-specific keys.
 const sourceKey = (id: string, source: Source) => `${id}:${JSON.stringify([source.canvas_id, source.revision])}`;
-type Preview = { source: Source; title: string; shapes: DrawingShape[] };
-type Drawing = Preview & { elements: Set<string> } & ReturnType<typeof preparePreview>;
-type Page = { options: Option[] };
+type Page = { options: Option[]; derived: Composition | null };
 const revision = (value: string) => isRevision(value) && value !== "0" && covers("9223372036854775807", value);
 
 export function DesignReview(props: {
@@ -58,6 +54,8 @@ export function DesignReview(props: {
   const latest = signal("");
   const rejected = signal<"conflict" | "busy" | null>(null);
   const noteComposing = signal(false);
+  const demoComposing = signal(false);
+  const editing = () => noteComposing() || demoComposing();
   const element = signal("");
   let editorKey = "";
   const text = signal("");
@@ -137,6 +135,7 @@ export function DesignReview(props: {
     model = undefined;
     page.set(null);
     preview.set(null);
+    demoComposing.set(false);
     images.set(new Map());
     unavailable.set(false);
   }
@@ -150,18 +149,21 @@ export function DesignReview(props: {
       verify(next && typeof next === "object");
       next = reader.accept(await call("workbench.get", { ...scope, ...next as object }));
     }
-    const { sources } = reader.review() as { sources: Option[] };
+    const { sources, derived } = reader.review() as { sources: Option[]; derived: Composition | null };
     if (expected) verify(expected.length === sources.length && sources.every(({ source }, i) =>
       expected[i].canvas_id === source.canvas_id && expected[i].revision === source.revision));
-    return { options: sources };
+    return { options: sources, derived };
   }
   async function loadImages(drawing: Drawing) {
-    const current = () => active() && drawing === preview();
+    const source = drawing.source;
+    if (!source) return;
+    // Queries share a renderer, but a new source or review always replaces it.
+    const current = () => active() && drawing.render === preview()?.render;
     const loaded = new Map<string, string>();
     for (const id of drawing.images) {
       if (!current()) return;
       try {
-        const data = await readCanvasAsset(sdk, paint, limits, drawing.source.canvas_id, { kind: "image", id }, current);
+        const data = await readCanvasAsset(sdk, paint, limits, source.canvas_id, { kind: "image", id }, current);
         if (data && current()) loaded.set(id, data);
       } catch {
         if (current()) unavailable.set(true);
@@ -170,9 +172,10 @@ export function DesignReview(props: {
     if (loaded.size && current()) images.set(loaded);
   }
   const current = () => page()?.options[index()];
+  const visibleNotes = () => current()?.annotations.filter(note => !preview()?.hidden(note.anchor.element_id ?? "")) ?? [];
   function chooseElement(id: string) {
     const drawing = preview();
-    if (!target || !drawing || !active()) return;
+    if (!target || !drawing?.source || !active()) return;
     const key = sourceKey(target.review_id, drawing.source);
     const selected = target.revision === latest() && drawing.elements.has(id) ? id : "";
     if (!selected) { closeEditor(); return; }
@@ -191,30 +194,32 @@ export function DesignReview(props: {
     notes.set(key + change.annotation.anchor.element_id, { id: change.annotation.id, text: change.annotation.text });
   }
   function select(position: number) {
-    const source = page()?.options[position]?.source;
-    if (!active() || !model || !source || (preview() && position === index())) return;
+    const result = page(), option = result?.options[position];
+    if (!active() || !model || !result || (!option && !(position === -1 && result.derived)) || (preview() && position === index())) return;
     try {
-      const value = model.preview(source) as Preview;
-      verify(value?.source.canvas_id === source.canvas_id && value.source.revision === source.revision);
-      const elements = new Set<string>(), seen = new Set<string>();
-      for (const { id, type, w, h } of value.shapes) {
-        if (seen.has(id)) elements.delete(id);
-        else if (/^[A-Za-z0-9_-]{1,64}$/.test(id) && ["text", "note", "geo"].includes(type) && w > 0 && h > 0) elements.add(id);
-        seen.add(id);
-      }
-      const drawing = { ...value, elements, ...preparePreview(value.shapes) };
+      const source = option?.source ?? null;
+      const drawing = prototypeDrawing(model, source, option ? option.interaction : result.derived?.interaction);
       index.set(position);
       summary.set(0);
       images.set(new Map());
       unavailable.set(false);
       preview.set(drawing);
-      if (target) chooseElement(selections.get(sourceKey(target.review_id, source)) ?? "");
+      if (target && source) chooseElement(selections.get(sourceKey(target.review_id, source)) ?? "");
+      else closeEditor();
       void loadImages(drawing);
     } catch {
       closeEditor();
       clearPage();
       failed.set(true);
     }
+  }
+  function demonstrate(query: string, expanded: boolean) {
+    const drawing = preview();
+    if (!active() || busy() || !drawing?.rule || noteComposing()) return;
+    const next = { ...drawing, ...drawing.render(query, expanded) };
+    summary.set(0);
+    preview.set(next);
+    if (element() && !next.elements.has(element())) closeEditor();
   }
   function verifyChange(result: Page, request: Apply) {
     const { change } = request;
@@ -232,7 +237,7 @@ export function DesignReview(props: {
   }
   // Serialize notifications with writes. Discard a read interrupted by an invalidation.
   async function load(entry?: Entry, request?: Request, background = false, follow = false) {
-    if (!active() || busy() || (!background && noteComposing()) || (pending() && request !== pending())) return;
+    if (!active() || busy() || (!background && editing()) || (pending() && request !== pending())) return;
     const retry = !!pending();
     busy.set(true);
     failed.set(false);
@@ -243,6 +248,7 @@ export function DesignReview(props: {
     // Keep explicit history pinned. A live page follows revisions observed during a refresh.
     const followLatest = follow || !!confirmed || (request && isApply(request)) || (background && entry?.revision === latest());
     if (entry && current()) restore = current()?.source;
+    const combined = !!entry && index() === -1;
     if (!background) {
       closeEditor();
       viewing.set("");
@@ -303,7 +309,8 @@ export function DesignReview(props: {
             index.set(Math.max(0, position));
             restore = undefined;
           }
-          if (!result.options[index()]) index.set(0);
+          if (combined && result.derived) index.set(-1);
+          else if (!result.options[index()]) index.set(0);
           page.set(result);
           select(index());
           viewing.set(target.revision);
@@ -371,9 +378,9 @@ export function DesignReview(props: {
     const sources = selected().map(({ canvas_id, revision }) => ({ canvas_id, revision }));
     void load(undefined, { sources, review_id: newIdempotencyKey(), request_id: newIdempotencyKey() });
   }
-  const writable = () => active() && !busy() && !!page() && target?.revision === latest();
+  const writable = () => active() && !busy() && !!current() && target?.revision === latest();
   function apply(change: Change) {
-    if (!target || !writable() || composing() || noteComposing() || !sameSource(current()!.source, change.source)) return;
+    if (!target || !writable() || composing() || editing() || !sameSource(current()!.source, change.source)) return;
     void load(target, { review_id: target.review_id, base_revision: target.revision, request_id: newIdempotencyKey(), change });
   }
   function decide(decision: Decision) {
@@ -409,15 +416,15 @@ export function DesignReview(props: {
   };
   return <View class="min-h-0 min-w-0 flex-1 gap-2 p-3">
     <View class="flex-row flex-wrap gap-2">
-      <PanelAction label={props.t("chat.panel.review_back")} disabled={noteComposing()} onPress={props.close} />
-      <If when={page()}><PanelAction label={props.t("chat.panel.review_directory")} disabled={noteComposing()} onPress={() => void load()} /></If>
+      <PanelAction label={props.t("chat.panel.review_back")} disabled={editing()} onPress={props.close} />
+      <If when={page()}><PanelAction label={props.t("chat.panel.review_directory")} disabled={editing()} onPress={() => void load()} /></If>
     </View>
     <Scroll class="flex-1 min-h-0" scrollbar><View class="gap-3">
       <If when={busy()}><PanelStatus message={props.t("chat.panel.review_loading")} /></If>
       <If when={failed()}>
         <PanelStatus message={failureMessage()} />
         <PanelAction label={pending() ? props.t("chat.panel.review_retry") : props.t("workbench.panel.refresh")} onPress={() => void load(target, pending() ?? undefined, false, !!rejected())} />
-        <If when={target && !pending()}><PanelAction label={props.t("chat.panel.review_directory")} disabled={noteComposing()} onPress={() => void load()} /></If>
+        <If when={target && !pending()}><PanelAction label={props.t("chat.panel.review_directory")} disabled={editing()} onPress={() => void load()} /></If>
       </If>
       <If when={!busy() && !failed() && !page()}>
         <Text>{props.t("chat.panel.review_choose")}</Text>
@@ -435,28 +442,37 @@ export function DesignReview(props: {
         <Text>{props.t("chat.panel.review_viewing", { revision: viewing() })}</Text>
         <PanelInput accessibilityLabel={props.t("chat.panel.review_version")} value={version()} onChange={({ value }) => version.set(value)}
           onCompositionChange={({ composing: active }) => composing.set(active)} onBlur={() => composing.set(false)} />
-        <PanelAction label={props.t("chat.panel.review_read")} disabled={busy() || composing() || noteComposing() || !revision(version())}
+        <PanelAction label={props.t("chat.panel.review_read")} disabled={busy() || composing() || editing() || !revision(version())}
           onPress={() => { if (target && !composing() && revision(version())) void load({ ...target, revision: version() }); }} />
         <If when={page() && target?.revision !== latest()}>
-          <PanelAction label={props.t("chat.panel.review_latest")} disabled={composing()} onPress={() => void load(target, undefined, false, true)} />
+          <PanelAction label={props.t("chat.panel.review_latest")} disabled={composing() || editing()} onPress={() => void load(target, undefined, false, true)} />
         </If>
       </View></If>
       <If when={page()}>{result => <View class="gap-2">
         <View class="flex-row flex-wrap gap-2">
           <Each of={result().options}>{(_, i) => <PanelAction tone={i() === index() ? "primary" : "neutral"}
-            disabled={noteComposing()} label={props.t("chat.panel.review_option", { number: String(i() + 1) })} onPress={() => { if (!noteComposing()) select(i()); }} />}</Each>
+            disabled={editing()} label={props.t("chat.panel.review_option", { number: String(i() + 1) })} onPress={() => { if (!editing()) select(i()); }} />}</Each>
+          <If when={result().derived}><PanelAction label={props.t("chat.panel.review_combined")} tone={index() === -1 ? "primary" : "neutral"}
+            disabled={editing()} onPress={() => { if (!editing()) select(-1); }} /></If>
         </View>
         <If when={preview()}>{option => <PanelSection>
-          <Text>{`v${option().source.revision} · ${option().title}`}</Text>
-          <Text>{decision()}</Text>
+          <If when={option().source}>{source => <View class="gap-1">
+            <Text>{`v${source().revision} · ${option().title}`}</Text>
+            <Text>{decision()}</Text>
+          </View>}</If>
+          <If when={option().source ? null : result().derived}>{derived =>
+            <CombinedOrigins t={props.t} options={result().options} composition={derived()} />}</If>
           <If when={writable()}><View class="flex-row flex-wrap gap-2">
-            <PanelAction label={props.t("chat.panel.review_do_adopt")} disabled={noteComposing() || composing()} onPress={() => decide("adopt")} />
-            <PanelAction label={props.t("chat.panel.review_do_keep")} disabled={noteComposing() || composing()} onPress={() => decide("keep")} />
-            <PanelAction label={props.t("chat.panel.review_do_discard")} disabled={noteComposing() || composing()} onPress={() => decide("discard")} />
+            <PanelAction label={props.t("chat.panel.review_do_adopt")} disabled={editing() || composing()} onPress={() => decide("adopt")} />
+            <PanelAction label={props.t("chat.panel.review_do_keep")} disabled={editing() || composing()} onPress={() => decide("keep")} />
+            <PanelAction label={props.t("chat.panel.review_do_discard")} disabled={editing() || composing()} onPress={() => decide("discard")} />
           </View></If>
+          <If when={option().rule}><PrototypeControls t={props.t} drawing={option()} disabled={noteComposing()}
+            update={demonstrate} composition={active => demoComposing.set(active)} /></If>
           <Canvas class="h-56 rounded-md border border-border" accessibilityLabel={props.t("chat.panel.review_preview")}
             draw={(cx, size) => option().draw(cx, size, paint, images(), props.t("chat.panel.canvas_html_frame"))} />
           <If when={unavailable()}><PanelStatus message={props.t("chat.panel.canvas_original_missing")} /></If>
+          <If when={option().rule}><Text>{props.t("chat.panel.review_shapes")}</Text></If>
           <If when={!option().shapes.length}><Text>{props.t("chat.panel.review_empty")}</Text></If>
           <If when={option().shapes.length > SUMMARY_SIZE}><View class="flex-row flex-wrap gap-2">
             <PanelAction label={props.t("chat.panel.review_previous_shapes")} disabled={!summary()}
@@ -466,17 +482,19 @@ export function DesignReview(props: {
               onPress={() => summary.set(summary() + SUMMARY_SIZE)} />
           </View></If>
           <Each of={option().shapes.slice(summary(), summary() + SUMMARY_SIZE)}>{(shape, i) =>
-            <View class="gap-1"><Text>{shape().text || shape().title || shape().label ||
+            <View class="gap-1">
+            <If when={option().visible.has(shape().id)}><Text>{props.t("chat.panel.review_result", { id: shape().id })}</Text></If>
+            <Text>{shape().text || shape().title || shape().label ||
               `#${summary() + i() + 1} · (${shape().x}, ${shape().y}) · ${shape().w} × ${shape().h}`}</Text>
             <If when={!writable() && option().elements.has(shape().id)}>
               <Text>{props.t("chat.panel.review_element", { id: shape().id })}</Text>
             </If>
             <If when={writable() && option().elements.has(shape().id)}>
-              <PanelAction label={props.t("chat.panel.review_annotate", { id: shape().id })} disabled={noteComposing()}
-                onPress={() => { if (!noteComposing()) chooseElement(shape().id); }} />
+              <PanelAction label={props.t("chat.panel.review_annotate", { id: shape().id })} disabled={editing()}
+                onPress={() => { if (!editing()) chooseElement(shape().id); }} />
             </If></View>}</Each>
-          <Text>{props.t("chat.panel.review_notes")}</Text>
-          <Each of={current()?.annotations ?? []}>{note => <View class="gap-1">
+          <If when={current()}><Text>{props.t("chat.panel.review_notes")}</Text></If>
+          <Each of={visibleNotes()}>{note => <View class="gap-1">
             <If when={note().anchor.element_id && option().elements.has(note().anchor.element_id!)}>
               <Text>{props.t("chat.panel.review_element", { id: note().anchor.element_id! })}</Text>
             </If>
@@ -489,7 +507,7 @@ export function DesignReview(props: {
           onChange={({ value }) => editNote(value)} onCompositionChange={({ composing }) => noteComposing.set(composing)}
           onBlur={() => noteComposing.set(false)} />
         <PanelAction label={props.t("chat.panel.review_add_annotation")}
-          disabled={!writable() || noteComposing() || composing() || !text().trim()} onPress={annotate} />
+          disabled={!writable() || editing() || composing() || !text().trim()} onPress={annotate} />
       </View></If>
     </View></Scroll>
   </View>;

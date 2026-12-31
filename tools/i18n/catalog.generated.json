@@ -1923,9 +1923,17 @@
       "id": "string"
     },
     "chat.panel.review_annotation": {},
+    "chat.panel.review_appearance": {
+      "origin": "string"
+    },
     "chat.panel.review_apply_unknown": {},
     "chat.panel.review_back": {},
+    "chat.panel.review_behavior": {
+      "origin": "string"
+    },
     "chat.panel.review_choose": {},
+    "chat.panel.review_combined": {},
+    "chat.panel.review_combined_readonly": {},
     "chat.panel.review_compare": {},
     "chat.panel.review_conflict": {},
     "chat.panel.review_create": {},
@@ -1939,7 +1947,12 @@
     },
     "chat.panel.review_empty": {},
     "chat.panel.review_error": {},
+    "chat.panel.review_filter": {},
+    "chat.panel.review_hide": {},
     "chat.panel.review_history": {},
+    "chat.panel.review_input": {
+      "id": "string"
+    },
     "chat.panel.review_keep": {},
     "chat.panel.review_latest": {},
     "chat.panel.review_loading": {},
@@ -1953,10 +1966,21 @@
       "number": "string"
     },
     "chat.panel.review_pending": {},
+    "chat.panel.review_position": {
+      "origin": "string"
+    },
     "chat.panel.review_preview": {},
     "chat.panel.review_previous_shapes": {},
     "chat.panel.review_read": {},
+    "chat.panel.review_result": {
+      "id": "string"
+    },
+    "chat.panel.review_results": {
+      "total": "string"
+    },
     "chat.panel.review_retry": {},
+    "chat.panel.review_shapes": {},
+    "chat.panel.review_show": {},
     "chat.panel.review_unknown": {},
     "chat.panel.review_version": {},
     "chat.panel.review_viewing": {

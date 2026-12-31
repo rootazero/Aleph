@@ -919,7 +919,7 @@ for (const width of [390, 1320]) for (const granted of [false, true]) {
   });
 }
 
-async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pending" | "capacity" | "reading" | "images" | "large" | "conflict" | "lost" | "saving" | "wrongRead" | "duplicate" | "third" | "busy" | "denied") {
+async function reviewFixture(width: number, fault?: "prototype" | "receipt" | "chunk" | "pending" | "capacity" | "reading" | "images" | "large" | "conflict" | "lost" | "saving" | "wrongRead" | "duplicate" | "third" | "busy" | "denied") {
   const assets: Params[] = [];
   const creates: Params[] = [], reads: Params[] = [], applies: Params[] = [];
   type Option = { source: Params; interaction: null; decision: unknown; annotations: Params[] };
@@ -985,6 +985,13 @@ async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pendi
       if (!source) {
         const sources = versions[state.fault === "wrongRead" ? 0 : Number(revision) - 1];
         if (!sources) return { error: { code: -32602, message: "Unknown revision" } };
+        if (state.fault === "prototype") {
+          const interaction = { input: "box", action: width === 390 ? "filter" : "toggle", targets: ["match", "other"] };
+          const derived = { appearance: { source: sources[0].source, element_id: "box" },
+            layout: { source: sources[1].source, element_id: "box" }, behavior: sources[1].source, interaction };
+          return { result: { session_instance, review: { review_id, revision, derived,
+            sources: sources.map((option, i) => i === 1 ? { ...option, interaction } : option) } } };
+        }
         const reply = { result: { session_instance, review: { review_id, revision, sources, derived: null } } };
         return state.fault === "reading" || (state.fault === "third" && revision === "3") ? waiting.then(() => reply) : reply;
       }
@@ -995,6 +1002,9 @@ async function reviewFixture(width: number, fault?: "receipt" | "chunk" | "pendi
         : state.fault === "duplicate" ? [{ ...box, type: "text", text: "Find offers" }, { ...box, type: "text", text: "Another box" }]
         : state.fault === "images" ? [{ ...box, type: "image", asset_id: first ? "old" : "other" },
           { ...box, id: "html", type: "html", asset_id: "never", z: "a2", x: 0 }]
+        : state.fault === "prototype" && !first ? [{ ...box, type: "text", text: "Latest deals" },
+          { ...box, id: "match", y: 10, z: "a2", type: "text", text: "April invoice" },
+          { ...box, id: "other", y: 60, z: "a3", type: "text", text: "March invoice" }]
         : [{ ...box, type: "text", text: first ? "Find offers" : "Latest deals" }];
       const drawing = JSON.stringify({ title: first ? "Archived search" : "Archived layout", decks: [], timeline: null, shapes });
       const start = Number(chunk) * 524288;
@@ -1727,5 +1737,101 @@ test("design review filtered before a late write receipt forgets the confirmed t
   await app.press("Review 1 · v2");
   await app.waitFor("Sent once");
   expect(app.shows("label:Annotation")).toBe(false);
+  expect(applies.length).toBe(1);
+});
+
+for (const width of [390, 1320]) test(`design review local prototype and combined design ${width}`, async () => {
+  const { app, applies, creates, writes, sends } = await reviewFixture(width, "prototype");
+  await app.waitFor("Find offers");
+  await app.press("Option 2");
+  if (width === 1320) await app.press("Show results");
+  await app.press("Annotate other");
+  await app.type("label:Annotation", "Private draft");
+  if (width === 390) await app.type("label:Filter results", "APriL");
+  else await app.press("Hide results");
+  await app.waitUntil(() => !app.shows("March invoice"));
+  expect(app.shows("Annotate other")).toBe(false);
+  expect(app.shows("label:Annotation")).toBe(false);
+  expect(app.shows("April invoice")).toBe(width === 390);
+  await app.press("Combined design");
+  await app.waitFor("Find offers");
+  await app.waitFor("Appearance · Option 1 · v1 · box");
+  await app.waitFor("Position · Option 2 · v1 · box");
+  await app.waitFor("Interaction · Option 2 · v1 · box");
+  expect(app.shows("Adopt")).toBe(false);
+  expect(app.shows("Annotate box")).toBe(false);
+  if (width === 1320) await app.press("Show results");
+  await app.waitFor("March invoice");
+  if (width === 390) await app.type("label:Filter results", "none");
+  else await app.press("Hide results");
+  await app.waitUntil(() => !app.shows("April invoice"));
+  await app.press("Option 2");
+  if (width === 1320) await app.press("Show results");
+  await app.waitFor("March invoice");
+  await app.press("Annotate other");
+  expect(app.value("label:Annotation")).toBe("Private draft");
+  // The edit fixture adds one text shape before opening the review.
+  expect([creates.length, applies.length, writes.length, sends.length]).toEqual([1, 0, 1, 0]);
+});
+
+test("design review combined filter resets on notification and clears on denial", async () => {
+  const { app, notify, state, applies } = await reviewFixture(390, "prototype");
+  await app.waitFor("Find offers");
+  await app.press("Combined design");
+  const field = "label:Filter results";
+  await app.waitFor(field);
+  await app.compose(field, "san");
+  expect(app.enabled("Option 1")).toBe(false);
+  await app.compose(field, "");
+  await app.type(field, "none");
+  await app.waitUntil(() => !app.shows("March invoice"));
+  await notify("one");
+  await app.waitFor("March invoice");
+  expect(app.value(field)).toBe("");
+  expect(app.shows("Adopt")).toBe(false);
+  state.fault = "denied";
+  await notify("one");
+  await app.waitFor("Refresh");
+  expect(app.shows(field)).toBe(false);
+  expect(app.shows("March invoice")).toBe(false);
+  expect(applies.length).toBe(0);
+});
+
+test("design review combined origins distinguish versions of one canvas in history", async () => {
+  const { app, reviews, collaborate, applies } = await reviewFixture(390, "prototype");
+  await app.waitFor("Find offers");
+  const options = [...reviews.values()][0][0];
+  options[0].source = { ...options[1].source, revision: "3" };
+  collaborate();
+  await app.press("Review list");
+  await app.press("Review 1 · v2");
+  await app.waitFor("Latest deals");
+  await app.press("Combined design");
+  await app.waitFor("Appearance · Option 1 · v3 · box");
+  await app.waitFor("Position · Option 2 · v1 · box");
+  await app.type("label:Filter results", "none");
+  await app.type("label:Review version", "1");
+  await app.press("View version");
+  await app.waitFor("Review version · v1");
+  await app.waitFor("March invoice");
+  expect(app.shows("Interaction · Option 2 · v1 · box")).toBe(true);
+  expect(app.shows("Annotate match")).toBe(false);
+  expect(applies.length).toBe(0);
+});
+
+test("design review toggle keeps hidden result notes with their element", async () => {
+  const { app, applies } = await reviewFixture(1320, "prototype");
+  await app.waitFor("Find offers");
+  await app.press("Option 2");
+  await app.press("Show results");
+  await app.press("Annotate match");
+  await app.type("label:Annotation", "Confirm amount");
+  await app.press("Add annotation");
+  await app.waitFor("Review version · v2");
+  expect(app.shows("Confirm amount")).toBe(false);
+  await app.press("Show results");
+  await app.waitFor("Confirm amount");
+  await app.press("Hide results");
+  expect(app.shows("Confirm amount")).toBe(false);
   expect(applies.length).toBe(1);
 });

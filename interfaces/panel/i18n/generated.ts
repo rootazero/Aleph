@@ -1556,9 +1556,13 @@ export type Args = {
   "chat.panel.review_adopt": undefined;
   "chat.panel.review_annotate": { "id": string };
   "chat.panel.review_annotation": undefined;
+  "chat.panel.review_appearance": { "origin": string };
   "chat.panel.review_apply_unknown": undefined;
   "chat.panel.review_back": undefined;
+  "chat.panel.review_behavior": { "origin": string };
   "chat.panel.review_choose": undefined;
+  "chat.panel.review_combined": undefined;
+  "chat.panel.review_combined_readonly": undefined;
   "chat.panel.review_compare": undefined;
   "chat.panel.review_conflict": undefined;
   "chat.panel.review_create": undefined;
@@ -1570,7 +1574,10 @@ export type Args = {
   "chat.panel.review_element": { "id": string };
   "chat.panel.review_empty": undefined;
   "chat.panel.review_error": undefined;
+  "chat.panel.review_filter": undefined;
+  "chat.panel.review_hide": undefined;
   "chat.panel.review_history": undefined;
+  "chat.panel.review_input": { "id": string };
   "chat.panel.review_keep": undefined;
   "chat.panel.review_latest": undefined;
   "chat.panel.review_loading": undefined;
@@ -1579,10 +1586,15 @@ export type Args = {
   "chat.panel.review_open": { "number": string, "revision": string };
   "chat.panel.review_option": { "number": string };
   "chat.panel.review_pending": undefined;
+  "chat.panel.review_position": { "origin": string };
   "chat.panel.review_preview": undefined;
   "chat.panel.review_previous_shapes": undefined;
   "chat.panel.review_read": undefined;
+  "chat.panel.review_result": { "id": string };
+  "chat.panel.review_results": { "total": string };
   "chat.panel.review_retry": undefined;
+  "chat.panel.review_shapes": undefined;
+  "chat.panel.review_show": undefined;
   "chat.panel.review_unknown": undefined;
   "chat.panel.review_version": undefined;
   "chat.panel.review_viewing": { "revision": string };
@@ -16178,6 +16190,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "批注";
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.review_appearance":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "origin") || typeof args["origin"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Appearance · " + String(args["origin"]);
+          case "zh-Hans": return "外观 · " + String(args["origin"]);
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.review_apply_unknown":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -16192,11 +16211,32 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "返回设计稿";
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.review_behavior":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "origin") || typeof args["origin"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Interaction · " + String(args["origin"]);
+          case "zh-Hans": return "交互 · " + String(args["origin"]);
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.review_choose":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
           case "en": return "Choose 2–8 linked drafts in comparison order";
           case "zh-Hans": return "按比较顺序选择 2–8 份已关联的设计稿";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.review_combined":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Combined design";
+          case "zh-Hans": return "合成稿";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.review_combined_readonly":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Combined design · Read only";
+          case "zh-Hans": return "合成稿 · 只读";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.review_compare":
@@ -16276,11 +16316,32 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "无法核验评审，请刷新后重试。";
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.review_filter":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Filter results";
+          case "zh-Hans": return "筛选结果";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.review_hide":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Hide results";
+          case "zh-Hans": return "隐藏结果";
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.review_history":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
           case "en": return "Saved reviews";
           case "zh-Hans": return "已有评审";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.review_input":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Prototype input · " + String(args["id"]);
+          case "zh-Hans": return "原型输入 · " + String(args["id"]);
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.review_keep":
@@ -16339,6 +16400,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "未决定";
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.review_position":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "origin") || typeof args["origin"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Position · " + String(args["origin"]);
+          case "zh-Hans": return "位置 · " + String(args["origin"]);
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.review_preview":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -16360,11 +16428,39 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "查看版本";
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.review_result":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Result · " + String(args["id"]);
+          case "zh-Hans": return "结果 · " + String(args["id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.review_results":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "total") || typeof args["total"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Visible results · " + String(args["total"]);
+          case "zh-Hans": return "可见结果 · " + String(args["total"]);
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.review_retry":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
           case "en": return "Retry same request";
           case "zh-Hans": return "重试原请求";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.review_shapes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Visible shapes";
+          case "zh-Hans": return "可见图形";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.review_show":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Show results";
+          case "zh-Hans": return "显示结果";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.review_unknown":
