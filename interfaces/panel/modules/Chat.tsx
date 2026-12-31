@@ -1,4 +1,4 @@
-import { canQuote, designPick, includesRange, isLineSelection, isWorkspaceSelection, workspaceFeedback, watchSelectionRevisions } from "./chat/workspaceSelection";
+import { canQuote, designPick, includesRange, isLineSelection, isSheetSelection, isWorkspaceSelection, workspaceFeedback, watchSelectionRevisions } from "./chat/workspaceSelection";
 import { receiptMessage, type ReceiptFields, MessageError, terminationReason, type MessageRef, type Translator } from "../i18n";
 import { TradePanel } from "./chat/TradePanel";
 import { readSheet, type CatalogSend, sheetAvailable } from "./chat/workbenchDraft";
@@ -481,9 +481,12 @@ export function Chat(props: {
   const lastCommittedPrompt = signal<{ run: string; text: string } | null>(null);
   const draftText = props.projectRoom?.draft ?? signal("");
   const draftOwner = signal<string | undefined>(undefined);
-  // Composer persistence keeps the original text while history is pending. All readers see only authorized text.
+  // Keep the original composer while history is pending. Only expose confirmed feedback.
+  function confirmedFeedback(owner?: string) {
+    return !owner || (historyReady() && owner === feedbackTextOwner());
+  }
   const draft: Signal<string> = Object.assign(
-    () => !draftOwner() || (historyReady() && draftOwner() === feedbackTextOwner()) ? draftText() : "",
+    () => confirmedFeedback(draftOwner()) ? draftText() : "",
     {
       set: (text: string) => batch(() => { draftOwner.set(undefined); draftText.set(text); }),
       update: (change: (value: string) => string) => draft.set(change(draft())),
@@ -497,7 +500,12 @@ export function Chat(props: {
   }
   const dismissedCommandDraft = signal<string | null>(null);
   const attachmentLimit = { key: "chat_shell.attachment_limit", args: undefined } as const;
-  const attachments = createDraftAttachments(sdk.active, undefined, () => sdk.chatAttachmentReservations?.(sessionKey()) ?? []);
+  const retainedAttachments = createDraftAttachments(sdk.active, undefined, () => sdk.chatAttachmentReservations?.(sessionKey()) ?? []);
+  const attachments = { ...retainedAttachments, files: computed(() => {
+    const files = retainedAttachments.files();
+    const visible = (file: DraftFile) => !("selection" in file) || confirmedFeedback(file.recoveryOwner);
+    return files.every(visible) ? files : files.filter(visible);
+  }) };
   const draftSelection = signal(0);
   let observedSession = sessionKey();
   let observedComposer = sdk.chatComposer(observedSession);
@@ -527,7 +535,7 @@ export function Chat(props: {
   const draftTarget = signal<AgentBinding | null>(observedComposer?.binding ?? null);
   const rememberComposer = (key: string | null) => {
     sdk.rememberChatComposer(key, {
-      text: draftText(), textOwner: draftOwner(), files: attachments.files(), selectedCommand,
+      text: draftText(), textOwner: draftOwner(), files: retainedAttachments.files(), selectedCommand,
       binding: desktopHost && key && !projectConversation() && (draftText() || attachments.files().length)
         ? draftTarget() ?? binding() : null,
       ...(key === null ? { firstTurn: { agent: newChatAgent(), mode: sessionMode(), tier: draftTier()?.value ?? null, directory: initialDirectory() } } : {}),
@@ -560,7 +568,7 @@ export function Chat(props: {
         if (retained.transferred && retained.transferFiles) attachments.transfer(retained.transferFiles);
         else {
           const files = retained.files as DraftFile[];
-          for (const file of untracked(attachments.files)) {
+          for (const file of untracked(retainedAttachments.files)) {
             if (isWorkspaceSelection(file) && !files.some(item => item.id === file.id)) attachments.remove(file.id);
           }
           attachments.restoreSubmitted(files);
@@ -969,11 +977,13 @@ export function Chat(props: {
   };
 
   // A child read starts while the workbench still belongs to its parent.
-  const chatInstance = signal<{ key: string; instance?: string; sheetInstance?: string } | null>(null);
+  const chatInstance = signal<{ key: string; instance?: string; sheetInstance?: string; grant: string | null } | null>(null);
   function retainSheetInstance(sheetInstance: string) {
     const chat = chatInstance();
-    if (chat && chat.key === sessionKey() && chat.instance === undefined && chat.sheetInstance !== sheetInstance) {
-      chatInstance.set({ ...chat, sheetInstance });
+    if (!chat || chat.key !== sessionKey() || chat.instance !== undefined) return;
+    const grant = historyGrant(chat.key);
+    if (grant && (chat.sheetInstance !== sheetInstance || chat.grant !== grant)) {
+      chatInstance.set({ ...chat, sheetInstance, grant });
     }
   }
   const reviewHistory = signal<{ grant: string; instance: string } | null>(null);
@@ -1105,20 +1115,11 @@ export function Chat(props: {
         terminal_run: terminalRun ?? null,
       }, null) as Snapshot | null;
       if (!snapshot) throw new MessageError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
-      const chat = { key, instance: read.history.session_instance };
+      const previousChat = chatInstance();
+      const chat = { key, instance: read.history.session_instance, grant: read.grant,
+        sheetInstance: read.history.session_instance === undefined && historyReady() && !recovering() &&
+          previousChat?.key === key && read.grant && previousChat.grant === read.grant ? previousChat.sheetInstance : undefined };
       chatInstance.set(chat);
-      // A reopened legacy chat must confirm its workspace instance before exposing retained text.
-      if (chat.instance === undefined && read.grant && read.grant === historyGrant(key)) {
-        const composer = sdk.chatComposer(key);
-        if (composer?.textOwner || composer?.failedFeedback?.length || sdk.chatSendPending(key) || sdk.feedbackRequest(key)) {
-          void sdk.invoke("workbench.list", { session: key, presentation: "editor" }).then(result => {
-            const instance = (result as { session_instance?: string })?.session_instance;
-            if (current() && chatInstance() === chat && read.grant === historyGrant(key) && typeof instance === "string" && instance) {
-              retainSheetInstance(instance);
-            }
-          }, () => { /* Keep unverified feedback hidden. */ });
-        }
-      }
       reviewHistory.set(read.reviewGrant && read.history.session_instance && read.reviewGrant === reviewGrant(key)
         ? { grant: read.reviewGrant, instance: read.history.session_instance } : null);
       latestHistoryRead = optionRequest;
@@ -1176,6 +1177,16 @@ export function Chat(props: {
           void loadChildren(key);
         }
       });
+      // Only a recoverable legacy owner needs a directory read after reopening.
+      if (chat.instance === undefined && !chat.sheetInstance && read.grant && read.grant === historyGrant(key) &&
+          needsSheetConfirmation(key)) {
+        void sdk.invoke("workbench.list", { session: key, presentation: "editor" }).then(result => {
+          const instance = (result as { session_instance?: string })?.session_instance;
+          if (current() && chatInstance() === chat && read.grant === historyGrant(key) && typeof instance === "string" && instance) {
+            retainSheetInstance(instance);
+          }
+        }, () => { /* Keep unverified feedback hidden. */ });
+      }
       if (deferred && deferred === deferredSessionOptionRefresh && history.session) deferredSessionOptionRefresh = null;
       flushSessionOptionRefresh();
       historyResults.add(messages);
@@ -2132,11 +2143,25 @@ export function Chat(props: {
     const chat = chatInstance(), owner = resultOwner(), agent = binding();
     if (!owner || !chat || chat.key !== sessionKey() || !historyReady() || historyFailed() || recovering()) return null;
     // A new selection is provisional until currentSelection verifies it before dispatch.
-    const instance = chat.instance === undefined ? chat.sheetInstance ?? selectionInstance : chat.instance;
+    const sheetInstance = chat.grant === historyGrant(chat.key) ? chat.sheetInstance : undefined;
+    const instance = chat.instance === undefined ? sheetInstance ?? selectionInstance : chat.instance;
     if (!instance || (selectionInstance !== undefined && selectionInstance !== instance)) return null;
     if (chat.instance !== undefined) return JSON.stringify([owner, instance, agent?.agent_id, agent?.revision]);
     // Without a history instance, even text-only recovery depends on the original sheet grant.
     return workbench.available("sheet") ? JSON.stringify([sheetOwner(), instance, agent?.agent_id, agent?.revision]) : null;
+  }
+  function needsSheetConfirmation(key: string) {
+    // Rebuild the owner with its candidate instance to check scope, grant and agent before I/O.
+    const composer = sdk.chatComposer(key);
+    const eligible = (owner?: string | null) => {
+      if (!owner) return false;
+      const [, instance] = JSON.parse(owner);
+      return owner === feedbackTextOwner(instance);
+    };
+    return eligible(composer?.textOwner) || composer?.failedFeedback?.some(item => eligible(item.textOwner)) ||
+        (composer?.files as DraftFile[] | undefined)?.some(file => "selection" in file && eligible(file.recoveryOwner)) ||
+        eligible(sdk.feedbackRequest(key)?.textOwner) || sdk.chatAttachmentReservations?.(key).some(file =>
+          "selection" in file && isSheetSelection(file) && file.owner === sheetOwner());
   }
   const failedFeedback = () => sdk.chatComposer(sessionKey())?.failedFeedback?.find(request =>
     request.textOwner === feedbackTextOwner() && (!("files" in request) || feedbackMatches(request)));
@@ -2272,7 +2297,10 @@ export function Chat(props: {
             notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
             return "refused";
           }
-          if (feedback && !lines && !chatInstance()?.sheetInstance) retainSheetInstance(feedback.selection.items[0].session_instance);
+          const chat = chatInstance();
+          if (feedback && !lines && (!chat?.sheetInstance || chat.grant !== historyGrant(chat.key))) {
+            retainSheetInstance(feedback.selection.items[0].session_instance);
+          }
         } else params.attachments = payload;
       } catch {
         if (attachments.active() && !sendIsStale()) notice.set({ key: "chat.panel.attachment_read_failed", args: undefined });

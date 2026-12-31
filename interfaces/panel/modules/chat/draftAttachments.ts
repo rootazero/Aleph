@@ -7,7 +7,7 @@ export const MAX_ATTACHMENT_BYTES = 512 * 1024;
 
 export type DraftPayload = { name: string; mime_type: string; data: string };
 export type DraftFile = { id: number } & (
-  { selection: Omit<SelectionFeedback, "note">; owner: string } | { file: File } | { capture: DesignCapture; view: "browser" | "design"; owner: string } | { encoded: DraftPayload; size: number }
+  { selection: Omit<SelectionFeedback, "note">; owner: string; recoveryOwner?: string } | { file: File } | { capture: DesignCapture; view: "browser" | "design"; owner: string } | { encoded: DraftPayload; size: number }
 );
 
 export function draftAttachmentName(entry: DraftFile) {

@@ -415,13 +415,15 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   function recoverableFeedback(request: FeedbackRequest, revoked: boolean): FailedFeedback | null {
     if (!request.textOwner) return null;
     const owned = { ...request, textOwner: request.textOwner };
-    return revoked ? feedbackText(owned) : owned;
+    if (revoked) return feedbackText(owned);
+    // Editing the recovered text must not release the selection from its original owner.
+    return { ...owned, files: owned.files.map(file => ({ ...file, recoveryOwner: owned.textOwner })) };
   }
   function invalidateFeedbackGrant(view: "sheet" | "catalog") {
     const revoked = view === "catalog" ? isLineSelection : isSheetSelection;
     for (const [key, state] of chatComposers) {
       // Only recovered feedback loses its attachments. Unsubmitted selections retain the stale-selection warning.
-      const files = state.textOwner ? (state.files as DraftFile[]).filter(file => !revoked(file)) : state.files;
+      const files = (state.files as DraftFile[]).filter(file => !("selection" in file && file.recoveryOwner && revoked(file)));
       if (files.length === state.files.length && !state.failedFeedback?.some(item => "files" in item && item.files.some(revoked))) continue;
       const failedFeedback = state.failedFeedback?.flatMap<FailedFeedback>(item => {
         if (!("files" in item) || !item.files.some(revoked)) return [item];

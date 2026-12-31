@@ -29021,7 +29021,8 @@ const sheetRecoveryScenarios = [
   "late same", "unknown refused", "legacy", "different code", "late switch",
 ];
 for (const legacyHistory of [false, true]) for (const scenario of legacyHistory ? [
-  ...sheetRecoveryScenarios, "late note", "changed instance", "unknown", "new session", "revoked", "mixed", "late success",
+  ...sheetRecoveryScenarios, "reopen same", "reopen replaced", "reopen revoked", "ordinary pending", "late reopen",
+  "late note", "changed instance", "unknown", "new session", "revoked", "mixed", "late success",
   "changed project", "new text", "remove", "missing", "late project", "late revoked", "late switch replaced", "refreshed history",
 ] : sheetRecoveryScenarios) test(`sheet selection protects draft · ${scenario}${legacyHistory && sheetRecoveryScenarios.includes(scenario) ? " · legacy history" : ""}`, async () => {
   const key = { session: "s-1", kind: "sheet", id: "weekly" };
@@ -29063,7 +29064,7 @@ for (const legacyHistory of [false, true]) for (const scenario of legacyHistory 
       }
       if (sends === 2 && scenario === "unknown refused") return refused;
       if (sends !== 1) return base(call);
-      if (late) await pending.wait();
+      if (late || scenario === "ordinary pending") await pending.wait();
       if (scenario === "different code") return { error: { code: -32001, message: legacy } };
       if (scenario === "legacy" || scenario === "late legacy") return { error: { code: -32602, message: legacy } };
       if (scenario === "late success") {
@@ -29076,6 +29077,24 @@ for (const legacyHistory of [false, true]) for (const scenario of legacyHistory 
     return base(call);
   } }, { platform: "web", width: 1320, height: 844, reducedMotion: true });
   await app.type("label:Message", "Unsent");
+  async function refreshWithoutDirectory() {
+    const lists = rpcCalls(app, "workbench.list");
+    for (let i = 0; i < 3; ++i) {
+      const reads = rpcCalls(app, "chat.history");
+      await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+      await app.waitUntil(() => rpcCalls(app, "chat.history") > reads);
+      await app.wait(100);
+    }
+    expect(rpcCalls(app, "workbench.list")).toBe(lists);
+  }
+  if (scenario === "ordinary pending") {
+    await app.press("Send");
+    try {
+      await app.waitUntil(() => pending.hasStarted());
+      await refreshWithoutDirectory();
+    } finally { pending.resolve(); }
+    return;
+  }
   await openChatView(app, "Sheets");
   await app.press("weekly");
   await app.waitFor("label:B 2");
@@ -29151,6 +29170,13 @@ for (const legacyHistory of [false, true]) for (const scenario of legacyHistory 
       if (delay) {
         await app.press(remove);
         await app.waitFor(remove, { state: "gone" });
+      } else if (scenario === "late reopen") {
+        await app.press("label:Start new conversation");
+        await app.press("label:Open chat Release notes");
+        await app.waitFor("Earlier answer");
+        await app.wait(250);
+        expect(app.shows(remove)).toBe(false);
+        expect(app.shows(restore)).toBe(false);
       } else if (switching) {
         await app.press("label:Start new conversation");
         await app.type("label:Message", "Next draft");
@@ -29188,6 +29214,7 @@ for (const legacyHistory of [false, true]) for (const scenario of legacyHistory 
     expect(app.shows(restore)).toBe(false);
     expect(app.shows(remove)).toBe(false);
     expect(app.value("label:Message")).toBe(switching ? "Next draft" : "");
+    if (scenario === "late revoked") await refreshWithoutDirectory();
     if (switching) {
       reopening = legacyHistory;
       if (scenario === "late switch replaced") instance = "two";
@@ -29259,10 +29286,10 @@ for (const legacyHistory of [false, true]) for (const scenario of legacyHistory 
   }
   if (late || scenario === "unknown refused") {
     await app.waitFor(restore);
-    if (!switching) await app.waitFor(scenario === "late legacy" ? unsupported : unavailable);
+    if (!switching && scenario !== "late reopen") await app.waitFor(scenario === "late legacy" ? unsupported : unavailable);
     expect(app.shows(remove)).toBe(false);
     const file = scenario === "late file";
-    const empty = scenario === "late same" || scenario === "late removed file" || switching;
+    const empty = scenario === "late same" || scenario === "late removed file" || switching || scenario === "late reopen";
     expect(app.value("label:Message")).toBe(file || empty ? "" : "Next draft");
     expect(app.enabled(restore)).toBe(empty);
     if (file) {
@@ -29284,6 +29311,44 @@ for (const legacyHistory of [false, true]) for (const scenario of legacyHistory 
   await app.waitFor(scenario === "old server" ? "Invalid structured chat message" : scenario === "legacy" ? unsupported : scenario === "different code" ? legacy : unavailable);
   expect(sends).toBe(scenario === "changed instance" || scenario === "revoked" || project ? 0 : 1);
   expect(app.value("label:Message")).toBe("Unsent\nReview");
+  if (scenario.startsWith("reopen ")) {
+    await app.waitFor(remove);
+    await app.press("label:Start new conversation");
+    if (scenario === "reopen replaced") instance = "two";
+    if (scenario === "reopen revoked") {
+      const removed = paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+      await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+      await app.wait(150);
+      paths.push(...removed);
+      await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+      await app.wait(150);
+    } else reopening = true;
+    const lists = rpcCalls(app, "workbench.list");
+    await app.press("label:Open chat Release notes");
+    try {
+      if (reopening) await app.waitUntil(() => directory.hasStarted());
+      else await app.wait(300);
+      expect(app.value("label:Message")).toBe("");
+      expect(app.shows(remove)).toBe(false);
+      expect(app.enabled("Send")).toBe(false);
+      expect(sends).toBe(1);
+    } finally { directory.resolve(); }
+    await app.wait(250);
+    expect(rpcCalls(app, "workbench.list")).toBe(lists + (reopening ? 1 : 0));
+    await refreshWithoutDirectory();
+    if (scenario === "reopen same") {
+      await app.waitFor(remove);
+      expect(app.value("label:Message")).toBe("Unsent\nReview");
+    } else {
+      expect(app.shows(remove)).toBe(false);
+      expect(app.value("label:Message")).toBe("");
+      await app.type("label:Message", "Fresh");
+      await app.press("Send");
+      await app.waitFor("Stop");
+      expect(rpcParams(app, "chat.send")[1].message).toBe("Fresh");
+      return;
+    }
+  }
   await app.press("label:Remove Sheet · weekly · A1:B2 · v1");
   expect(app.value("label:Message")).toBe("Unsent\nReview");
 });
