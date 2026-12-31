@@ -52,6 +52,10 @@ impl MiddlewareChain {
         self.state_registry.clone()
     }
 
+    pub(crate) fn selection_methods_mounted(&self) -> bool {
+        self.handlers.selection_methods_mounted()
+    }
+
     pub(crate) fn with_panel_projects(
         mut self,
         selector: Option<Arc<PanelProjectSelector>>,

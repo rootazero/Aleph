@@ -1322,7 +1322,9 @@ impl HandlerRegistry {
 
         // Phase-one placeholders must never become callable capabilities.
         for (method, handler) in &mut registry.handlers {
-            if is_collaboration_method(method) {
+            if is_collaboration_method(method)
+                || matches!(method.as_str(), "chat.send" | "chat.history")
+            {
                 if let RegisteredHandler::Plain(stub) = handler {
                     *handler = RegisteredHandler::Placeholder(stub.clone());
                 }
@@ -1703,6 +1705,22 @@ impl HandlerRegistry {
         response
     }
 
+    pub(crate) fn selection_methods_mounted(&self) -> bool {
+        [
+            "chat.send",
+            "chat.history",
+            "workbench.list",
+            "workbench.get",
+        ]
+        .iter()
+        .all(|method| {
+            matches!(
+                self.handlers.get(*method),
+                Some(RegisteredHandler::Plain(_))
+            )
+        })
+    }
+
     /// Check if a method is registered
     #[must_use]
     pub fn has_method(&self, method: &str) -> bool {
@@ -2039,6 +2057,23 @@ mod tests {
             registry.has_method("commands.list"),
             "commands.list is the surviving face"
         );
+    }
+
+    #[test]
+    fn selection_methods_require_real_chat_and_catalog_handlers() {
+        let mut registry = HandlerRegistry::new();
+        for method in [
+            "workbench.list",
+            "workbench.get",
+            "chat.send",
+            "chat.history",
+        ] {
+            assert!(!registry.selection_methods_mounted());
+            registry.register(method, |req| async move {
+                JsonRpcResponse::success(req.id, serde_json::Value::Null)
+            });
+        }
+        assert!(registry.selection_methods_mounted());
     }
 
     #[test]

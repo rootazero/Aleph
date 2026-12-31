@@ -2,6 +2,17 @@ use super::*;
 use crate::session::events::MessageContent;
 use serde_json::{json, Value};
 
+fn history_feedback(
+    events: &[SessionEventRecord],
+    page: &[MessageRecord],
+    owner: &str,
+    session: &str,
+    instance: &str,
+    shared: bool,
+) -> Vec<(usize, Selection)> {
+    super::history_feedback(events, page, owner, session, instance, shared, |v| v == 1)
+}
+
 fn marker() -> Value {
     json!({"type":"workspace_feedback","selection":{"version":1,"items":[{
         "key":{"session":"s","kind":"sheet","id":"old"},"revision":"3",
@@ -175,4 +186,37 @@ fn history_feedback_bounds_escaped_wire_bytes_newest_first() {
         .len()
         - 1;
     assert_eq!(picks.len(), MAX_HISTORY_FEEDBACK_BYTES / added);
+}
+
+#[test]
+fn history_feedback_filters_mixed_versions_before_disclosure() {
+    let lines = json!({"type":"workspace_feedback","selection":{"version":2,"items":[{
+        "key":{"session":"s","kind":"surface","id":"review"},"revision":"1",
+        "session_instance":"i","component":"diff","range":{"type":"lines","reference":"r",
+        "owner":{"session":"s","run":"run","message":"s:7","call":"call"},"path":"src/a.rs",
+        "side":"after","version":"a".repeat(64),"start":2,"end":3}
+    }]}});
+    let mut forged = lines.clone();
+    forged["selection"]["items"][0]["values"] = json!(["secret"]);
+    let events = [
+        event(1, vec![marker()], None),
+        event(2, vec![lines.clone()], None),
+        event(3, vec![forged], None),
+    ];
+    let page = [row(1, None), row(2, None), row(3, None)];
+    for (versions, expected) in [
+        (vec![1], vec![0]),
+        (vec![2], vec![1]),
+        (vec![1, 2], vec![1, 0]),
+        (vec![], vec![]),
+    ] {
+        let picked = super::history_feedback(&events, &page, "alice", "s", "i", false, |v| {
+            versions.contains(&v)
+        });
+        assert_eq!(picked.iter().map(|p| p.0).collect::<Vec<_>>(), expected);
+        for (index, selection) in picked {
+            let original = if index == 0 { marker() } else { lines.clone() };
+            assert_eq!(json!(selection), original["selection"]);
+        }
+    }
 }

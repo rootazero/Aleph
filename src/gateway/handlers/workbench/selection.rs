@@ -7,8 +7,7 @@ impl TurnCatalog {
         &self,
         meta: &crate::gateway::session_store::types::SessionMetadata,
     ) -> Option<Access> {
-        if !self.origin.source_access().sheets
-            || !self.origin.admits_chat_answer()
+        if !(self.origin.admits_selection(1) || self.origin.admits_selection(2))
             || meta.owner_user_id.as_deref() != Some(self.origin.user_id())
             || meta.scope_id.is_none()
         {
@@ -25,7 +24,7 @@ impl TurnCatalog {
         access: &Access,
         history: (
             Arc<dyn crate::session::store::SessionEventStore>,
-            crate::session::store::RetireGeneration,
+            HistoryPin,
         ),
         disclose: impl FnOnce(),
     ) -> bool {
@@ -52,7 +51,7 @@ impl TurnCatalog {
         }
         let authority = AnswerSheetAuthority {
             session,
-            history: Some((history.0, HistoryPin::Retirement(history.1))),
+            history: Some(history),
         };
         let Ok(_live) = authority.try_pin(key, self.origin.user_id()) else {
             return false;
@@ -62,14 +61,14 @@ impl TurnCatalog {
     }
 }
 
-/// Persist only `source`. The rendered cells belong to this authorized read.
+/// Persist only `source`. Values belong to this authorized read.
 pub(in crate::gateway::handlers) struct ResolvedSelection {
     pub(in crate::gateway::handlers) source: Selection,
     pub(in crate::gateway::handlers) model_input: String,
 }
 
 /// A live queue entry retains the original connection and capability generation,
-/// never the cells returned by an earlier read.
+/// never the values returned by an earlier read.
 pub(in crate::gateway::handlers) struct SelectionGrant {
     store: Arc<dyn SessionStore>,
     key: SessionKey,
@@ -118,7 +117,10 @@ pub(in crate::gateway::handlers) async fn read_selection(
     {
         return Err(Error::Denied);
     }
-    let origin = answer_sheet_origin(origin)?;
+    if !origin.admits_selection(selection.version) {
+        return Err(Error::Denied);
+    }
+    let origin = origin.into_catalog_origin().ok_or(Error::Denied)?;
     let lease = workbench::acquire().map_err(unavailable)?;
     let source = read_from(
         store.as_ref(),
@@ -148,7 +150,10 @@ async fn read_from(
     lease: &workbench::Lease,
     project: Option<&str>,
 ) -> Result<ResolvedSelection, Error> {
-    if !key.is_interactive() || key.is_tool_operation() {
+    if !key.is_interactive()
+        || key.is_tool_operation()
+        || !origin.admits_selection(selection.version)
+    {
         return Err(Error::Denied);
     }
     let instance = selection
@@ -157,8 +162,9 @@ async fn read_from(
         .ok_or(Error::Invalid)?
         .session_instance
         .clone();
-    let _permit = lease.enter().await;
     let session = key.to_key_string();
+    Store::validate_selection_locators(&session, &instance, &selection)?;
+    let permit = lease.enter().await;
     let meta = store
         .get_metadata(key)
         .await
@@ -181,13 +187,75 @@ async fn read_from(
     )
     .await?;
     let witness = witness.ok_or(Error::Denied)?;
+    let lines = selection.version == 2;
+    if lines
+        && (witness.meta.owner_user_id.as_deref() != Some(origin.user_id())
+            || witness.meta.scope_id.is_none())
+    {
+        return Err(Error::Denied);
+    }
+    let catalog = origin.catalog_access();
     let sources = origin.source_access();
+    let (documents, plans, access, instance, selection) =
+        tokio::task::spawn_blocking(move || -> Result<_, Error> {
+            let path = crate::utils::paths::get_data_dir()
+                .map_err(unavailable)?
+                .join("workbench.db");
+            let documents = if lines {
+                Store::open_evidence_selection(&path, catalog)?
+            } else {
+                Store::open_selection(&path, sources)?
+            };
+            let plans = documents.plan_selection(&access, &instance, &selection)?;
+            Ok((documents, plans, access, instance, selection))
+        })
+        .await
+        .map_err(unavailable)??;
+    let (_permit, snapshots, authority) = if lines {
+        let events = crate::session::store::global_session_event_store().ok_or(Error::Denied)?;
+        let (snapshots, cut) = evidence::resolve(
+            permit,
+            &access.session,
+            plans,
+            events.load_recovery_events(key),
+        )
+        .await?;
+        let permit = lease.enter().await;
+        let (_, _, current) = answer_guard(
+            store,
+            key,
+            origin,
+            lease,
+            InstanceCheck::VerifySheet(&instance, &access),
+        )
+        .await?;
+        let current = current.ok_or(Error::Denied)?;
+        if current.meta.owner_user_id != witness.meta.owner_user_id
+            || current.meta.scope_id != witness.meta.scope_id
+        {
+            return Err(Error::Denied);
+        }
+        (
+            permit,
+            snapshots,
+            AnswerSheetAuthority {
+                session: current,
+                history: Some((events, HistoryPin::Recovery(cut))),
+            },
+        )
+    } else {
+        (
+            permit,
+            Vec::new(),
+            AnswerSheetAuthority {
+                session: witness,
+                history: None,
+            },
+        )
+    };
     let resolved = tokio::task::spawn_blocking(move || -> Result<_, Error> {
-        let path = crate::utils::paths::get_data_dir()
-            .map_err(unavailable)?
-            .join("workbench.db");
-        let model_input = Store::open_selection(&path, sources)?
-            .read_selection(&access, &instance, &selection)?;
+        let model_input =
+            documents.read_model_selection(&access, &instance, &selection, &snapshots)?;
         Ok(ResolvedSelection {
             source: selection,
             model_input,
@@ -195,12 +263,10 @@ async fn read_from(
     })
     .await
     .map_err(unavailable)??;
-    // SQLite may have waited. Pin the original session and membership at disclosure.
+    // SQLite may have waited. Pin membership and the exact history head at disclosure.
     lease.validate().map_err(unavailable)?;
-    let _authority = origin.try_effect_guard().map_err(|_| Error::Denied)?;
-    let _live = witness
-        .try_pin_for_panel(origin.user_id())
-        .ok_or(Error::Denied)?;
+    let _peer = origin.try_effect_guard().map_err(|_| Error::Denied)?;
+    let _live = authority.try_pin(key, origin.user_id())?;
     Ok(resolved)
 }
 
@@ -551,7 +617,7 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), generation),
+                (event_store.clone(), HistoryPin::Retirement(generation)),
                 || panic!("stopped history")
             )
             .await
@@ -574,7 +640,7 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), generation),
+                (event_store.clone(), HistoryPin::Retirement(generation)),
                 || panic!("recreated history")
             )
             .await
@@ -586,7 +652,7 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), generation),
+                (event_store.clone(), HistoryPin::Retirement(generation)),
                 || {}
             )
             .await
@@ -598,7 +664,7 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), generation),
+                (event_store.clone(), HistoryPin::Retirement(generation)),
                 || panic!("retired snapshot")
             )
             .await
@@ -623,7 +689,7 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), generation),
+                (event_store.clone(), HistoryPin::Retirement(generation)),
                 || panic!("revoked history")
             )
             .await
@@ -633,4 +699,35 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
     assert!(active.resolve(&key, OWNER_USER_ID).await.is_err());
     assert!(scoped(OWNER_USER_ID, pick).await.is_err());
     host.close_and_await().await;
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[tokio::test]
+async fn selection_versions_require_independent_negotiation() {
+    use crate::gateway::server::connection::dispatch::workbench_test_origin_with_features;
+    use aleph_protocol::system_hello::Feature::*;
+    for (extra, versions) in [
+        (WorkspaceSheetV1, [true, false]),
+        (WorkspaceSelectionV2, [false, true]),
+    ] {
+        let origin = workbench_test_origin_with_features(
+            "selection-versions",
+            vec![
+                WorkspaceV1,
+                WorkspaceCatalogV1,
+                WorkspaceCatalogV2,
+                LiveEvents,
+                ChatTranscript,
+                extra,
+            ],
+        )
+        .await;
+        assert_eq!(
+            [origin.admits_selection(1), origin.admits_selection(2)],
+            versions
+        );
+        assert!(!origin.admits_selection(3));
+        origin.disconnected.cancel();
+        assert!(origin.try_effect_guard().is_err());
+    }
 }

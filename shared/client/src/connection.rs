@@ -37,6 +37,15 @@ mod local_ipc_tests;
 
 fn valid_feature_grant(requested: &[Feature], granted: &[Feature]) -> bool {
     granted.iter().all(|feature| requested.contains(feature))
+        && (!granted.contains(&Feature::WorkspaceSelectionV2)
+            || [
+                Feature::WorkspaceV1,
+                Feature::WorkspaceCatalogV2,
+                Feature::LiveEvents,
+                Feature::ChatTranscript,
+            ]
+            .iter()
+            .all(|feature| granted.contains(feature)))
         && (!granted.contains(&Feature::WorkspaceCatalogV2)
             || granted.contains(&Feature::WorkspaceCatalogV1))
 }
@@ -739,6 +748,7 @@ impl AlephClient {
                         | Feature::WorkspaceDocumentV1
                         | Feature::WorkspaceCatalogV1
                         | Feature::WorkspaceCatalogV2
+                        | Feature::WorkspaceSelectionV2
                         | Feature::WorkspaceTradeV1
                         | Feature::WorkspaceTradeTimeV1
                 )
@@ -1592,6 +1602,27 @@ fn verify_credential_response(
 mod tests {
     use super::*;
     use tokio::{net::TcpListener, sync::oneshot};
+
+    #[test]
+    fn selection_grant_requires_explicit_request_and_history() {
+        use aleph_protocol::system_hello::Feature::*;
+        let features = [
+            WorkspaceV1,
+            WorkspaceCatalogV1,
+            WorkspaceCatalogV2,
+            LiveEvents,
+            ChatTranscript,
+            WorkspaceSelectionV2,
+        ];
+        assert!(valid_feature_grant(&features, &features));
+        assert!(valid_feature_grant(&features, &features[..5]));
+        assert!(!valid_feature_grant(&features[..5], &features));
+        for i in 0..5 {
+            let mut incomplete = features.to_vec();
+            incomplete.remove(i);
+            assert!(!valid_feature_grant(&features, &incomplete));
+        }
+    }
 
     #[test]
     fn catalog_grant_requires_explicit_request_and_both_versions() {

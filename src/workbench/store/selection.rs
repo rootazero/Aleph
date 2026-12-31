@@ -45,6 +45,21 @@ struct SelectedValues<'a, T> {
     values: T,
 }
 
+#[derive(serde::Serialize)]
+struct ModelLines<'a> {
+    side: &'a aleph_protocol::workbench::selection::Side,
+    path: &'a str,
+    version: &'a str,
+    start: u32,
+    end: u32,
+    values: Vec<String>,
+}
+
+enum Audience {
+    Workbench,
+    Model,
+}
+
 impl Store {
     pub(crate) fn open_selection(
         path: &std::path::Path,
@@ -53,6 +68,23 @@ impl Store {
         if !source_access.sheets {
             return Err(Denied);
         }
+        Self::open_selection_reader(path, source_access)
+    }
+
+    pub(crate) fn open_evidence_selection(
+        path: &std::path::Path,
+        catalog: super::CatalogAccess,
+    ) -> Result<Self> {
+        if !catalog.v2 {
+            return Err(Denied);
+        }
+        Ok(Self::open_selection_reader(path, Default::default())?.with_catalog_access(catalog))
+    }
+
+    fn open_selection_reader(
+        path: &std::path::Path,
+        source_access: super::SourceAccess,
+    ) -> Result<Self> {
         Ok(Self {
             db: crate::utils::sqlite_open::open_sqlite_readonly(path)?,
             catalog: None,
@@ -112,6 +144,27 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn plan_selection(
+        &self,
+        access: &Access,
+        instance: &str,
+        selection: &Selection,
+    ) -> Result<Vec<evidence::Plan>> {
+        Self::validate_selection_locators(&access.session, instance, selection)?;
+        let mut plans = Vec::new();
+        if selection.version == 2 {
+            for (index, item) in selection.items.iter().enumerate() {
+                if !selection.items[..index]
+                    .iter()
+                    .any(|prior| prior.key == item.key)
+                {
+                    plans.push(self.plan_evidence(access, &item.key, instance, None)?);
+                }
+            }
+        }
+        Ok(plans)
+    }
+
     // A store without a resolved history snapshot cannot supply evidence lines.
     pub(crate) fn read_selection(
         &self,
@@ -129,6 +182,30 @@ impl Store {
         instance: &str,
         selection: &Selection,
         snapshots: &[evidence::Snapshot],
+    ) -> Result<String> {
+        self.render_selection(access, instance, selection, snapshots, Audience::Workbench)
+    }
+
+    pub(crate) fn read_model_selection(
+        &self,
+        access: &Access,
+        instance: &str,
+        selection: &Selection,
+        snapshots: &[evidence::Snapshot],
+    ) -> Result<String> {
+        if selection.version == 1 {
+            return self.read_selection(access, instance, selection);
+        }
+        self.render_selection(access, instance, selection, snapshots, Audience::Model)
+    }
+
+    fn render_selection(
+        &self,
+        access: &Access,
+        instance: &str,
+        selection: &Selection,
+        snapshots: &[evidence::Snapshot],
+        audience: Audience,
     ) -> Result<String> {
         if (selection.version == 1 && !self.source_access.sheets)
             || (selection.version == 2
@@ -171,12 +248,21 @@ impl Store {
                     let values = evidence::selected_lines(
                         snapshots, &snapshot, &scope, &doc, instance, range,
                     )?;
-                    output
-                        .serialize_element(&SelectedValues {
+                    match audience {
+                        Audience::Workbench => output.serialize_element(&SelectedValues {
                             source: item,
                             values,
-                        })
-                        .map_err(|_| TooLarge)?;
+                        }),
+                        Audience::Model => output.serialize_element(&ModelLines {
+                            side: &range.side,
+                            path: &range.path,
+                            version: &range.version,
+                            start: range.start,
+                            end: range.end,
+                            values,
+                        }),
+                    }
+                    .map_err(|_| TooLarge)?;
                     continue;
                 }
                 SelectionRange::Cells(cells) => cells,

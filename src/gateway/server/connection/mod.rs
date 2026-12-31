@@ -1048,6 +1048,7 @@ pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
     aleph_protocol::system_hello::Feature::WorkspaceDocumentV1,
     aleph_protocol::system_hello::Feature::WorkspaceCatalogV1,
     aleph_protocol::system_hello::Feature::WorkspaceCatalogV2,
+    aleph_protocol::system_hello::Feature::WorkspaceSelectionV2,
     aleph_protocol::system_hello::Feature::WorkspaceTradeV1,
     aleph_protocol::system_hello::Feature::WorkspaceTradeTimeV1,
 ];

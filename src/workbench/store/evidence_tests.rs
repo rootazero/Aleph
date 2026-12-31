@@ -389,7 +389,7 @@ fn evidence_edits_must_reopen_with_mixed_sources_at_the_wire_limit() {
 #[test]
 fn evidence_selection_resolves_only_bound_visible_lines() {
     use aleph_protocol::workbench::selection::Selection;
-    let (_dir, store) = setup();
+    let (dir, store) = setup();
     let store = store.with_catalog_access(CatalogAccess { v1: true, v2: true });
     let mut doc = serde_json::to_value(draft()).unwrap();
     doc["body"]["components"][0]["role"] = json!("diff");
@@ -402,7 +402,7 @@ fn evidence_selection_resolves_only_bound_visible_lines() {
             "kind":"file_changes", "changes":[{
                 "kind":"modified","path":"src/a.rs","added":2,"removed":1,
                 "versions":{"before":"a".repeat(64),"after":"b".repeat(64)},
-                "hunks":[{"old_start":42,"new_start":46,"lines":[
+                "hunks":[{"old_start":46,"new_start":46,"lines":[
                     {"tag":"ctx","text":"private context"},{"tag":"del","text":"old"},
                     {"tag":"add","text":"<new>"},{"tag":"add","text":"next"}
                 ]}]
@@ -441,8 +441,8 @@ fn evidence_selection_resolves_only_bound_visible_lines() {
     let mut old = item.clone();
     old["range"]["side"] = json!("before");
     old["range"]["version"] = json!("a".repeat(64));
-    old["range"]["start"] = json!(43);
-    old["range"]["end"] = json!(43);
+    old["range"]["start"] = json!(47);
+    old["range"]["end"] = json!(47);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&read(&store, &pick(json!([old]))).unwrap())
             .unwrap()[0]["values"],
@@ -499,6 +499,37 @@ fn evidence_selection_resolves_only_bound_visible_lines() {
         validate(&pick(json!([oversized]))),
         Err(WorkbenchError::TooLarge)
     ));
+    // Each preceding hunk adds one net line. Only the omitted spans must match.
+    for shift in [None, Some(0), Some(1), Some(2)] {
+        let mut expanded = file.clone();
+        let Some(aleph_protocol::Presentation::FileChanges { changes }) =
+            &mut expanded.presentation
+        else {
+            panic!()
+        };
+        let change = &mut changes[0];
+        for (old_start, new_start) in [(60, 61), (80, 82)] {
+            let mut hunk = change.hunks[0].clone();
+            hunk.old_start = old_start;
+            hunk.new_start = new_start;
+            change.hunks.push(hunk);
+        }
+        change.added *= 3;
+        change.removed *= 3;
+        if let Some(index) = shift {
+            change.hunks[index].new_start += 2;
+        }
+        let mut last = item.clone();
+        last["range"]["start"] = json!(83);
+        last["range"]["end"] = json!(84);
+        let result = store.read_selection_with_evidence(
+            &access(),
+            "instance",
+            &pick(json!([last])),
+            &[resolve(&store, expanded)],
+        );
+        assert_eq!(result.is_ok(), shift.is_none(), "shift {shift:?}");
+    }
     for case in 0..7 {
         let mut malformed = file.clone();
         let Some(aleph_protocol::Presentation::FileChanges { changes }) =
@@ -534,6 +565,57 @@ fn evidence_selection_resolves_only_bound_visible_lines() {
             assert!(matches!(result, Err(WorkbenchError::TooLarge)))
         }
     }
+    let mut other = doc.clone();
+    other.key.id = "second".into();
+    let create = plan(&store, &other);
+    let proof = create.resolve(1, vec![(&keys[0], file.clone())]).unwrap();
+    let mut store = store.with_evidence(proof);
+    store.create(&access(), other.clone(), "second").unwrap();
+    let mut second = item.clone();
+    second["key"] = json!(other.key);
+    let grouped = pick(json!([second, old, item]));
+    let absent = dir.path().join("absent.db");
+    let catalog = CatalogAccess { v1: true, v2: true };
+    assert!(Store::open_evidence_selection(&absent, catalog).is_err());
+    assert!(!absent.exists());
+    let path = dir.path().join("workbench.db");
+    assert!(Store::open_evidence_selection(&path, Default::default()).is_err());
+    let reader = Store::open_evidence_selection(&path, catalog).unwrap();
+    let mut proofs: Vec<_> = reader
+        .plan_selection(&access(), "instance", &grouped)
+        .unwrap()
+        .into_iter()
+        .map(|plan| plan.resolve(1, vec![(&keys[0], file.clone())]).unwrap())
+        .collect();
+    assert_eq!(proofs.len(), 2);
+    proofs.reverse();
+    let group_read = |proofs: &[evidence::Snapshot]| {
+        reader.read_selection_with_evidence(&access(), "instance", &grouped, proofs)
+    };
+    let output = group_read(&proofs).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&output).unwrap(),
+        json!([
+            {"source":second,"values":["<new>","next"]}, {"source":old,"values":["old"]}, {"source":item,"values":["<new>","next"]}
+        ])
+    );
+    let model = reader
+        .read_model_selection(&access(), "instance", &grouped, &proofs)
+        .unwrap();
+    assert!(model.contains(r"\u003cnew\u003e"));
+    let after = json!({"side":"after", "path":"src/a.rs", "version":"b".repeat(64), "start":47, "end":48, "values":["<new>","next"]});
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&model).unwrap(),
+        json!([
+            after, {"side":"before", "path":"src/a.rs", "version":"a".repeat(64), "start":47, "end":47, "values":["old"]}, after
+        ])
+    );
+    assert!(reader
+        .read_model_selection(&access(), "instance", &grouped, &proofs[..1])
+        .is_err());
+    assert!(group_read(&proofs[..1]).is_err());
+    assert_eq!(reader.db.total_changes(), 0);
+    let store = store.with_evidence(resolve(&reader, file.clone()));
     let mut missing = file.clone();
     missing.delivery_missing = true;
     let snapshot = resolve(&store, missing);

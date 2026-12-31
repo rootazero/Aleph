@@ -1666,13 +1666,18 @@ pub async fn handle_history(
                                     &canonical,
                                     &catalog.instance,
                                     access.project.is_some(),
+                                    |version| catalog.origin.admits_selection(version),
                                 );
                                 if !feedback.is_empty() {
-                                    feedback_page = Some((
-                                        access,
-                                        (events_store.clone(), cut.retirement_generation),
-                                        feedback,
-                                    ));
+                                    use crate::session::store::HistoryPin;
+                                    let pin = if feedback.iter().any(|(_, pick)| pick.version == 2)
+                                    {
+                                        HistoryPin::Recovery(*cut)
+                                    } else {
+                                        HistoryPin::Retirement(cut.retirement_generation)
+                                    };
+                                    feedback_page =
+                                        Some((access, (events_store.clone(), pin), feedback));
                                 }
                             }
                             // Read durable row stamps before the direct-command repair below.

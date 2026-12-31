@@ -379,7 +379,10 @@ fn visible_lines(change: aleph_protocol::FileChange, range: &LineRange) -> Resul
     let (mut added, mut removed) = (0, 0);
     let (mut old, mut new) = (1, 1);
     for hunk in change.hunks {
-        if hunk.old_start < old || hunk.new_start < new {
+        // Omitted lines are unchanged on both sides, including before the first hunk.
+        if hunk.old_start.checked_sub(old).ok_or(Denied)?
+            != hunk.new_start.checked_sub(new).ok_or(Denied)?
+        {
             return Err(Denied);
         }
         (old, new) = (hunk.old_start, hunk.new_start);

@@ -64,6 +64,7 @@ pub enum Feature {
     WorkspaceDocumentV1,
     WorkspaceCatalogV1,
     WorkspaceCatalogV2,
+    WorkspaceSelectionV2,
     WorkspaceTradeV1,
     /// Simulation reads encode bar and fill timestamps as decimal u64 strings.
     WorkspaceTradeTimeV1,
@@ -86,6 +87,7 @@ impl Serialize for Feature {
             Feature::WorkspaceDocumentV1 => s.serialize_str("workspace_document_v1"),
             Feature::WorkspaceCatalogV1 => s.serialize_str("workspace_catalog_v1"),
             Feature::WorkspaceCatalogV2 => s.serialize_str("workspace_catalog_v2"),
+            Feature::WorkspaceSelectionV2 => s.serialize_str("workspace_selection_v2"),
             Feature::WorkspaceTradeV1 => s.serialize_str("workspace_trade_v1"),
             Feature::WorkspaceTradeTimeV1 => s.serialize_str("workspace_trade_time_v1"),
             Feature::WorkspaceTray => s.serialize_str("workspace_tray"),
@@ -110,6 +112,7 @@ impl<'de> Deserialize<'de> for Feature {
             "workspace_document_v1" => Feature::WorkspaceDocumentV1,
             "workspace_catalog_v1" => Feature::WorkspaceCatalogV1,
             "workspace_catalog_v2" => Feature::WorkspaceCatalogV2,
+            "workspace_selection_v2" => Feature::WorkspaceSelectionV2,
             "workspace_trade_v1" => Feature::WorkspaceTradeV1,
             "workspace_trade_time_v1" => Feature::WorkspaceTradeTimeV1,
             "workspace_tray" => Feature::WorkspaceTray,
@@ -136,6 +139,7 @@ impl Feature {
                 | Feature::WorkspaceDocumentV1
                 | Feature::WorkspaceCatalogV1
                 | Feature::WorkspaceCatalogV2
+                | Feature::WorkspaceSelectionV2
                 | Feature::WorkspaceTradeV1
                 | Feature::WorkspaceTradeTimeV1
         )
@@ -193,12 +197,43 @@ pub fn negotiate_features(requested: &[Feature], implemented: &[Feature]) -> Vec
     if !negotiated.contains(&Feature::WorkspaceCatalogV1) {
         negotiated.retain(|feature| *feature != Feature::WorkspaceCatalogV2);
     }
+    if !negotiated.contains(&Feature::WorkspaceV1)
+        || !negotiated.contains(&Feature::WorkspaceCatalogV2)
+        || !negotiated.contains(&Feature::ChatTranscript)
+    {
+        negotiated.retain(|feature| *feature != Feature::WorkspaceSelectionV2);
+    }
     negotiated
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_selection_v2_requires_explicit_support_and_history() {
+        use Feature::*;
+        let lines: Feature = serde_json::from_str(r#""workspace_selection_v2""#).unwrap();
+        let all = [
+            WorkspaceV1,
+            WorkspaceCatalogV1,
+            WorkspaceCatalogV2,
+            LiveEvents,
+            ChatTranscript,
+            lines.clone(),
+        ];
+        assert_eq!(negotiate_features(&all, &all), all);
+        for i in 0..all.len() {
+            let mut missing = all.to_vec();
+            missing.remove(i);
+            assert!(!negotiate_features(&missing, &all).contains(&lines));
+            assert!(!negotiate_features(&all, &missing).contains(&lines));
+        }
+        assert_eq!(
+            serde_json::to_string(&lines).unwrap(),
+            r#""workspace_selection_v2""#
+        );
+    }
 
     #[test]
     fn version_uses_lower_minor_and_rejects_major_mismatch() {

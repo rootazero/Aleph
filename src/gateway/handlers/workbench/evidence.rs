@@ -57,19 +57,23 @@ impl Request {
 pub(super) async fn resolve(
     guard: tokio::sync::OwnedMutexGuard<()>,
     session: &str,
-    plan: Plan,
+    plans: Vec<Plan>,
     load: impl std::future::Future<
         Output = Result<crate::session::store::RecoveryEvents, crate::session::SessionError>,
     >,
-) -> Result<(crate::workbench::evidence::Snapshot, RecoveryCut), Error> {
+) -> Result<(Vec<crate::workbench::evidence::Snapshot>, RecoveryCut), Error> {
     drop(guard);
     let snapshot = load
         .await
         .map_err(|_| Error::Unavailable("session history".into()))?;
-    let keys = plan.keys();
-    let cards = super::super::chat::history_evidence(session, &snapshot, &keys);
     let cut = snapshot.cut.ok_or(Error::Denied)?;
-    Ok((plan.resolve(cut.retirement_generation, cards)?, cut))
+    let mut resolved = Vec::with_capacity(plans.len());
+    for plan in plans {
+        let keys = plan.keys();
+        let cards = super::super::chat::history_evidence(session, &snapshot, &keys);
+        resolved.push(plan.resolve(cut.retirement_generation, cards)?);
+    }
+    Ok((resolved, cut))
 }
 
 #[tokio::test]
@@ -118,19 +122,33 @@ async fn evidence_releases_permit_before_history_and_preserves_the_recovery_cut(
     ] {
         let (command, mut request) = Request::parse("workbench.create", params.clone()).unwrap();
         let plan = request.plan(&db, &access, &command).unwrap();
-        let result = resolve(permit.clone().lock_owned().await, session, plan, async {
-            let _other = permit
-                .try_lock()
-                .expect("unrelated request can enter during history");
-            Ok(RecoveryEvents {
-                cut,
-                ..Default::default()
-            })
-        })
+        let second = Request::parse("workbench.create", params.clone())
+            .unwrap()
+            .1
+            .plan(&db, &access, &command)
+            .unwrap();
+        let result = resolve(
+            permit.clone().lock_owned().await,
+            session,
+            vec![plan, second],
+            async {
+                let _other = permit
+                    .try_lock()
+                    .expect("unrelated request can enter during history");
+                Ok(RecoveryEvents {
+                    cut,
+                    ..Default::default()
+                })
+            },
+        )
         .await;
         match cut {
             None => assert!(matches!(result, Err(Error::Denied))),
-            Some(expected) => assert_eq!(result.unwrap().1, expected),
+            Some(expected) => {
+                let (snapshots, actual) = result.unwrap();
+                assert_eq!(snapshots.len(), 2);
+                assert_eq!(actual, expected);
+            }
         }
     }
 }

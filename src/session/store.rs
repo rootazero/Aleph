@@ -5328,6 +5328,14 @@ pub(crate) const SESSION_EVENT_STORE_READERS: &[(&str, &str)] = &[
         "`chat.transcript_details` returns statuses and marks presentation bodies as omitted",
     ),
     (
+        "src/gateway/handlers/workbench.rs",
+        "answer sheets and evidence requests requiring event history are denied",
+    ),
+    (
+        "src/gateway/handlers/workbench/selection.rs",
+        "diff selections are denied before disclosure or model delivery",
+    ),
+    (
         "src/gateway/resume_coordinator/view.rs",
         "without a coordinator or global event store, the recovery view is omitted",
     ),

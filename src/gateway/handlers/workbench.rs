@@ -1513,10 +1513,10 @@ async fn execute(
     }
     let (guard, evidence_authority) = if let Some(plan) = evidence_plan {
         let events = crate::session::store::global_session_event_store().ok_or(Error::Denied)?;
-        let (snapshot, cut) = evidence::resolve(
+        let (mut snapshots, cut) = evidence::resolve(
             guard,
             &access.session,
-            plan,
+            vec![plan],
             events.load_recovery_events(&key),
         )
         .await?;
@@ -1533,7 +1533,7 @@ async fn execute(
         if live.meta.owner_user_id != meta.owner_user_id || live.meta.scope_id != meta.scope_id {
             return Err(Error::Denied);
         }
-        documents = documents.with_evidence(snapshot);
+        documents = documents.with_evidence(snapshots.pop().ok_or(Error::Denied)?);
         (
             guard,
             Some(AnswerSheetAuthority {

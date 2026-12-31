@@ -237,6 +237,19 @@ impl PanelShellOrigin {
         crate::gateway::panel_project_context::admits_chat_answer(&self.workspace.features)
     }
 
+    pub(in crate::gateway) fn admits_selection(&self, version: u8) -> bool {
+        use aleph_protocol::system_hello::Feature;
+        self.admits_chat_answer()
+            && match version {
+                1 => self.source_access().sheets,
+                2 => self
+                    .workspace
+                    .features
+                    .contains(&Feature::WorkspaceSelectionV2),
+                _ => false,
+            }
+    }
+
     pub(crate) fn source_access(&self) -> crate::workbench::SourceAccess {
         use aleph_protocol::system_hello::Feature;
         let features = &self.workspace.features;
@@ -920,6 +933,21 @@ impl DispatchPeer {
         }
     }
 
+    async fn chat_origin(
+        &self,
+        start: &CallerSnapshot,
+        mc: &MiddlewareChain,
+    ) -> Option<PanelShellOrigin> {
+        let mut origin = self.panel_shell_origin(start).await?;
+        // The immutable handler registry belongs to this transport, not the handshake.
+        if !mc.selection_methods_mounted() {
+            origin.workspace.features.retain(|feature| {
+                *feature != aleph_protocol::system_hello::Feature::WorkspaceSelectionV2
+            });
+        }
+        Some(origin)
+    }
+
     async fn workbench_origin(
         &self,
         start: &CallerSnapshot,
@@ -1528,11 +1556,11 @@ pub(super) async fn dispatch_for_peer(
     ) || req.method.starts_with("exec.native.")
     {
         return PANEL_SHELL_ORIGIN
-            .scope(peer.panel_shell_origin(start).await, dispatch)
+            .scope(peer.chat_origin(start, mc).await, dispatch)
             .await;
     }
     if req.method == "chat.send" {
-        let origin = peer.panel_shell_origin(start).await;
+        let origin = peer.chat_origin(start, mc).await;
         if req
             .params
             .as_ref()

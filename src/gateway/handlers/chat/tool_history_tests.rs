@@ -936,3 +936,6 @@ fn history_evidence_only_resolves_unique_canonical_requests_in_the_authorized_se
     gap.history_gap = true;
     assert!(history_evidence(SESSION, &gap, &requests).is_empty());
 }
+
+#[cfg(any(unix, windows))]
+mod selection;
