@@ -338,33 +338,36 @@ impl CanvasStore {
 
     // Directory reads share the batch lock order, but keep only metadata, not
     // every document. An unavailable canvas invalidates just its own entries.
-    pub(crate) async fn pin_review_directory<'a>(
-        &self,
+    pub(crate) fn pin_review_directory<'a>(
+        &'a self,
         ids: impl Iterator<Item = &'a str>,
-        mut record: impl FnMut(CanvasDoc, HashSet<u64>),
-    ) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+        mut record: impl FnMut(CanvasDoc, HashSet<u64>) + 'a,
+    ) -> impl std::future::Future<Output = Vec<tokio::sync::OwnedMutexGuard<()>>> + 'a {
+        // Consume borrowing iterators before the future enters a boxed Send tool call.
         let ordered = ids
             .filter(|id| Self::checked_id(id).is_ok())
             .map(|id| (doc_io::DocLocks::key(id), id))
             .collect::<std::collections::BTreeSet<_>>();
-        let mut guards = Vec::new();
-        let mut previous = None;
-        for (key, id) in ordered {
-            if previous.as_ref() != Some(&key) {
-                guards.push(self.locks.acquire(id).await);
-                previous = Some(key);
+        async move {
+            let mut guards = Vec::new();
+            let mut previous = None;
+            for (key, id) in ordered {
+                if previous.as_ref() != Some(&key) {
+                    guards.push(self.locks.acquire(id).await);
+                    previous = Some(key);
+                }
+                let Ok(current) = self.get(id).await else {
+                    continue;
+                };
+                let Ok(history) = self.history(id, &current, &[]).await else {
+                    continue;
+                };
+                if self.verify_assets(id, &history.assets).await.is_ok() {
+                    record(current, history.versions);
+                }
             }
-            let Ok(current) = self.get(id).await else {
-                continue;
-            };
-            let Ok(history) = self.history(id, &current, &[]).await else {
-                continue;
-            };
-            if self.verify_assets(id, &history.assets).await.is_ok() {
-                record(current, history.versions);
-            }
+            guards
         }
-        guards
     }
 
     async fn pin_sources(

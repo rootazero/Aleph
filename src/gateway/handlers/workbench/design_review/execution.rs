@@ -322,6 +322,23 @@ impl<P: AsRef<[CanvasDoc]>, F: FnOnce() -> Result<(), crate::canvas::CanvasError
 mod tests {
     use super::*;
 
+    #[test]
+    fn resolve_supports_boxed_send_tool_calls() {
+        use std::{future::Future, pin::Pin};
+
+        fn boxed<'call, 'store: 'call, 'access: 'call>(
+            plan: Plan,
+            canvases: &'store CanvasStore,
+            access: &'access Access,
+        ) -> Pin<Box<dyn Future<Output = ()> + Send + 'call>> {
+            Box::pin(async move {
+                let _ = plan.resolve(canvases, access).await;
+            })
+        }
+
+        let _ = boxed;
+    }
+
     #[tokio::test]
     async fn review_publication_requires_a_new_authorized_commit() {
         let dir = tempfile::tempdir().unwrap();
