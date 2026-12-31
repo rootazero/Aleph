@@ -140,8 +140,9 @@ function canvasBounds(shape: PaintShape & Point, preview: boolean) {
   if (preview && label && !label.center) {
     // Allow a full em per UTF-16 unit plus slack for wide glyphs without shaping every line twice.
     for (const [index, line] of label.lines.entries()) {
-      if (!line) continue;
-      labelRight = Math.max(labelRight, label.x + line.length * label.size * 1.125);
+      const length = line.trimEnd().length;
+      if (!length) continue;
+      labelRight = Math.max(labelRight, label.x + length * label.size * 1.125);
       labelBottom = label.y + index * CANVAS_LINE_HEIGHT + label.size;
     }
   }

@@ -3,7 +3,7 @@ import { OffscreenCanvas } from "nsh";
 import { expect, test } from "nsh/test";
 import { readCanvasAsset, type AssetLimits } from "./canvasAsset";
 import { canvasExportBounds, canvasPreviewBounds } from "./canvasPaint";
-import { preparePreview } from "./designReviewDrawing";
+import { preparePreview, previewFrame } from "./designReviewDrawing";
 
 for (const width of [390, 1320]) test(`design review draws retained content in layer order ${width}`, () => {
   const htmlLabel = width === 390 ? "画布 HTML 画框" : "Canvas HTML frame";
@@ -86,6 +86,32 @@ for (const width of [390, 1320]) test(`design review fits painted text in the tr
       expect(Number.isFinite(scale) && scale > 0).toBe(true);
       if (shape.h === 52) expect(scale > 1).toBe(true);
     }
+  } finally { model.dispose(); }
+});
+
+for (const width of [390, 1320]) test(`design review ignores trailing whitespace only when framing ${width}`, () => {
+  const shape = { type: "text", id: "text", z: "a1", x: -52, y: -18, w: 100, h: 40 };
+  const spaces = " ".repeat(8191);
+  const frame = (text: string) => previewFrame([{ ...shape, text }], width, 224)!;
+  expect(frame(`A${spaces}`)).toEqual(frame("A"));
+  expect(frame(`${spaces}A`).scale < frame("A").scale).toBe(true);
+  expect(frame("宽W".repeat(4096)).scale < frame("A").scale).toBe(true);
+  const tiny = { ...shape, w: 1, h: 1, text: spaces };
+  expect(canvasPreviewBounds(tiny)).toEqual(canvasExportBounds(tiny));
+
+  const rect = { ...shape, type: "rect", id: "rect", z: "a2", x: 60 };
+  const lines = [`宽W${" ".repeat(32)}`, " \t ", "  B\t "];
+  const multiline = { ...shape, h: 70, text: lines.join("\n") };
+  expect(previewFrame([multiline, rect], width, 224)).toEqual(
+    previewFrame([{ ...multiline, text: "宽W\n\n  B" }, rect], width, 224));
+  const canvas = new OffscreenCanvas(width, 224);
+  const cx = canvas.getContext("2d");
+  const model = new CanvasModel();
+  try {
+    const painted: [string, number][] = [];
+    cx.fillText = (line, _x, y) => { painted.push([line, Number(y)]); };
+    preparePreview([multiline, rect]).draw(cx, canvas, model, new Map(), "HTML");
+    expect(painted).toEqual(lines.map((line, index) => [line, shape.y + 8 + index * 18]));
   } finally { model.dispose(); }
 });
 
