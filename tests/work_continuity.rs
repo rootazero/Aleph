@@ -9611,6 +9611,7 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
     for id in [&sid, &other] {
         if unanswered || selection {
             let mut user = message();
+            let at = user.1;
             let SessionEvent::UserMessage {
                 turn_id, content, ..
             } = &mut user.0
@@ -9651,6 +9652,7 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
                     at,
                 ));
             }
+            assert!(batch.windows(2).all(|pair| pair[0].1 <= pair[1].1));
             db.append_batch(id, 1, &batch, None, Durability::Barrier)
                 .await
                 .unwrap();
