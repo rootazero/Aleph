@@ -1,6 +1,6 @@
 # Windows 沙箱执行与首次双通道故障诊断设计
 
-日期为 2026-12-31。起点为 `09d51edef44348eede36899b1f525b092b89a463`。用户已选方案 B，本文待设计确认。完整验收范围沿用[任务书](../prompts/2026-12-30-windows-sandbox-diagnostics.md)。
+日期为 2026-12-31。起点为 `09d51edef44348eede36899b1f525b092b89a463`。用户已选方案 B，并于 2026-12-31 批准本设计。对应[实施计划](../plans/2026-12-31-windows-sandbox-diagnostics.md)。完整验收范围沿用[任务书](../prompts/2026-12-30-windows-sandbox-diagnostics.md)。
 
 ## 目标与现状
 
