@@ -262,6 +262,7 @@ export type ShellAccess = {
   teamCommands: Map<string, TeamCommand>;
   generation(): number;
   workspaceGeneration?(): number;
+  catalogGrantGeneration?(): number;
   sheetGrantGeneration?(): number;
   workspaceViews?(): readonly WorkspaceViewSpec[];
   chatForeground?(): boolean;
@@ -387,6 +388,7 @@ export type PanelSdk = {
   runAppearanceCommand?(input: string): Promise<AppearanceReceipt>;
   active(): boolean;
   workspaceGeneration(): number;
+  catalogGrantGeneration(): number;
   sheetGrantGeneration(): number;
   workspaceViews(): readonly WorkspaceViewSpec[];
   invoke(method: string, params?: Record<string, unknown>): Promise<unknown>;
@@ -490,6 +492,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     generation,
     active: current,
     workspaceGeneration: () => room?.roomGeneration ?? shell.workspaceGeneration?.() ?? 0,
+    catalogGrantGeneration: () => shell.catalogGrantGeneration?.() ?? 0,
     sheetGrantGeneration: () => shell.sheetGrantGeneration?.() ?? 0,
     workspaceViews() {
       if (!current()) return [];

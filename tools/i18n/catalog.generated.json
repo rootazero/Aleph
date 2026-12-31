@@ -6519,6 +6519,8 @@
       "original": "string"
     },
     "workbench.panel.retry": {},
+    "workbench.panel.review_code": {},
+    "workbench.panel.review_notes": {},
     "workbench.panel.save": {},
     "workbench.panel.save_as": {},
     "workbench.panel.save_as_filename": {

@@ -25,6 +25,8 @@
     "history_result": "View result",
     "history_result_index": "View result {index}",
     "open_result": "Open result {id}",
+    "review_code": "Review code changes",
+    "review_notes": "Review notes",
     "view_evidence": "View evidence",
     "result_changed": "Referenced v{original} · Current v{current}",
     "sheet_reference": "Sheet · {id} · {cell} · v{revision}",

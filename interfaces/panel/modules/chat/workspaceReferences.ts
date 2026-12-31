@@ -15,6 +15,7 @@ export type EvidenceChange = { owner: EvidenceOwner; versions: { before: string;
 export type Source = { key: string; run_id: string; tool_call_id: string };
 export type ResultLink = { ref: ObjectRef; instance?: string; current?(): boolean };
 export type ResultActions = {
+  review?(key: string): { open(): void; failed: boolean } | null;
   answerSheets?: import("./AnswerSheets").AnswerSheets;
   history(run: string): string[];
   restore(run: string, call: string): void;

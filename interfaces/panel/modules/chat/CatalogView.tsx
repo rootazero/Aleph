@@ -1,3 +1,4 @@
+import { reviewAllowed } from "./codeReview";
 import type { ResultLink } from "./workspaceReferences";
 import { trendValues, type ReadCells, type Trend } from "./GridTrend";
 import { readSheet, sheetAvailable } from "./workbenchDraft";
@@ -40,13 +41,18 @@ function watch(sdk: PanelSdk, key: Key, notify: (change: Change) => void) {
   });
 }
 class InvalidProjection extends Error {}
-export async function readCatalog(sdk: PanelSdk, key: Key): Promise<CatalogRead> {
+export async function readCatalog(sdk: PanelSdk, key: Key, project?: string): Promise<CatalogRead> {
   const connection = sdk.connectionScope(), generation = sdk.workspaceGeneration();
   const { subject, endpoint } = sdk.connection();
   const changes: Change[] = [];
   const stop = watch(sdk, key, change => changes.push(change));
   try {
-    const read = await sdk.invokeOnConnection("workbench.get", { key, presentation: "editor" }) as Projection;
+    const instance = catalogMemory(sdk, key.session, project, key.id)?.evidenceInstance;
+    const grant = instance && sdk.catalogGrantGeneration();
+    if (instance && !reviewAllowed(sdk, key.session)) throw new InvalidProjection();
+    const read = await sdk.invokeOnConnection("workbench.get", { key, presentation: "editor",
+      ...(instance ? { session_instance: instance, evidence: true } : {}) }) as Projection;
+    if (instance && (read?.session_instance !== instance || grant !== sdk.catalogGrantGeneration() || !reviewAllowed(sdk, key.session))) throw new InvalidProjection();
     if (!read?.document?.key || !read.document.body || !Array.isArray(read.sources)) throw new InvalidProjection();
     const { key: actual, revision } = read.document;
     if (actual.kind !== key.kind || actual.session !== key.session || actual.id !== key.id || !read.session_instance ||
@@ -207,7 +213,10 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
   }
   let frame: number | undefined;
   const scheduled: Change[] = [];
-  const current = () => !closed && project === props.panel.project && connection === sdk.connectionScope() && sdk.active() && sdk.workspaceGeneration() === generation && !!subject &&
+  const evidenceInstance = catalogMemory(sdk, session, project, key.id)?.evidenceInstance;
+  const grant = evidenceInstance && sdk.catalogGrantGeneration();
+  const current = () => (!evidenceInstance || (grant === sdk.catalogGrantGeneration() && reviewAllowed(sdk, session))) &&
+    !closed && project === props.panel.project && connection === sdk.connectionScope() && sdk.active() && sdk.workspaceGeneration() === generation && !!subject &&
     sdk.connection().state === "connected" && sdk.connection().subject === subject && sdk.connection().endpoint === endpoint &&
     sdk.workspaceViews().some(v => v.id === "catalog" && v.status === "enabled" && (!v.room || v.room.sessionKey === session)) &&
     (!memory || memory.owner === owner);
@@ -426,7 +435,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
       const initial = seed;
       seed = undefined;
       const checks = new Map([...invalidSources].map(([id, source]) => [id, source.check]));
-      const read = initial ?? await readCatalog(sdk, key);
+      const read = initial ?? await readCatalog(sdk, key, project);
       if (token !== sequence || !current()) return [];
       const { revision, body } = read.document;
       const previous = state();
@@ -536,13 +545,13 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
         queue.dispose(); queue = createReadQueue(refresh);
         clear();
       }
-      message.set({ key: "chat.panel.catalog_access", args: undefined });
+      message.set({ key: evidenceInstance ? "chat.panel.evidence_missing" : "chat.panel.catalog_access", args: undefined });
       throw error;
     }
   }
   load();
   effect(() => {
-    if (!current()) { queue.dispose(); clear(); message.set({ key: "chat.panel.catalog_changed", args: undefined }); }
+    if (!current()) { queue.dispose(); clear(); message.set({ key: evidenceInstance ? "chat.panel.evidence_missing" : "chat.panel.catalog_changed", args: undefined }); }
     else if (!writable()) draft()?.invalidate();
   });
   function invalidMove() {
@@ -557,7 +566,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string }) {
     pending.set(true);
     try {
       const edit = { key, request_id, base_revision: local.revision, ops: local.ops };
-      const receipt = await sdk.invokeOnConnection("workbench.apply", { edit, session_instance: read.session_instance }) as { request_id: string };
+      const receipt = await sdk.invokeOnConnection("workbench.apply", { edit, session_instance: read.session_instance, ...(evidenceInstance ? { evidence: true } : {}) }) as { request_id: string };
       if (!current() || memory?.catalog !== local || editor !== draft()) return;
       if (receipt.request_id !== request_id) throw new Error();
       local.pending = undefined; local.ops = [];

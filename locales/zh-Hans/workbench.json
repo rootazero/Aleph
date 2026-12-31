@@ -25,6 +25,8 @@
     "history_result": "查看成果",
     "history_result_index": "查看成果 {index}",
     "open_result": "打开成果 {id}",
+    "review_code": "查看代码变更",
+    "review_notes": "审阅笔记",
     "view_evidence": "查看证据",
     "result_changed": "引用 v{original} · 当前 v{current}",
     "sheet_reference": "表格 · {id} · {cell} · v{revision}",

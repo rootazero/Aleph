@@ -2,7 +2,8 @@ import { includesRange, isSheetSelection, sheetFeedback, watchSheetRevisions } f
 import { receiptMessage, type ReceiptFields, MessageError, terminationReason, type MessageRef, type Translator } from "../i18n";
 import { TradePanel } from "./chat/TradePanel";
 import { readSheet, type CatalogSend, sheetAvailable } from "./chat/workbenchDraft";
-import { CatalogPanel } from "./chat/CatalogView";
+import { reviewAllowed, reviewKey, type CodeReference } from "./chat/codeReview";
+import { CatalogPanel, catalogMemory } from "./chat/CatalogView";
 import { matchesAnswer, type AnswerSheets } from "./chat/AnswerSheets";
 import { SheetPane } from "./chat/SheetEditor";
 // Core owns committed history. Rust folds authorized live presentation into
@@ -102,6 +103,7 @@ function isRecoverableDraft(value: Partial<RecoverableDraft> | null): value is R
 }
 
 type History = {
+  session_instance?: string;
   context_progress?: unknown;
   outcome?: SessionOutcome | null;
   outcome_without_reply?: boolean;
@@ -128,13 +130,14 @@ type History = {
     | { status: "resync_required" | "unavailable" };
 };
 
-type HistoryRead = { history: History; grant: string | null };
+type HistoryRead = { history: History; reviewGrant?: string | null; grant: string | null };
 
 type Occupancy = { used?: number; window: number };
 
 type TextRow = {
   kind: "text"; key: string; role: string; text: string; streaming: boolean;
   author_agent_id?: string; assistant_run_id?: string; settled_run_id?: string;
+  evidence?: CodeReference[];
   workspace_feedback?: { ranges: number; cells: number };
 };
 export type ToolRow = {
@@ -944,6 +947,11 @@ export function Chat(props: {
   };
 
   // A child read starts while the workbench still belongs to its parent.
+  const reviewHistory = signal<{ grant: string; instance: string } | null>(null);
+  function reviewGrant(key: string) {
+    const { endpoint, subject } = sdk.connection();
+    return subject && reviewAllowed(sdk, key) ? JSON.stringify([endpoint, subject, sdk.generation, sdk.workspaceGeneration(), sdk.catalogGrantGeneration(), key]) : null;
+  }
   function historyGrant(key: string) {
     const { endpoint, subject } = sdk.connection();
     return sheetAvailable(sdk, key) ? JSON.stringify([endpoint, subject, sdk.generation, sdk.workspaceGeneration(),
@@ -957,7 +965,7 @@ export function Chat(props: {
   }
   const readLatestHistory = async (key: string, room: string | null, cursor: string | null) => {
     let reserved = false;
-    const grant = historyGrant(key);
+    const grant = historyGrant(key), review = reviewGrant(key);
     const history = (await sdk.invoke("chat.history", {
       session_key: key, limit: HISTORY_LIMIT, scrollback: {}, context_progress: true,
       ...(room ? { room_project_id: room } : {}),
@@ -972,7 +980,7 @@ export function Chat(props: {
     })) as History;
     if (history?.session_key !== key || !Array.isArray(history.messages)) throw new MessageError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
     if (taskId && sdk.active() && !reserved) reservedTask.set(false);
-    return { history, grant };
+    return { history, grant, reviewGrant: review };
   };
 
   const workflowRevision = signal(0);
@@ -1060,6 +1068,8 @@ export function Chat(props: {
         terminal_run: terminalRun ?? null,
       }, null) as Snapshot | null;
       if (!snapshot) throw new MessageError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
+      reviewHistory.set(read.reviewGrant && read.history.session_instance && read.reviewGrant === reviewGrant(key)
+        ? { grant: read.reviewGrant, instance: read.history.session_instance } : null);
       latestHistoryRead = optionRequest;
       sdk.rememberObservation(typeof observed?.cursor === "string" ? { target: key, cursor: observed.cursor } : null);
       if (snapshot.scrollbackReset) { resetWindowRequests(); authors.clear(); }
@@ -3535,6 +3545,8 @@ export function Chat(props: {
     const row = rows.get(ref.message)?.();
     return row?.kind === "tool" ? evidenceRow(ref, sessionKey(), [row]) : null;
   };
+  const canOpenResult = () => !workbench.pinned() && !workbench.pendingLeave() && !workbench.picking() &&
+    (!workbench.loaded()?.sheet || workbench.loaded()?.sheet?.status() === "saved");
   const answerSheets: AnswerSheets = {
     sdk, session: sessionKey, navigation: workbench.navigation, project: () => workbench.scope()?.project,
     owner() {
@@ -3544,8 +3556,7 @@ export function Chat(props: {
       return JSON.stringify([owner, conversationEpoch, binding(), sdk.workspaceGeneration()]);
     },
     current: row => rows.get(row.key)?.() === row && keys().includes(row.key),
-    canOpen: () => !workbench.pinned() && !workbench.pendingLeave() && !workbench.picking() &&
-      (!workbench.loaded()?.sheet || workbench.loaded()?.sheet?.status() === "saved"),
+    canOpen: canOpenResult,
     setTitle: workbench.editorTitle.set,
     open: workbench.openResult,
     back(instance, source) {
@@ -3561,7 +3572,62 @@ export function Chat(props: {
       return true;
     },
   };
+  const reviewTurns = computed(() => {
+    const turns = new Map<string, TextRow[]>();
+    for (const id of keys()) {
+      const item = rows.get(id)?.();
+      if (item?.kind !== "text" || item.role !== "assistant" || !item.assistant_run_id || !item.evidence?.length) continue;
+      const group = turns.get(item.assistant_run_id);
+      if (group) group.push(item);
+      else turns.set(item.assistant_run_id, [item]);
+    }
+    return turns;
+  });
+  const creatingReviews = new Set<string>();
+  const reviewFailure = signal<string | null>(null);
+  function reviewEntry(key: string) {
+    const row = rows.get(key)?.(), session = sessionKey(), history = reviewHistory(), owner = resultOwner();
+    if (row?.kind !== "text" || row.role !== "assistant" || !row.evidence?.length || !session || !history || !owner) return null;
+    const epoch = conversationEpoch;
+    const allowed = () => sdk.active() && epoch === conversationEpoch && owner === resultOwner() && history === reviewHistory() &&
+      history.grant === reviewGrant(session) && sdk.chatForeground() && sessionReady() && !historyFailed() && !recovering() &&
+      !loading() && !composing() && !team() && workbench.available("catalog") && canOpenResult();
+    if (!allowed()) return null;
+    const run = row.assistant_run_id;
+    if (!run) return null;
+    const group = reviewTurns().get(run);
+    if (!group || group.at(-1) !== row) return null;
+    const refs = group.flatMap(item => item.evidence!);
+    if (refs.some(r => r.owner.session !== session || r.owner.run !== run) ||
+      refs.reduce((n, r) => n + r.roles.length, 0) > 255) return null;
+    const id = JSON.stringify([owner, epoch, history.instance, run]);
+    return { failed: reviewFailure() === id, async open() {
+      const revision = draftRevision, files = attachments.files();
+      const current = () => {
+        const latest = reviewTurns().get(run);
+        return allowed() && revision === draftRevision && files === attachments.files() &&
+          latest?.length === group.length && group.every((item, index) => latest[index] === item);
+      };
+      if (!current() || creatingReviews.has(id)) return;
+      creatingReviews.add(id);
+      const project = workbench.scope()!.project, navigation = workbench.navigation(true);
+      reviewFailure.set(null);
+      try {
+        const target = await reviewKey(sdk, session, history.instance, project, run, refs, props.t("workbench.panel.review_notes"),
+          () => current() && navigation === workbench.navigation());
+        if (!target || !current() || navigation !== workbench.navigation()) return;
+        const slot = catalogMemory(sdk, session, project, target.id);
+        if (!slot) return;
+        slot.view = "catalog";
+        slot.evidenceInstance = history.instance;
+        workbench.openResult({ ref: { type: "object", key: target }, instance: history.instance, current,
+          unavailable: () => reviewFailure.set(id) });
+      } catch { if (current() && navigation === workbench.navigation()) reviewFailure.set(id); }
+      finally { creatingReviews.delete(id); }
+    } };
+  }
   const results: ResultActions = {
+    review: reviewEntry,
     answerSheets,
     history: run => historyResults.calls(run).filter(call => !results.links(run, call).length),
     restore: historyResults.restore,

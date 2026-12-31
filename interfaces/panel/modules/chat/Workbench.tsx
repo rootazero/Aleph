@@ -54,7 +54,7 @@ function sameWorkspace(a: Scope, b: Omit<Scope, "generation">) {
   return a.session === b.session && a.project === b.project && a.project_generation === b.project_generation &&
     a.connection === b.connection && a.subject === b.subject && a.endpoint === b.endpoint;
 }
-type NavigationLink = ResultLink & { composition?: CompositionOrigin };
+type NavigationLink = ResultLink & { composition?: CompositionOrigin; unavailable?(): void };
 type ViewData = { composition?: ResultLink; recordInstance?: string; originalRevision?: string; catalog?: CatalogRead; designInstance?: string; sheet?: Draft; canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[]; selectedTab?: string };
 type Read = ViewData & { revision: number | string };
 type Context = {
@@ -89,7 +89,7 @@ async function read(sdk: PanelSdk, key: ResourceKey, project: string, run?: stri
       return { recordInstance: result.session_instance, revision: result.document.revision };
     }
     case "surface": {
-      const catalog = await readCatalog(sdk, { ...key, kind: "surface" });
+      const catalog = await readCatalog(sdk, { ...key, kind: "surface" }, project);
       return { catalog, revision: catalog.document.revision };
     }
     case "document":
@@ -454,6 +454,7 @@ export function createWorkbench(ctx: Context) {
     }
     const expected = link?.instance ?? restore?.instance;
     if ((link || restore) && status === "granted" && identity !== expected) status = identity ? "replaced" : "denied";
+    if (status !== "granted") link?.unavailable?.();
     // A pinned composition must never silently open another revision for editing.
     const changed = link?.composition && status === "granted" && link.ref.revision !== data?.revision;
     if (changed) status = "failed";

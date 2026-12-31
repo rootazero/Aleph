@@ -5045,6 +5045,8 @@ export type Args = {
   "workbench.panel.resize_workspace": undefined;
   "workbench.panel.result_changed": { "current": string, "original": string };
   "workbench.panel.retry": undefined;
+  "workbench.panel.review_code": undefined;
+  "workbench.panel.review_notes": undefined;
   "workbench.panel.save": undefined;
   "workbench.panel.save_as": undefined;
   "workbench.panel.save_as_filename": { "filename": string };
@@ -40556,6 +40558,20 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Retry";
           case "zh-Hans": return "重试";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.review_code":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Review code changes";
+          case "zh-Hans": return "查看代码变更";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.review_notes":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Review notes";
+          case "zh-Hans": return "审阅笔记";
         }
         throw new RangeError("Unknown locale");
       case "workbench.panel.save":

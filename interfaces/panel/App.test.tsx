@@ -27190,11 +27190,11 @@ const workspacePaths = [
   ["document", "Documents", "document", "session project"], ["trade", "Simulated trading", "simulation", "session project"],
   ["catalog", "Forms", "surface", "session project subject"],
 ];
-function projectedChat(paths = workspacePaths, answers: Answers = {}, sheetPermissions: string[] = []) {
+function projectedChat(paths = workspacePaths, answers: Answers = {}, sheetPermissions: string[] = [], catalogPermissions: string[] = []) {
   const declarations = () => paths.map(([id, , kind, context], order) => {
     const desktop = id === "browser" || id === "design";
     return { descriptor: { key: { plugin_id: "aleph", tab_id: id }, icon: id, label: id, order, entry: `./workspace/${id}`,
-      api_major: 1, trust: "verified", permissions: id === "sheet" ? sheetPermissions : [], status: "enabled", status_detail: null, slot: "workspace", view_id: id,
+      api_major: 1, trust: "verified", permissions: id === "sheet" ? sheetPermissions : id === "catalog" ? catalogPermissions : [], status: "enabled", status_detail: null, slot: "workspace", view_id: id,
       renderer: desktop ? "pixel_stream" : "native", document_kind: kind, accepts: [kind], capability: id,
       availability: desktop ? "desktop_ipc" : id === "tray" ? "tray_feature" : "session", context: context.split(" ") },
       origin: "builtin", plugin_version: "1.0.0", asset_integrity: null, public_base: "./workspace/", source_revision: 4 };
@@ -30045,4 +30045,224 @@ test("history sheet reference localizes a read-only note outside the selectable 
   await app.press("label:复制消息");
   expect(app.clipboard()).toBe(text);
   expect(rpcParams(app, "workbench.get")).toEqual([]);
+});
+
+const reviewPermissions = ["workbench.apply", "workbench.review", "workbench.create"];
+const reviewLabel = "Review code changes";
+function reviewTurn(run = "one", seq = 2, ready = true) {
+  const change = { path: "src/login.rs", kind: "modified", added: 1, removed: 1,
+    versions: { before: "a".repeat(64), after: "b".repeat(64) }, hunks: [{ old_start: 42, new_start: 42,
+      lines: [{ tag: "del", text: "let old = 41;" }, { tag: "add", text: `let new = ${seq + 40};` }] }] };
+  const owner = { session: "s-1", run, message: `s-1:${seq}`, call: "same" };
+  const messages = [
+    { role: "tool", run_id: run, message_id: owner.message, content: "raw_tool_hidden", tool_call: {
+      run_id: run, name: "file_edit", call_id: owner.call, status: "succeeded", delivery_missing: false, observed_through: 22,
+      ...(ready ? { request_row_id: owner.message, evidence_revision: String(seq + 1) } : {}),
+      presentation: { kind: "file_changes", changes: [change] } } },
+    { role: "assistant", content: "Earlier answer", message_id: `s-1:${seq + 4}`, run_id: run, source_seq: seq + 4 },
+  ];
+  return { change, owner, messages };
+}
+function reviewChat(messages: unknown[], answers: Answers = {}, permissions = reviewPermissions) {
+  return projectedChat(workspacePaths, {
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages, total: messages.length }),
+    "workbench.list": () => ({ session_instance: "one", keys: [] }), ...answers,
+  }, permissions.length ? [] : ["workbench.create"], permissions);
+}
+for (const scenario of ["legacy", "sheet only", "authorized"]) test(`workspace evidence one turn ${scenario}`, async () => {
+  const handlers = reviewChat(reviewTurn("one", 2, scenario !== "legacy").messages, {}, scenario === "sheet only" ? [] : reviewPermissions);
+  const app = await openChat(handlers, { width: 1320, height: 844, reducedMotion: true, platform: "web" });
+  expect(app.shows("raw_tool_hidden")).toBe(false);
+  expect(app.shows("let new = 42;")).toBe(false);
+  expect(rpcParams(app, "workbench.create")).toEqual([]);
+  expect(rpcParams(app, "chat.send")).toEqual([]);
+  expect(app.shows(reviewLabel)).toBe(scenario === "authorized");
+});
+
+type ReviewCreate = { session_instance: string; request_id: string; evidence: unknown[]; document: {
+  key: { kind: string; session: string; id: string }; revision: string; body: { references: { id: string }[]; inputs: Record<string, string> } } };
+for (const platform of ["macos", "web"] as const) test(`workspace evidence editor round trip ${platform}`, async () => {
+  const turn = reviewTurn(), permissions = reviewPermissions.slice();
+  let create!: ReviewCreate, revision = "1";
+  const app = await openChat(reviewChat(turn.messages, {
+    "workbench.create": p => {
+      create = p as ReviewCreate;
+      return { request_id: create.request_id, key: create.document.key, revision };
+    },
+    "workbench.get": () => {
+      const { key, body } = create.document;
+      const references = body.references.map(ref => ({ ...ref, available: true }));
+      return { session_instance: "one", can_edit: true, document: { key, revision, body: { ...body, references } },
+        sources: [{ ...body.references[0], owner: turn.owner, changes: [turn.change] }] };
+    },
+    "workbench.apply": p => {
+      const { edit } = p as { edit: { request_id: string } };
+      revision = "2";
+      create.document.body.inputs = { notes: "draft" };
+      return { request_id: edit.request_id, key: create.document.key, revision };
+    },
+  }, permissions), { platform, width: platform === "web" ? 390 : 1320, height: 844, reducedMotion: true });
+  await app.type("label:Message", "keep it");
+  await app.press(reviewLabel);
+  await app.waitFor("let new = 42;");
+  const { key, body } = create.document;
+  expect(create.session_instance).toBe("one");
+  expect(create.evidence).toEqual([turn.owner]);
+  expect(key).toMatchObject({ session: "s-1", kind: "surface" });
+  expect(create.document.revision).toBe("0");
+  expect(body).toMatchObject({ catalog_version: 2, complete: true, kind: "surface", surface_kind: "dashboard" });
+  expect(body.references).toEqual([{ id: body.references[0].id, key: { session: "s-1", kind: "evidence", id: "s-1:2" }, revision: "3" }]);
+  expect(JSON.stringify(create).includes("login.rs")).toBe(false);
+  expect(JSON.stringify(create).includes("let new")).toBe(false);
+  await app.type("label:Review notes", "draft");
+  await app.press("Save inputs and layout");
+  await app.waitUntil(() => rpcCalls(app, "workbench.get") >= 2);
+  expect(rpcParams(app, "workbench.apply")[0]).toMatchObject({ session_instance: "one", evidence: true,
+    edit: { key, base_revision: "1", ops: [{ op: "set_input", id: "notes", value: "draft" }] } });
+  await app.press(platform === "web" ? "label:Back to Chat" : "label:Close workspace");
+  expect(app.value("label:Message")).toBe("keep it");
+  await app.press(reviewLabel);
+  await app.waitFor("let new = 42;");
+  expect(app.value("label:Review notes")).toBe("draft");
+  expect(rpcCalls(app, "workbench.create")).toBe(1);
+  for (const read of rpcParams(app, "workbench.get")) expect(read).toEqual({ key, presentation: "editor", session_instance: "one", evidence: true });
+  permissions.pop();
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.waitFor("let new = 42;", { state: "gone" });
+  expect(app.shows(reviewLabel)).toBe(false);
+});
+
+test("workspace evidence keeps one request across rapid clicks, lost replies and revocation", async () => {
+  const first = deferredReply<void>(), late = deferredReply<void>(), permissions = reviewPermissions.slice();
+  let attempts = 0;
+  const app = await openChat(reviewChat(reviewTurn().messages, {
+    "workbench.receipt": () => null,
+    "workbench.create": async p => {
+      if (++attempts === 1) { await first.wait(); throw new Error("reply lost"); }
+      await late.wait();
+      const create = p as ReviewCreate;
+      return { key: create.document.key, request_id: create.request_id, revision: "1" };
+    },
+  }, permissions), { platform: "web", width: 1320, reducedMotion: true });
+  const click = app.press(reviewLabel);
+  await first.started;
+  await app.press(reviewLabel);
+  expect(attempts).toBe(1);
+  first.resolve();
+  await click;
+  await app.waitFor("Evidence unavailable. Check the original conversation.");
+  const retry = app.press(reviewLabel);
+  await late.started;
+  const writes = rpcParams(app, "workbench.create");
+  expect(writes).toHaveLength(2);
+  expect(writes[0]).toEqual(writes[1]);
+  permissions.pop();
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.waitFor(reviewLabel, { state: "gone" });
+  permissions.push("workbench.create");
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  expect(app.shows(reviewLabel)).toBe(false);
+  late.resolve();
+  await retry;
+  expect(rpcParams(app, "workbench.get")).toEqual([]);
+});
+
+test("workspace evidence groups roles by turn and ignores an earlier reply for the same file", async () => {
+  const a = reviewTurn(), b = reviewTurn("two", 12), hold = deferredReply<void>();
+  const check = { role: "tool", run_id: "two", message_id: "s-1:14", content: "", tool_call: {
+    name: "code_check", call_id: "verify", run_id: "two", request_row_id: "s-1:14", evidence_revision: "15",
+    status: "succeeded", delivery_missing: false, observed_through: 22, code_check: { truncated: false,
+      diagnostics: [{ file: "src/login.rs", line: 42, col: 11, severity: "error", message: "E0308" }],
+      execution: { kind: "test", process: { status: "not_run" }, output_truncated: false, drain_incomplete: false } } } };
+  let current!: ReviewCreate;
+  const app = await openChat(reviewChat([...a.messages, b.messages[0], check, b.messages[1]], {
+    "workbench.create": async p => {
+      const create = p as ReviewCreate;
+      if (!hold.hasStarted()) await hold.wait(); else current = create;
+      return { key: create.document.key, request_id: create.request_id, revision: "1" };
+    },
+    "workbench.get": () => {
+      const { key, body } = current.document;
+      const references = body.references.map(r => ({ ...r, available: true }));
+      return { session_instance: "one", can_edit: true, document: { key, revision: "1", body: { ...body, references } },
+        sources: [{ ...references[0], owner: b.owner, changes: [b.change] },
+          { ...references[1], owner: current.evidence[1], code_check: check.tool_call.code_check }] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  expect(app.count(reviewLabel)).toBe(2);
+  const click = app.press(`${reviewLabel} >> nth=0`);
+  await hold.started;
+  await app.press(`${reviewLabel} >> nth=1`);
+  await app.waitFor("let new = 52;");
+  expect(current.evidence).toEqual([b.owner, { session: "s-1", run: "two", message: "s-1:14", call: "verify" }]);
+  expect(app.shows("E0308")).toBe(true);
+  expect(app.shows("let new = 42;")).toBe(false);
+  expect(JSON.stringify(current).includes("E0308")).toBe(false);
+  hold.resolve();
+  await click;
+  expect(rpcParams(app, "workbench.get")).toHaveLength(1);
+  expect(app.shows("let new = 52;")).toBe(true);
+});
+
+test("workspace evidence recovers a committed request without recreating or taking focus from a draft", async () => {
+  const hold = deferredReply<void>();
+  let create!: ReviewCreate;
+  const app = await openChat(reviewChat(reviewTurn().messages, {
+    "workbench.create": async p => { create = p as ReviewCreate; await hold.wait(); throw new Error("lost"); },
+    "workbench.receipt": () => ({ key: create.document.key, request_id: create.request_id, revision: "1" }),
+    "workbench.get": () => new FixtureRefusal("denied", -32009),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  const click = app.press(reviewLabel);
+  try {
+    await hold.started;
+    await app.type("label:Message", "keep this draft");
+  } finally { hold.resolve(); await click; }
+  expect(app.shows("Evidence unavailable. Check the original conversation.")).toBe(false);
+  await app.compose("label:Message", "san");
+  expect(app.shows(reviewLabel)).toBe(false);
+  await app.compose("label:Message", "");
+  await app.press(reviewLabel);
+  await app.waitFor("Evidence unavailable. Check the original conversation.");
+  expect(app.value("label:Message")).toBe("keep this draft");
+  expect(rpcCalls(app, "workbench.create")).toBe(1);
+  expect(rpcParams(app, "workbench.receipt")).toEqual([{ key: create.document.key, request_id: create.request_id }]);
+  expect(rpcParams(app, "workbench.get")).toEqual([{ key: create.document.key, session_instance: "one", presentation: "editor", evidence: true }]);
+});
+
+test("workspace evidence remembers only the confirmed catalog key and refuses a replaced instance", async () => {
+  const turn = reviewTurn(), ordinary = { kind: "surface", session: "s-1", id: "review-other" };
+  let create!: ReviewCreate, replacement = false;
+  const app = await openChat(reviewChat(turn.messages, {
+    "workbench.list": () => ({ session_instance: "one", keys: [ordinary, create.document.key] }),
+    "workbench.create": p => {
+      create = p as ReviewCreate;
+      return { request_id: create.request_id, key: create.document.key, revision: "1" };
+    },
+    "workbench.get": p => {
+      const { key } = p as { key: typeof ordinary };
+      const evidence = key.id === create.document.key.id;
+      const body = create.document.body;
+      const references = evidence ? body.references.map(ref => ({ ...ref, available: true })) : [];
+      return { session_instance: replacement ? "two" : "one", can_edit: true,
+        document: { key, revision: "1", body: evidence ? { ...body, references } : { ...body, references,
+          components: [{ type: "text", id: "intro", text: "Plain catalog" }], layout: [{ id: "intro" }] } },
+        sources: evidence ? [{ ...body.references[0], owner: turn.owner, changes: [turn.change] }] : [] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.press(reviewLabel);
+  await app.waitFor("let new = 42;");
+  await app.press("Back to catalog");
+  await app.waitFor(ordinary.id);
+  await app.press(ordinary.id);
+  await app.waitFor("Plain catalog");
+  expect(rpcParams(app, "workbench.get").at(-1)).toEqual({ key: ordinary, presentation: "editor" });
+  await app.press("Back to catalog");
+  await app.waitFor(create.document.key.id);
+  await app.press(create.document.key.id);
+  await app.waitFor("let new = 42;");
+  expect(rpcParams(app, "workbench.get").at(-1)).toEqual({ key: create.document.key, presentation: "editor", session_instance: "one", evidence: true });
+  replacement = true;
+  await app.press("Reload");
+  await app.waitFor("Evidence unavailable. Check the original conversation.");
+  expect(app.shows("let new = 42;")).toBe(false);
 });

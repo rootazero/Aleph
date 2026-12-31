@@ -403,6 +403,9 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   }
 
   const workspacePending = signal(false);
+  const catalogGrantGeneration = signal(0);
+  const catalogGranted = (panel: PanelView | null) => !!panel?.workspace.some(row => row.id === "catalog" &&
+    row.status === "enabled" && row.permissions?.includes("workbench.create"));
   const sheetGrantGeneration = signal(0);
   const sheetGranted = (panel: PanelView | null) => !!panel?.workspace.some(row => row.id === "sheet" && row.status === "enabled");
   function invalidateSheetGrant() {
@@ -416,6 +419,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   function publishSnapshot(next: PanelView) {
     batch(() => {
       const previous = view();
+      if (catalogGranted(previous) && !catalogGranted(next)) catalogGrantGeneration.update(value => value + 1);
       if (sheetGranted(previous) !== sheetGranted(next) || previous?.projectGeneration !== next.projectGeneration) {
         invalidateSheetGrant();
       }
@@ -442,17 +446,19 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   let snapshotRevision = 0;
   function snapshotGuard(owner: number) {
     const request = snapshotRequest, projectAtStart = projectGeneration, revisionAtStart = snapshotRevision;
-    const grantAtStart = untracked(sheetGrantGeneration);
+    const grantAtStart = untracked(sheetGrantGeneration), catalogAtStart = untracked(catalogGrantGeneration);
     return (next: unknown, ownerActive = true) => {
       if (owner !== generation()) return false;
       if (ownerActive && request === snapshotRequest) return true;
       // A superseded read or disposed DOM tab may revoke only its original grant.
       // Validate against the revision at dispatch, even if a newer grant arrived first.
-      if (next != null && projectGeneration === projectAtStart &&
-          sheetGrantGeneration() === grantAtStart && sheetGranted(view())) {
+      const checkSheet = sheetGrantGeneration() === grantAtStart && sheetGranted(view());
+      const checkCatalog = catalogGrantGeneration() === catalogAtStart && catalogGranted(view());
+      if (next != null && projectGeneration === projectAtStart && (checkSheet || checkCatalog)) {
         const observed = projectPanelView(next, null, connection(), projectAtStart, revisionAtStart);
-        if (!observed.projectionError && observed.projectGeneration === projectAtStart && !sheetGranted(observed)) {
-          invalidateSheetGrant();
+        if (!observed.projectionError && observed.projectGeneration === projectAtStart) {
+          if (checkSheet && !sheetGranted(observed)) invalidateSheetGrant();
+          if (checkCatalog && !catalogGranted(observed)) catalogGrantGeneration.update(value => value + 1);
         }
       }
       return false;
@@ -647,6 +653,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     runAppearanceCommand: (input) => appearance.run(input),
     rpc,
     workspaceGeneration: () => view()?.projectGeneration ?? 0,
+    catalogGrantGeneration,
     sheetGrantGeneration,
     workspaceViews: () => workspacePending() ? [] : view()?.workspace ?? [],
     generation: () => generation(),
