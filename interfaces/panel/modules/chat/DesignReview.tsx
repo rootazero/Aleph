@@ -7,7 +7,7 @@ import { newIdempotencyKey } from "../chatIdempotency";
 import { covers, isRevision } from "./workspaceReads";
 import { readCanvasAsset, type AssetLimits } from "./canvasAsset";
 import { CombinedOrigins, PrototypeControls, prototypeDrawing, sameSource,
-  type Composition, type Drawing, type Interaction, type Source } from "./DesignPrototype";
+  type Composition, type Demo, type Drawing, type Interaction, type Source } from "./DesignPrototype";
 
 const SUMMARY_SIZE = 24;
 type Entry = { review_id: string; revision: string };
@@ -54,6 +54,7 @@ export function DesignReview(props: {
   const latest = signal("");
   const rejected = signal<"conflict" | "busy" | null>(null);
   const noteComposing = signal(false);
+  const demo = signal<Demo | null>(null);
   const demoComposing = signal(false);
   const editing = () => noteComposing() || demoComposing();
   const element = signal("");
@@ -130,22 +131,27 @@ export function DesignReview(props: {
     text.set("");
     noteComposing.set(false);
   }
-  function clearPage() {
+  function clearPage(keepDemo = false) {
     model?.dispose();
     model = undefined;
     page.set(null);
     preview.set(null);
-    demoComposing.set(false);
+    if (!keepDemo) {
+      demo.set(null);
+      demoComposing.set(false);
+    }
     images.set(new Map());
     unavailable.set(false);
   }
-  async function read(entry: Entry, expected?: Source[]): Promise<Page> {
+  async function read(entry: Entry, expected?: Source[]): Promise<Page | null> {
     model?.dispose();
     const reader = new DesignReviewModel();
     model = reader;
     const key = { session_instance: instance, review_id: entry.review_id, revision: entry.revision };
     let next = reader.begin(key, await call("workbench.get", { ...scope, ...key }));
     while (next !== true) {
+      // A retained input must wait for the newest read before requesting more chunks.
+      if (dirty && demo()) return null;
       verify(next && typeof next === "object");
       next = reader.accept(await call("workbench.get", { ...scope, ...next as object }));
     }
@@ -198,7 +204,17 @@ export function DesignReview(props: {
     if (!active() || !model || !result || (!option && !(position === -1 && result.derived)) || (preview() && position === index())) return;
     try {
       const source = option?.source ?? null;
-      const drawing = prototypeDrawing(model, source, option ? option.interaction : result.derived?.interaction);
+      const rule = option ? option.interaction : result.derived?.interaction;
+      // Match the exact review, source (or combined origins) and validated interaction.
+      const key = JSON.stringify([target?.review_id, target?.revision, source, option ? rule : result.derived]);
+      const retained = preview() ? null : demo();
+      if (retained && retained.key !== key) {
+        demoComposing.set(false);
+        closeEditor();
+      }
+      const state = retained?.key === key ? retained : rule ? { key, action: rule.action, query: "", expanded: false } : null;
+      const drawing = prototypeDrawing(model, source, rule, state);
+      demo.set(state);
       index.set(position);
       summary.set(0);
       images.set(new Map());
@@ -214,8 +230,12 @@ export function DesignReview(props: {
     }
   }
   function demonstrate(query: string, expanded: boolean) {
+    const state = demo();
+    if (!active() || !state || noteComposing()) return;
+    // While detached only the live input may change. Never render against the old model.
+    demo.set({ ...state, query, expanded });
     const drawing = preview();
-    if (!active() || busy() || !drawing?.rule || noteComposing()) return;
+    if (busy() || !drawing?.rule) return;
     const next = { ...drawing, ...drawing.render(query, expanded) };
     summary.set(0);
     preview.set(next);
@@ -256,7 +276,7 @@ export function DesignReview(props: {
       version.set("");
       index.set(0);
     }
-    clearPage();
+    clearPage(background && editing());
     drafts.set([]);
     entries.set([]);
     selected.set([]);
@@ -287,11 +307,17 @@ export function DesignReview(props: {
             if (!row || !covers(row.revision, pinned.revision)) throw new Error("Missing design review version");
             if (dirty) continue;
             latest.set(row.revision);
-            if (followLatest && !confirmed) target = row;
+            if (followLatest && !confirmed) {
+              if (demo() && pinned.revision !== row.revision) {
+                closeEditor();
+                clearPage();
+              }
+              target = row;
+            }
           }
           const result = await read(target, expected);
           verify();
-          if (dirty) continue;
+          if (!result || dirty) continue;
           expected = undefined;
           if (confirmed) {
             verifyChange(result, confirmed);
@@ -455,20 +481,25 @@ export function DesignReview(props: {
           <If when={result().derived}><PanelAction label={props.t("chat.panel.review_combined")} tone={index() === -1 ? "primary" : "neutral"}
             disabled={editing()} onPress={() => { if (!editing()) select(-1); }} /></If>
         </View>
-        <If when={preview()}>{option => <PanelSection>
+      </View>}</If>
+      <If when={preview() || demo()}><PanelSection>
+        <If when={preview()}>{option => <View class="gap-2">
           <If when={option().source}>{source => <View class="gap-1">
             <Text>{`v${source().revision} · ${option().title}`}</Text>
             <Text>{decision()}</Text>
           </View>}</If>
-          <If when={option().source ? null : result().derived}>{derived =>
-            <CombinedOrigins t={props.t} options={result().options} composition={derived()} />}</If>
+          <If when={option().source ? null : page()?.derived}>{derived =>
+            <CombinedOrigins t={props.t} options={page()!.options} composition={derived()} />}</If>
           <If when={writable()}><View class="flex-row flex-wrap gap-2">
             <PanelAction label={props.t("chat.panel.review_do_adopt")} disabled={editing() || composing()} onPress={() => decide("adopt")} />
             <PanelAction label={props.t("chat.panel.review_do_keep")} disabled={editing() || composing()} onPress={() => decide("keep")} />
             <PanelAction label={props.t("chat.panel.review_do_discard")} disabled={editing() || composing()} onPress={() => decide("discard")} />
           </View></If>
-          <If when={option().rule}><PrototypeControls t={props.t} drawing={option()} disabled={noteComposing()}
-            update={demonstrate} composition={active => demoComposing.set(active)} /></If>
+        </View>}</If>
+        <Each of={demo() ? [demo()!] : []} key={state => state.key}>{state =>
+          <PrototypeControls t={props.t} demo={state()} drawing={preview()} disabled={noteComposing()}
+            update={demonstrate} composition={active => demoComposing.set(active)} />}</Each>
+        <If when={preview()}>{option => <View class="gap-2">
           <Canvas class="h-56 rounded-md border border-border" accessibilityLabel={props.t("chat.panel.review_preview")}
             draw={(cx, size) => option().draw(cx, size, paint, images(), props.t("chat.panel.canvas_html_frame"))} />
           <If when={unavailable()}><PanelStatus message={props.t("chat.panel.canvas_original_missing")} /></If>
@@ -499,10 +530,10 @@ export function DesignReview(props: {
               <Text>{props.t("chat.panel.review_element", { id: note().anchor.element_id! })}</Text>
             </If>
             <Text>{note().text}</Text></View>}</Each>
-        </PanelSection>}</If>
-      </View>}</If>
+        </View>}</If>
+      </PanelSection></If>
       <If when={element()}><View class="gap-1">
-        <Text>{props.t("chat.panel.review_element", { id: element() })}</Text>
+        <If when={preview()}><Text>{props.t("chat.panel.review_element", { id: element() })}</Text></If>
         <PanelInput accessibilityLabel={props.t("chat.panel.review_annotation")} value={text()}
           onChange={({ value }) => editNote(value)} onCompositionChange={({ composing }) => noteComposing.set(composing)}
           onBlur={() => noteComposing.set(false)} />

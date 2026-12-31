@@ -932,7 +932,7 @@ async function reviewFixture(width: number, fault?: "prototype" | "receipt" | "c
   }
   let lists = 0, release!: () => void;
   const waiting = new Promise<void>(resolve => { release = resolve; });
-  const state = { fault, hidden: new Set<unknown>(), listFailed: false };
+  const state = { fault, delayPrototype: false, changeTargets: false, hidden: new Set<unknown>(), listFailed: false };
   const fixture = await designFixture("edit", "Add text", false, false, {
     granted: true, width, call(method, params) {
       const { review_id, session_instance, revision, source, chunk } = params;
@@ -986,11 +986,13 @@ async function reviewFixture(width: number, fault?: "prototype" | "receipt" | "c
         const sources = versions[state.fault === "wrongRead" ? 0 : Number(revision) - 1];
         if (!sources) return { error: { code: -32602, message: "Unknown revision" } };
         if (state.fault === "prototype") {
-          const interaction = { input: "box", action: width === 390 ? "filter" : "toggle", targets: ["match", "other"] };
+          const interaction = { input: "box", action: width === 390 ? "filter" : "toggle",
+            targets: state.changeTargets ? ["other", "match"] : ["match", "other"] };
           const derived = { appearance: { source: sources[0].source, element_id: "box" },
             layout: { source: sources[1].source, element_id: "box" }, behavior: sources[1].source, interaction };
-          return { result: { session_instance, review: { review_id, revision, derived,
+          const reply = { result: { session_instance, review: { review_id, revision, derived,
             sources: sources.map((option, i) => i === 1 ? { ...option, interaction } : option) } } };
+          return state.delayPrototype ? waiting.then(() => reply) : reply;
         }
         const reply = { result: { session_instance, review: { review_id, revision, sources, derived: null } } };
         return state.fault === "reading" || (state.fault === "third" && revision === "3") ? waiting.then(() => reply) : reply;
@@ -1835,3 +1837,70 @@ test("design review toggle keeps hidden result notes with their element", async 
   expect(app.shows("Confirm amount")).toBe(false);
   expect(applies.length).toBe(1);
 });
+
+for (const mode of ["source", "combined", "annotation"]) {
+  const filter = mode !== "annotation";
+  const field = filter ? "label:Filter results" : "label:Annotation";
+  const draft = filter ? "Mar" : "Draft";
+  for (const outcome of ["same", "commit during read", "denied", "revision", "interaction"]) {
+    test(`design review prototype composition ${mode} ${outcome}`, async () => {
+      const { app, notify, reads, state, release, collaborate, applies, writes, sends } = await reviewFixture(filter ? 390 : 1320, "prototype");
+      await app.waitFor("Find offers");
+      await app.press(mode === "combined" ? "Combined design" : "Option 2");
+      if (!filter) {
+        await app.press("Show results");
+        await app.press("Annotate match");
+      }
+      await app.type(field, draft);
+      await app.compose(field, "pin");
+      expect(app.enabled("Option 1")).toBe(false);
+      const before = reads.length;
+      state.delayPrototype = true;
+      await notify("one");
+      await app.waitUntil(() => reads.length === before + 1);
+      expect(app.shows("label:Design preview")).toBe(false);
+      expect(app.shows("March invoice")).toBe(false);
+      if (!filter) expect(app.enabled("Add annotation")).toBe(false);
+      expect(app.value(field)).toBe(draft);
+      await notify("one");
+      const committed = outcome === "commit during read";
+      if (committed) {
+        await app.compose(field, "");
+        await app.type(field, "A");
+        expect(app.value(field)).toBe(draft + "A");
+        if (!filter) expect(app.enabled("Add annotation")).toBe(false);
+      }
+      if (outcome === "denied") state.fault = "denied";
+      if (outcome === "revision") collaborate();
+      if (outcome === "interaction") state.changeTargets = true;
+      release();
+      if (outcome === "denied") {
+        await app.waitFor("Refresh");
+        expect(app.shows(field)).toBe(false);
+        expect(app.shows("label:Design preview")).toBe(false);
+      } else if (outcome === "revision" || outcome === "interaction") {
+        await app.waitFor("Option 2");
+        expect(app.shows(outcome === "revision" ? "Review version · v2" : "Review version · v1")).toBe(true);
+        expect(app.enabled("Option 1")).toBe(true);
+        if (filter) expect(app.value(field)).toBe("");
+        else expect(app.shows(field)).toBe(false);
+      } else {
+        await app.waitFor("Option 2");
+        expect(reads.slice(before).map(read => !!read.source)).toEqual([false, false, true, true]);
+        expect(app.enabled("Option 1")).toBe(committed);
+        const value = committed ? draft + "A" : draft;
+        expect(app.value(field)).toBe(value);
+        if (!committed) await app.compose(field, "");
+        // No selector after the read in the committed case: a remounted input loses focus.
+        await app.keyboard.press("Backspace");
+        expect(app.value(field)).toBe(value.slice(0, -1));
+        await app.type(field, "A");
+        expect(app.value(field)).toBe(value.slice(0, -1) + "A");
+        await app.press("Option 1");
+        await app.waitFor("Find offers");
+        expect(app.shows(field)).toBe(false);
+      }
+      expect([applies.length, writes.length, sends.length]).toEqual([0, 1, 0]);
+    });
+  }
+}
