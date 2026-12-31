@@ -189,11 +189,17 @@ function Invoke-Native {
             if ($code -ne 0 -or $delta -ne 0) { $receipt.ok = $false }
             if ($suite -eq 'windows_diagnostics') {
                 foreach ($line in [IO.File]::ReadLines($log)) {
-                    if ($line.StartsWith('native {')) { $receipt.probes += ($line.Substring(7) | ConvertFrom-Json) }
+                    # Single-threaded libtest can print the test name without a newline.
+                    if ($line -cmatch '^(?:test [a-zA-Z0-9_:]+ \.\.\. )?native (\{.*)$') {
+                        $receipt.probes += ($Matches[1] | ConvertFrom-Json)
+                    }
                 }
                 foreach ($probe in 'empty', 'host', 'isolated', 'denied', 'abrupt') {
-                    $exits = @($receipt.probes | Where-Object { $_.phase -eq $probe -and $_.stage -eq 'exit' })
-                    if ($exits.Count -ne 1) { $receipt.ok = $false }
+                    $records = @($receipt.probes | Where-Object { $_.phase -ceq $probe })
+                    if (@($records | Where-Object stage -CEQ 'exit').Count -ne 1) { $receipt.ok = $false }
+                    if ($probe -in 'host', 'isolated' -and @($records | Where-Object stage -CEQ 'cleanup').Count -ne 1) {
+                        $receipt.ok = $false
+                    }
                 }
             }
         }

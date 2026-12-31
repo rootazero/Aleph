@@ -99,6 +99,36 @@ class WindowsDiagnosticsTests(unittest.TestCase):
         self.root.parent.mkdir(parents=True, exist_ok=True)
         return script
 
+    def test_native_libtest_prefix_and_required_records(self):
+        script = self.instrument('function Invoke-Native', r"""
+function cargo {
+    if ($args -contains 'windows_diagnostics') { Get-Content -LiteralPath (Join-Path $repo 'probes') }
+    $global:LASTEXITCODE = 0
+}
+""")
+        self.phase('Prepare', script=script)
+        probes = self.source / 'probes'
+        records = [{'phase': phase, 'stage': 'exit'}
+                   for phase in ('empty', 'host', 'isolated', 'denied', 'abrupt')]
+        records.extend({'phase': phase, 'stage': 'cleanup'} for phase in ('host', 'isolated'))
+        lines = ['native ' + json.dumps(record) for record in records]
+        prefix = 'test empty_output_keeps_status ... '
+        probes.write_text(prefix + '\n'.join(lines), encoding='utf-8')
+        with self.subTest(case='libtest prefix'):
+            self.assertEqual(self.phase('Native', script=script)['probes'], records)
+        for invalid in ('warning: ' + lines[0], prefix + lines[0] + ' trailing'):
+            with self.subTest(invalid=invalid):
+                probes.write_text('\n'.join([invalid, *lines[1:]]), encoding='utf-8')
+                self.phase('Native', success=False, script=script)
+        for index, record in enumerate(records):
+            if record['stage'] == 'exit' and record['phase'] != 'empty':
+                continue
+            for count in (0, 2):
+                with self.subTest(record=record, count=count):
+                    changed = lines[:index] + [lines[index]] * count + lines[index + 1:]
+                    probes.write_text('\n'.join(changed), encoding='utf-8')
+                    self.phase('Native', success=False, script=script)
+
     def test_build_uses_explicit_target(self):
         script = self.instrument('function Install-Binaries', r"""
 function cargo {
