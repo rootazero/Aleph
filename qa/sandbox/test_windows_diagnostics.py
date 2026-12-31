@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -307,7 +308,15 @@ class MatrixTests(unittest.TestCase):
         self.addCleanup(fixture.cleanup)
         root = Path(fixture.name)
         build = dict.fromkeys(('server_sha256', 'provider_sha256', 'provider_manifest_sha256'), 'a' * 64)
-        source = root / 'fixture.py'
+        qa = root / 'qa'
+        for name in ('nsh_panel_gateway.py', 'nsh_desktop_ipc_smoke.py', 'memory/graph_provider_lifecycle.py',
+                     'channels/webhook_provider_lifecycle.py', 'sandbox/shell_interaction.py',
+                     'sandbox/gateway_shell_interaction.py', 'sandbox/gateway_execution.py',
+                     'sandbox/gateway_startup.py', 'sandbox/interaction_fixture.py', 'sandbox/policy_evidence.py',
+                     'sandbox/release_lifecycle.py', 'sandbox/shell_security_native.py'):
+            (qa / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(SCRIPT.parents[1] / name, qa / name)
+        source = qa / 'sandbox/fixture.py'
         source.write_text(f'data = {self.fixture()!r}\nbuild = {build!r}\n' + r'''
 from types import SimpleNamespace
 import nsh_desktop_ipc_smoke as desktop
@@ -376,3 +385,78 @@ panel._policy_turn = turn
             self.assertEqual((out / 'Input.exit').read_text(), '7')
             self.assertEqual((out / 'Full.exit').read_text(), '0')
             self.assertEqual((out / 'metadata.json').read_bytes(), b'{}')
+
+    @unittest.skipUnless(sys.platform == 'win32', 'requires Windows process counters')
+    def test_observe_uses_selected_qa_helpers_without_roundtrip(self):
+        import windows_matrix as matrix
+        QA.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=QA) as folder:
+            for version in ('baseline', 'candidate'):
+                root = Path(folder) / version
+                sandbox = root / 'qa/sandbox'
+                sandbox.mkdir(parents=True)
+                source = sandbox / 'shell_interaction.py'
+                marker = f'VERSION = {version!r}\n'
+                helpers = {
+                    'nsh_panel_gateway': (sandbox.parent / 'nsh_panel_gateway.py', '''
+async def shell_policy_turn(call, model, root, origin, tier, reason):
+    await call('chat.send', {})
+    await call('chat.history', {})
+'''),
+                    'nsh_desktop_ipc_smoke': (sandbox.parent / 'nsh_desktop_ipc_smoke.py',
+                                              'def desktop_network_listeners(pid): return 0\n'),
+                    'gateway_shell_interaction': (sandbox / 'gateway_shell_interaction.py', ''),
+                }
+                for path, text in helpers.values():
+                    path.write_text(marker + text, encoding='utf-8')
+                source.write_text(marker + '''
+import asyncio
+import nsh_panel_gateway as panel
+import nsh_desktop_ipc_smoke as desktop
+import gateway_shell_interaction as gateway
+
+def milliseconds(start, end): return (end - start) / 1e6
+async def call(method, params): pass
+
+def policy(args):
+    assert VERSION == panel.VERSION == desktop.VERSION == gateway.VERSION
+    for i in range(22):
+        asyncio.run(panel.shell_policy_turn(call, object(), i % 8, 'desktop_ipc', 'full', None))
+    for i in range(8):
+        desktop.desktop_network_listeners(i)
+    return 0
+''', encoding='utf-8')
+                process = subprocess.run([sys.executable, '-B', matrix.__file__, 'Observe', root, source,
+                                          '--source', source, '--load', 'normal'], capture_output=True, timeout=30)
+                self.assertEqual(process.returncode, 0, process.stderr)
+                metrics = json.loads((root / 'metrics.json').read_bytes())
+                self.assertEqual(len(metrics['turns']), 22)
+                self.assertEqual(len(metrics['listener_ms']), 8)
+                self.assertFalse(any('tool_ms' in row for row in metrics['turns']))
+                self.assertEqual(metrics['helper_sha256'], {name: hashlib.sha256(path.read_bytes()).hexdigest()
+                                                            for name, (path, _) in helpers.items()})
+
+    def test_full_generates_required_metadata_and_blocks_on_failure(self):
+        from unittest.mock import patch
+        import windows_verify as verify
+        QA.mkdir(parents=True, exist_ok=True)
+        for code in (0, 7):
+            with tempfile.TemporaryDirectory(dir=QA) as folder, patch.object(verify.subprocess, 'run') as execute:
+                out = Path(folder)
+                payload = b'{"packages":[],"resolve":{"nodes":[]}}'
+
+                def fake(command, **options):
+                    if command[1] == 'metadata':
+                        options['stdout'].write(payload)
+                        return subprocess.CompletedProcess(command, code)
+                    path = Path(options['env']['ALEPH_TASK9_METADATA_JSON'])
+                    self.assertEqual(path, out / 'metadata.json')
+                    self.assertTrue(path.is_file())
+                    self.assertEqual(path.read_bytes(), payload)
+                    return subprocess.CompletedProcess(command, 0)
+
+                execute.side_effect = fake
+                self.assertEqual(verify.run('Full', out, out / 'temp', None), int(bool(code)))
+                self.assertEqual(execute.call_count, 1 if code else 2)
+                self.assertEqual((out / 'Metadata.exit').read_text(), str(code))
+                self.assertEqual(json.loads((out / 'verify.json').read_bytes())['Full']['exit'], None if code else 0)

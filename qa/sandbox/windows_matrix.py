@@ -13,15 +13,14 @@ import sys
 import time
 from types import SimpleNamespace
 
-from policy_evidence import LOG, ORIGINS, RECEIPT, REFUSALS, inspect_policy
-from shell_security_native import percentile
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import nsh_desktop_ipc_smoke as desktop
-import nsh_panel_gateway as panel
-
 
 def check_matrix(data):
+    from policy_evidence import ORIGINS, REFUSALS
+    qa = str(Path(__file__).resolve().parents[1])
+    if qa not in sys.path:
+        sys.path.insert(0, qa)
+    import nsh_panel_gateway as panel
+
     try:
         rows, samples = data['turns'], data['desktop_tcp_samples']
         if (data['scope'] != 'dual_transport' or data['status'] != 'complete' or samples != [0] * 8
@@ -67,6 +66,22 @@ def peak_bytes():
 
 
 def observe(source, server, out, load):
+    # Observe runs in a fresh interpreter. Replace the driver's import directory
+    # before loading any QA modules, including transitive sandbox dependencies.
+    sandbox = source.resolve(strict=True).parent
+    qa = sandbox.parent
+    sys.path[:1] = [str(sandbox), str(qa)]
+    import nsh_desktop_ipc_smoke as desktop
+    import nsh_panel_gateway as panel
+    import gateway_shell_interaction as gateway
+
+    hashes = {}
+    for helper, directory in ((desktop, qa), (panel, qa), (gateway, sandbox)):
+        path = directory / (helper.__name__ + '.py')
+        if Path(helper.__file__).resolve() != path:
+            raise ImportError('unexpected QA helper')
+        hashes[helper.__name__] = hashlib.sha256(path.read_bytes()).hexdigest()
+
     spec = importlib.util.spec_from_file_location('measured_policy', source)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -91,8 +106,9 @@ def observe(source, server, out, load):
         start = time.perf_counter_ns()
         result = await original_turn(timed_call, model, root, origin, tier, reason, **kwargs)
         sample['turn_ms'] = module.milliseconds(start, time.perf_counter_ns())
-        if model.roundtrip_ns is not None:
-            sample['tool_ms'] = module.milliseconds(0, model.roundtrip_ns)
+        roundtrip = getattr(model, 'roundtrip_ns', None)
+        if roundtrip is not None:
+            sample['tool_ms'] = module.milliseconds(0, roundtrip)
         turns.append(sample)
         return result
 
@@ -109,16 +125,18 @@ def observe(source, server, out, load):
     try:
         return module.policy(SimpleNamespace(binary=server, out=out / 'policy', gateway_only=False,
                                              first_install=load == 'first',
-                                             startup_order=ORIGINS[::-1] if load == 'reverse' else None))
+                                             startup_order=panel.SHELL_ORIGINS[::-1] if load == 'reverse' else None))
     finally:
         panel.shell_policy_turn = original_turn
         desktop.desktop_network_listeners = original_listener
         metrics = dict(policy_ms=module.milliseconds(start, time.perf_counter_ns()), qa_peak_bytes=peak_bytes(),
-                       turns=turns, listener_ms=listeners)
+                       turns=turns, listener_ms=listeners, helper_sha256=hashes)
         (out / 'metrics.json').write_text(json.dumps(metrics), encoding='utf-8')
 
 
 def measure(source, server, out, work, load, side, expected):
+    from policy_evidence import LOG, RECEIPT, inspect_policy
+
     result = dict(id=out.name, ok=False, exit=None, expected_turns=14, expected_samples=8,
                   completed=0, samples=0, error='launch')
     try:
@@ -161,6 +179,8 @@ def measure(source, server, out, work, load, side, expected):
 
 
 def distribution(values):
+    from shell_security_native import percentile
+
     if not values:
         return dict(n=0)
     return dict(n=len(values), p50=percentile(values, .5), p95=percentile(values, .95))

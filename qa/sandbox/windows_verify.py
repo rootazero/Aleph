@@ -43,7 +43,7 @@ def run(group, out, temp, metadata):
     results = {}
     metadata = metadata or out / 'metadata.json'
     for name, command in COMMANDS.items():
-        if group not in ('All', name):
+        if group not in ('All', name) and not (group == 'Full' and name == 'Metadata'):
             continue
         prefix = out / name
         env = dict(os.environ, ALEPH_TASK9_METADATA_JSON=str(metadata))
@@ -54,7 +54,8 @@ def run(group, out, temp, metadata):
         code = None
         try:
             with log.open('xb') as stream:
-                if name == 'Audit' and (not metadata.is_file() or results.get('Metadata', {}).get('exit')):
+                if name in ('Audit', 'Full') and (not metadata.is_file() or not metadata.stat().st_size
+                                                   or ('Metadata' in results and results['Metadata']['exit'] != 0)):
                     raise ValueError('metadata unavailable')
                 if name == 'Metadata':
                     with metadata.open('xb') as output:
