@@ -148,6 +148,9 @@ def summarize_run(rows: list[dict], expected: int) -> dict:
 
 # Match the same declaration across revisions without changing the frozen scope.
 _SCOPE_RENAMES = {
+    ('interfaces/panel/modules/Chat.tsx', 'const selectedEvidence ='): 'const resolveEvidence =',
+    ('interfaces/panel/modules/chat/CanvasLibrary.tsx', '            <If when={props.feedbackSession'):
+        '            <If when={session || (props.feedbackSession && selectedShape())}>',
     ('interfaces/panel/modules/chat/SheetEditor.tsx',
      'open(key: ResourceKey): void; directory(): void; feedback?'):
         'open(key: ResourceKey): void; directory(): void; beginFeedback?',

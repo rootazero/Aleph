@@ -108,6 +108,56 @@ class AdaptiveTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, '范围符号缺失'):
                     count_scope(root, scope)
 
+    def test_chat_evidence_scope_tracks_only_the_frozen_declaration_and_its_rename(self):
+        from adaptive import HERE, read
+        name = 'interfaces/panel/modules/Chat.tsx'
+        entry = [name, 'const selectedEvidence =', 'const recentTools =']
+        self.assertIn(entry, read(HERE / 'host_scope.json')['additions'])
+        scope = {'legacy': [], 'new': [entry]}
+        with temporary() as tmp:
+            root = Path(tmp)
+            path = root / name
+            path.parent.mkdir(parents=True)
+            end = '  const recentTools = () => [];'
+            for symbol in ('selectedEvidence', 'resolveEvidence'):
+                path.write_text(f'other();\n  const {symbol} = () => {{\n    return null;\n  }};\n{end}')
+                self.assertEqual(count_scope(root, scope), {
+                    'files': {name: 3}, 'legacy': 0, 'new': 3, 'total': 3})
+            for source in (end, 'const resolveEvidence = () => null;',
+                           f'const resolveEvidenceLater = () => null;\n{end}',
+                           f'// const resolveEvidence = () => null;\n{end}',
+                           f'const other = resolveEvidence();\n{end}'):
+                path.write_text(source)
+                with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                    count_scope(root, scope)
+            other = path.with_name('Other.tsx')
+            other.write_text(f'const resolveEvidence = () => null;\n{end}')
+            with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                count_scope(root, {'legacy': [], 'new': [[other.relative_to(root).as_posix(), *entry[1:]]]})
+
+    def test_canvas_feedback_scope_tracks_only_the_frozen_condition_and_its_rename(self):
+        from adaptive import HERE, read
+        name = 'interfaces/panel/modules/chat/CanvasLibrary.tsx'
+        entry = [name, '            <If when={props.feedbackSession', '          </View>']
+        self.assertIn(entry, read(HERE / 'host_scope.json')['additions'])
+        scope = {'legacy': [], 'new': [entry]}
+        with temporary() as tmp:
+            root = Path(tmp)
+            path = root / name
+            path.parent.mkdir(parents=True)
+            original = '            <If when={props.feedbackSession && selectedShape()}>'
+            renamed = '            <If when={session || (props.feedbackSession && selectedShape())}>'
+            end = entry[2]
+            for condition in (original, renamed):
+                path.write_text(f'<View>\n{condition}\n              <Text />\n            </If>\n{end}')
+                self.assertEqual(count_scope(root, scope), {
+                    'files': {name: 3}, 'legacy': 0, 'new': 3, 'total': 3})
+            for source in (end, renamed, f'  {renamed}\n{end}',
+                           f'{renamed.replace("selectedShape()", "other()")}\n{end}'):
+                path.write_text(source)
+                with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                    count_scope(root, scope)
+
     def test_migrated_catalog_and_workspace_reads_remain_in_scope(self):
         from adaptive import HERE, read
         scope = read(HERE / 'host_scope.json')
