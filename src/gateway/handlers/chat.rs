@@ -1669,15 +1669,8 @@ pub async fn handle_history(
                                     |version| catalog.origin.admits_selection(version),
                                 );
                                 if !feedback.is_empty() {
-                                    use crate::session::store::HistoryPin;
-                                    let pin = if feedback.iter().any(|(_, pick)| pick.version == 2)
-                                    {
-                                        HistoryPin::Recovery(*cut)
-                                    } else {
-                                        HistoryPin::Retirement(cut.retirement_generation)
-                                    };
                                     feedback_page =
-                                        Some((access, (events_store.clone(), pin), feedback));
+                                        Some((access, (events_store.clone(), *cut), feedback));
                                 }
                             }
                             // Read durable row stamps before the direct-command repair below.
@@ -1867,10 +1860,9 @@ pub async fn handle_history(
                             &session_key,
                             &access,
                             history,
-                            || {
-                                for (index, selection) in feedback {
-                                    chat_messages[index].workspace_feedback = Some(selection);
-                                }
+                            feedback,
+                            |index, selection| {
+                                chat_messages[index].workspace_feedback = Some(selection);
                             },
                         )
                         .await

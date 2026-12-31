@@ -690,7 +690,7 @@ pub trait SessionEventStore: Send + Sync + 'static {
 /// `MAX(seq)` in place.
 pub type RetireGeneration = u64;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HistoryPin {
     // A later append cannot change a stamped answer.
     Retirement(RetireGeneration),
@@ -1274,17 +1274,32 @@ impl SqliteEventStore {
         id: &SessionId,
         expected: HistoryPin,
     ) -> Option<impl Sized + '_> {
+        let (guard, current) = self.try_pin_history_page(id, expected)?;
+        (current == expected).then_some(guard)
+    }
+
+    /// A later append preserves stamped rows, but invalidates exact-head evidence.
+    /// Return the surviving scope together with the lock protecting that decision.
+    pub(crate) fn try_pin_history_page(
+        &self,
+        id: &SessionId,
+        expected: HistoryPin,
+    ) -> Option<(impl Sized + '_, HistoryPin)> {
         let key = session_id_to_string(id).ok()?;
         let conn = self.conn.try_lock().ok()?;
         let generation = observation::retire_generation(&conn, &key).ok()?;
-        let valid = match expected {
-            HistoryPin::Retirement(previous) => previous == generation,
-            HistoryPin::Recovery(cut) => {
-                cut.retirement_generation == generation
-                    && observation::head_seq(&conn, &key).ok()? == cut.head
+        let current = match expected {
+            HistoryPin::Retirement(previous) if previous == generation => expected,
+            HistoryPin::Recovery(cut) if cut.retirement_generation == generation => {
+                match observation::head_seq(&conn, &key).ok()?.cmp(&cut.head) {
+                    std::cmp::Ordering::Equal => expected,
+                    std::cmp::Ordering::Greater => HistoryPin::Retirement(generation),
+                    std::cmp::Ordering::Less => return None,
+                }
             }
+            _ => return None,
         };
-        valid.then_some(conn)
+        Some((conn, current))
     }
 
     // A committed run marker, not a later lookup by display key, binds a live
@@ -7266,6 +7281,7 @@ mod tests {
         let pin = store.try_pin_history(&sid, sheet).unwrap();
         assert!(store.conn.try_lock().is_err());
         assert!(store.try_pin_history(&sid, evidence).is_none());
+        assert!(store.try_pin_history_page(&sid, evidence).is_none());
         drop(pin);
         let pin = store.try_pin_history(&sid, evidence).unwrap();
         assert!(store.conn.try_lock().is_err());
@@ -7281,12 +7297,17 @@ mod tests {
             .unwrap();
         assert!(store.try_pin_history(&sid, sheet).is_some());
         assert!(store.try_pin_history(&sid, evidence).is_none());
+        let (pin, current) = store.try_pin_history_page(&sid, evidence).unwrap();
+        assert!(current == sheet);
+        assert!(store.conn.try_lock().is_err());
+        drop(pin);
         let fresh = store.load_recovery_events(&sid).await.unwrap().cut.unwrap();
         let latest = HistoryPin::Recovery(fresh);
         assert!(store.try_pin_history(&sid, latest).is_some());
         assert_eq!(store.retire_from(&sid, 2).await.unwrap(), 1);
         assert!(store.try_pin_history(&sid, sheet).is_none());
         assert!(store.try_pin_history(&sid, latest).is_none());
+        assert!(store.try_pin_history_page(&sid, latest).is_none());
     }
 
     #[tokio::test]

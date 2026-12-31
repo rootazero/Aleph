@@ -24,9 +24,10 @@ impl TurnCatalog {
         access: &Access,
         history: (
             Arc<dyn crate::session::store::SessionEventStore>,
-            HistoryPin,
+            crate::session::replay::RecoveryCut,
         ),
-        disclose: impl FnOnce(),
+        feedback: Vec<(usize, Selection)>,
+        mut disclose: impl FnMut(usize, Selection),
     ) -> bool {
         let Ok(lease) = workbench::acquire() else {
             return false;
@@ -49,15 +50,31 @@ impl TurnCatalog {
         if self.history_selection_access(&session.meta).is_none() {
             return false;
         }
-        let authority = AnswerSheetAuthority {
-            session,
-            history: Some(history),
+        let (events, cut) = history;
+        let expected = if feedback.iter().any(|(_, pick)| pick.version == 2) {
+            HistoryPin::Recovery(cut)
+        } else {
+            HistoryPin::Retirement(cut.retirement_generation)
         };
-        let Ok(_live) = authority.try_pin(key, self.origin.user_id()) else {
+        let Some(_live) = session.try_pin_for_panel(self.origin.user_id()) else {
             return false;
         };
-        disclose();
-        true
+        let Some((_pin, current)) = events
+            .recovery_store()
+            .and_then(|db| db.try_pin_history_page(key, expected))
+        else {
+            return false;
+        };
+        let mut disclosed = false;
+        for (index, selection) in feedback {
+            if selection.version == 1
+                || (selection.version == 2 && matches!(current, HistoryPin::Recovery(_)))
+            {
+                disclose(index, selection);
+                disclosed = true;
+            }
+        }
+        disclosed
     }
 }
 
@@ -140,6 +157,11 @@ pub(in crate::gateway::handlers) async fn read_selection(
         source,
         project,
     })
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(in crate::gateway::handlers) static BEFORE_SELECTION_PIN: Arc<tokio::sync::Barrier>;
 }
 
 async fn read_from(
@@ -263,6 +285,11 @@ async fn read_from(
     })
     .await
     .map_err(unavailable)??;
+    #[cfg(test)]
+    if let Ok(barrier) = BEFORE_SELECTION_PIN.try_with(Arc::clone) {
+        barrier.wait().await;
+        barrier.wait().await;
+    }
     // SQLite may have waited. Pin membership and the exact history head at disclosure.
     lease.validate().map_err(unavailable)?;
     let _peer = origin.try_effect_guard().map_err(|_| Error::Denied)?;
@@ -317,6 +344,7 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
             Feature::WorkspaceCatalogV1,
             Feature::WorkspaceCatalogV2,
             Feature::WorkspaceSheetV1,
+            Feature::WorkspaceSelectionV2,
         ],
     )
     .await;
@@ -584,13 +612,13 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
         lease: grant.lease.lease.clone(),
         instance: instance.clone(),
     };
-    let generation = events
+    let cut = events
         .load_recovery_events(&key)
         .await
         .unwrap()
         .cut
-        .unwrap()
-        .retirement_generation;
+        .unwrap();
+    let sheet = || vec![(0, pick.clone())];
     let event_store: Arc<dyn SessionEventStore> = events.clone();
     let mut absent = meta.clone();
     absent.scope_id = None;
@@ -617,8 +645,9 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), HistoryPin::Retirement(generation)),
-                || panic!("stopped history")
+                (event_store.clone(), cut),
+                sheet(),
+                |_, _| panic!("stopped history")
             )
             .await
     );
@@ -640,23 +669,83 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), HistoryPin::Retirement(generation)),
-                || panic!("recreated history")
+                (event_store.clone(), cut),
+                sheet(),
+                |_, _| panic!("recreated history")
             )
             .await
     );
-    // A rewind can retire this page while the session and lease stay unchanged.
+    let lines: Selection = serde_json::from_value(json!({"version":2,"items":[{
+        "key":{"session":session,"kind":"surface","id":"review"},
+        "revision":"1","component":"diff","session_instance":instance,
+        "range":{"type":"lines","reference":"r","path":"src/a.rs","side":"after",
+            "owner":{"session":session,"run":"one","message":"row","call":"call"},
+            "version":"b".repeat(64),"start":2,"end":2}
+    }]}))
+    .unwrap();
+    let mixed = || vec![(1, lines.clone()), (2, pick.clone())];
+    let mut visible = Vec::new();
     assert!(
         catalog
             .with_history_selection(
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), HistoryPin::Retirement(generation)),
-                || {}
+                (event_store.clone(), cut),
+                mixed(),
+                |index, _| visible.push(index),
             )
             .await
     );
+    assert_eq!(visible, [1, 2]);
+    let later = crate::session::events::SessionEvent::RunStarted {
+        workspace_evidence: None,
+        run_id: "later".into(),
+        at: 1,
+        project_root: None,
+        envelope: None,
+        telecom_provenance: Default::default(),
+    };
+    events.append(&key, cut.head + 1, &later, 1).await.unwrap();
+    visible.clear();
+    assert!(
+        catalog
+            .with_history_selection(
+                sessions.as_ref(),
+                &key,
+                &access,
+                (event_store.clone(), cut),
+                mixed(),
+                |index, _| visible.push(index),
+            )
+            .await
+    );
+    assert_eq!(visible, [2]);
+    assert!(
+        !catalog
+            .with_history_selection(
+                sessions.as_ref(),
+                &key,
+                &access,
+                (event_store.clone(), cut),
+                vec![(1, lines.clone())],
+                |_, _| panic!("stale diff"),
+            )
+            .await
+    );
+    assert!(
+        catalog
+            .with_history_selection(
+                sessions.as_ref(),
+                &key,
+                &access,
+                (event_store.clone(), cut),
+                sheet(),
+                |index, _| assert_eq!(index, 0),
+            )
+            .await
+    );
+    // A rewind can retire this page while the session and lease stay unchanged.
     assert!(events.retire_from(&key, 1).await.unwrap() > 0);
     assert!(
         !catalog
@@ -664,18 +753,18 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), HistoryPin::Retirement(generation)),
-                || panic!("retired snapshot")
+                (event_store.clone(), cut),
+                mixed(),
+                |_, _| panic!("retired snapshot")
             )
             .await
     );
-    let generation = events
+    let cut = events
         .load_recovery_events(&key)
         .await
         .unwrap()
         .cut
-        .unwrap()
-        .retirement_generation;
+        .unwrap();
     let retired = history(Some(peer.clone()), older.clone())
         .await
         .result
@@ -689,8 +778,9 @@ async fn selection_requires_live_session_instance_and_workbench_lease() {
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), HistoryPin::Retirement(generation)),
-                || panic!("revoked history")
+                (event_store.clone(), cut),
+                mixed(),
+                |_, _| panic!("revoked history")
             )
             .await
     );

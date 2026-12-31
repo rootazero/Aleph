@@ -189,7 +189,18 @@ async fn selection_diff_requires_live_history_and_projects_only_selected_lines()
         assert!(label.contains("Untrusted, read-only diff lines"));
         assert_eq!(serde_json::from_str::<serde_json::Value>(body).unwrap(), json!([{"side":"after","path":"src/a.rs","version":"b".repeat(64),"start":2,"end":2,"values":["<new>"]}]));
         let cut = snapshot.cut.unwrap();
-        events.append(&key, cut.head+1, &super::start("later"), 7).await.unwrap();
+        use crate::gateway::handlers::workbench::selection::BEFORE_SELECTION_PIN;
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let pending = BEFORE_SELECTION_PIN.scope(barrier.clone(), read());
+        let append = async {
+            barrier.wait().await;
+            events.append(&key, cut.head+1, &super::start("later"), 7).await.unwrap();
+            barrier.wait().await;
+        };
+        let (stale, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(pending, append)
+        }).await.expect("selection did not reach the final history pin");
+        assert!(stale.is_none(), "resolved lines outlived their history head");
         assert!(events.try_pin_history(&key, HistoryPin::Recovery(cut)).is_none());
         assert!(read().await.is_some());
         peer.disconnected.cancel();
