@@ -416,18 +416,34 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
                 // guarantee for descendant processes when enabled.
                 .kill_on_drop(true);
 
-            // Cancellation kills the init process too. Keep ownership of the
-            // private drive's parent outside the job so forced exits clean up.
+            // CreateProcessW needs LOCALAPPDATA even for an empty AppContainer
+            // environment. Keep the private root outside the job so cancellation
+            // also cleans up the nested PowerShell drive.
+            let missing = |name: &str| {
+                !env.iter()
+                    .any(|(key, value)| key.eq_ignore_ascii_case(name) && !value.is_empty())
+            };
+            let needs_local = missing("LOCALAPPDATA");
+            let pwsh = super::is_pwsh(program);
             let _temp_parent = if self.options.use_app_container
                 && profile.windows_init_policy.is_some()
-                && super::is_pwsh(program)
+                && (pwsh || needs_local)
             {
                 let parent = tempfile::tempdir().map_err(|e| {
                     SandboxError::ExecutionFailed(format!(
                         "cannot prepare private temporary root: {e}"
                     ))
                 })?;
-                cmd.env("TEMP", parent.path()).env("TMP", parent.path());
+                if pwsh {
+                    cmd.env("TEMP", parent.path()).env("TMP", parent.path());
+                    // Without a profile, pwsh can start in FullLanguage mode.
+                    if missing("USERPROFILE") {
+                        cmd.env("USERPROFILE", parent.path());
+                    }
+                }
+                if needs_local {
+                    cmd.env("LOCALAPPDATA", parent.path());
+                }
                 Some(parent)
             } else {
                 None
