@@ -267,6 +267,41 @@ class MatrixTests(unittest.TestCase):
                     live_changes={o: [row(o, 'full', r) for r in ('live', None)] for o in origins},
                     approval_checks={o: [row(o, 'ask', r, True) for r in (None, 'restored')] for o in origins})
 
+    def test_matrix_uses_equal_private_short_temp_paths(self):
+        from unittest.mock import patch
+        import windows_matrix as matrix
+
+        paths = []
+
+        def observe(command, *, env, **options):
+            self.assertEqual(env['TEMP'], env['TMP'])
+            self.assertEqual(env['TEMP'], env['TMPDIR'])
+            directory = Path(env['TEMP'])
+            self.assertTrue(directory.is_dir())
+            paths.append(directory)
+            raise OSError('controlled launch failure')
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(matrix.subprocess, 'run', observe):
+            root = Path(directory)
+            work = root / ('policy-' + 'a' * 32)
+            work.mkdir()
+            out = root / 'evidence'
+            out.mkdir()
+            (out / 'installation.json').write_text(json.dumps(dict(server='s', provider='p', manifest='m')))
+            schedule = [('first', side, 1) for side in ('baseline', 'candidate')]
+            with patch.object(matrix, 'schedule', return_value=schedule):
+                self.assertEqual(matrix.matrix('Compare', out, work, Path(__file__)), 1)
+            for index, (_, side, _) in enumerate(schedule, 1):
+                name = f'{index:02}-first-{side}-1'
+                self.assertEqual(paths[index - 1].parent, root)
+                self.assertFalse(paths[index - 1].exists())
+                self.assertTrue((out / name / 'process.log').exists())
+            self.assertNotEqual(*paths)
+            self.assertEqual(len(str(paths[0])), len(str(paths[1])))
+            old_suffix = len(str((work / name).relative_to(root))) + 1
+            new_suffix = len(paths[1].name) + 1
+            self.assertLessEqual(270 - old_suffix + new_suffix, 219)
+
     def test_matrix_is_not_a_retry_sum(self):
         from windows_matrix import check_matrix
         turns, samples, denied_effects = check_matrix(self.fixture())

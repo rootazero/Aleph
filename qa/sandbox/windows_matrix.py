@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 from types import SimpleNamespace
 
@@ -134,21 +135,21 @@ def observe(source, server, out, load):
         (out / 'metrics.json').write_text(json.dumps(metrics), encoding='utf-8')
 
 
-def measure(source, server, out, work, load, side, expected):
+def measure(source, server, out, work_root, load, side, expected):
     from policy_evidence import LOG, RECEIPT, inspect_policy
 
     result = dict(id=out.name, ok=False, exit=None, expected_turns=14, expected_samples=8,
                   completed=0, samples=0, error='launch')
     try:
         out.mkdir()
-        if work != out:
-            work.mkdir()
-        env = dict(os.environ, TEMP=str(work), TMP=str(work), TMPDIR=str(work))
         command = [sys.executable, '-B', __file__, 'Observe', out, server, '--source', source, '--load', load]
-        with (out / 'process.log').open('xb') as log:
-            code = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
-        result['exit'] = code
-        (out / 'process.exit').write_text(str(code), encoding='ascii')
+        # Keep both sides' absolute approval commands short without shortening evidence paths.
+        with tempfile.TemporaryDirectory(prefix='p', dir=work_root) as work:
+            env = dict(os.environ, TEMP=work, TMP=work, TMPDIR=work)
+            with (out / 'process.log').open('xb') as log:
+                code = subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
+            result['exit'] = code
+            (out / 'process.exit').write_text(str(code), encoding='ascii')
         result['error'] = 'receipt'
         policy = out / 'policy'
         if side == 'candidate':
@@ -228,7 +229,7 @@ def matrix(phase, out, work, baseline):
         names = [f'{index:02}-{load}-{side}-{i + 1}' for i in range(width)]
         start = time.monotonic()
         with ThreadPoolExecutor(max_workers=width) as pool:
-            jobs = [pool.submit(measure, source, server, out / name, work / name, load, side, expected) for name in names]
+            jobs = [pool.submit(measure, source, server, out / name, work.parent, load, side, expected) for name in names]
             runs = [job.result() for job in jobs]
         batches.append(dict(load=load, side=side, runs=runs, seconds=time.monotonic() - start,
                             source_sha256=hashlib.sha256(source.read_bytes()).hexdigest()))

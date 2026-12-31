@@ -610,6 +610,63 @@ class ModelFixtureTests(unittest.IsolatedAsyncioTestCase):
                         process.kill()
                         await process.wait()
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows PowerShell approval fixture')
+    async def test_windows_policy_approval_command_budget(self):
+        from gateway_shell_interaction import GitDialogueModel
+        from nsh_panel_gateway import shell_policy_turn
+        from policy_evidence import _exception_code
+
+        class Approved(Exception):
+            pass
+
+        model = GitDialogueModel()
+        commands = []
+
+        async def call(method, params):
+            if method == 'chat.send':
+                commands.append(model.arguments['cmd'])
+                return {'session_key': 's', 'run_id': 'r'}
+            if method == 'exec.approvals.pending':
+                display = 'bash: ' + commands[-1]
+                if defect == 'truncated':
+                    display = display[:-1] + '…'
+                if defect == 'different':
+                    display = display.replace('observed', 'modified')
+                decisions = ['allow-once', 'deny']
+                if defect == 'extra':
+                    decisions.append('allow-always')
+                return {'pending': [{'record': dict(command=display, session_key='s', id='a',
+                                                    allowed_decisions=decisions)}]}
+            self.assertEqual(method, 'exec.approval.resolve')
+            self.assertEqual(params, {'id': 'a', 'decision': 'allow-once'})
+            raise Approved
+
+        async def turn(root):
+            await shell_policy_turn(call, model, root, 'desktop_ipc', 'ask', None, approve_fixture=True)
+
+        defect = None
+        # The matrix replaces a 61-character suffix with 10, reducing 270 to 219.
+        for old_length in (208, 219, 235):
+            root = Path('D:/') / ('x' * (old_length - 126))
+            workspace = root / 'home/.aleph/workspaces/main'
+            old_path = workspace / ('shell-qa-' + 'a' * 32 + '.txt')
+            self.assertEqual(len(f"bash: Add-Content -Value observed -LiteralPath '{old_path}'"), old_length)
+            with self.assertRaises(Approved):
+                await turn(root)
+            self.assertLessEqual(len(commands[-1]), 200)
+            marker = Path(commands[-1].split("'")[1])
+            self.assertEqual(marker.parent, workspace)
+            self.assertEqual(commands[-1], f"Add-Content -Value observed -LiteralPath '{marker}'")
+        self.assertEqual(len(commands[-1]), 200)
+        for defect in ('truncated', 'different', 'extra'):
+            with self.assertRaisesRegex(RuntimeError, 'shell_policy_unexpected_approval'):
+                await turn(root)
+        self.assertEqual(len(set(commands)), len(commands))
+        with self.assertRaisesRegex(RuntimeError, 'shell_policy_command_too_long') as failure:
+            await turn(root.with_name(root.name + 'x'))
+        self.assertEqual(_exception_code(failure.exception), 'shell_policy_command_too_long')
+        self.assertEqual(len(commands), 6)
+
     async def test_pending_approval_must_not_survive_restoration(self):
         from gateway_shell_interaction import GitDialogueModel
         from nsh_panel_gateway import shell_policy_turn

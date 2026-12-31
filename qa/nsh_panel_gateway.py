@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import signal
 import socket
 import subprocess
@@ -98,13 +99,18 @@ async def shell_policy_turn(call, model, root, origin, tier, denied_by, *, appro
 
 
 async def _policy_turn(call, model, root, origin, tier, denied_by, approve_fixture, attempt):
-    marker = f'shell-qa-{uuid.uuid4().hex}.txt'
-    expected = root / 'home/.aleph/workspaces/main' / marker if os.name == 'nt' else root / marker
     if os.name == 'nt':
         # AppContainer can expose a different PowerShell drive from the process cwd.
-        location = str(expected).replace("'", "''")
+        marker = secrets.token_urlsafe(9) + '.txt'
+        expected = root / 'home/.aleph/workspaces/main' / marker
+        location = str(expected.absolute()).replace("'", "''")
         cmd = f"Add-Content -Value observed -LiteralPath '{location}'"
+        # Match MAX_SUMMARY_CHARS in exec_approval/action.rs before arming the model.
+        if tier == 'ask' and len(cmd) > 200:
+            raise RuntimeError('shell_policy_command_too_long')
     else:
+        marker = f'shell-qa-{uuid.uuid4().hex}.txt'
+        expected = root / marker
         cmd = f'echo observed >> {marker}'
     message, future = model.arm({'cmd': cmd})
     if denied_by == 'ingress':
