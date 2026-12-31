@@ -1,5 +1,5 @@
 import { reviewAllowed } from "./codeReview";
-import type { ResultLink } from "./workspaceReferences";
+import type { ResultLink, SelectionFeedback, LineRange } from "./workspaceReferences";
 import { trendValues, type ReadCells, type Trend } from "./GridTrend";
 import { readSheet, sheetAvailable } from "./workbenchDraft";
 import { resolveMessage, type MessageRef, type Translator } from "../../i18n";
@@ -150,7 +150,7 @@ export function catalogMemory(sdk: PanelSdk, session: string, project: string | 
 }
 
 export type CompositionOrigin = { key: Key; unavailable(revision?: string): void };
-type PanelProps = { reviewInstance?(): string | undefined; splitAt(width: number): boolean; openResult(link: ResultLink & { composition: CompositionOrigin }): void; setTitle?(read: () => string): void; interact?(): void; catalog?: CatalogRead; project?: string; t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
+type PanelProps = { feedback?(feedback: SelectionFeedback): void; reviewInstance?(): string | undefined; splitAt(width: number): boolean; openResult(link: ResultLink & { composition: CompositionOrigin }): void; setTitle?(read: () => string): void; interact?(): void; catalog?: CatalogRead; project?: string; t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
   modelOverride(): CatalogSend["model_override"];
   agentBinding?(): CatalogSend["binding"];
   send(request: CatalogSend, recovery: boolean): Promise<string> };
@@ -231,6 +231,17 @@ function CatalogEditor(props: { panel: PanelProps; id: string; evidenceInstance?
     v.permissions?.includes("workbench.apply") && v.permissions.includes("workbench.review"));
   // Each surface notification requires a new instance check, even at the same revision.
   const queryAccess = signal<{ pending: boolean; instance?: string; revision?: string }>({ pending: true });
+  function lineFeedback() {
+    const read = state();
+    const ready = () => read && read === state() && evidenceInstance && evidenceInstance === read.session_instance &&
+      sdk.connection().workspace_selection_v2 === true && writable() && !queryAccess().pending &&
+      !pending() && !conflict() && !unknown() && !sending() && !draft()?.dirty() && !draft()?.busy();
+    if (!read || !ready() || !props.panel.feedback) return;
+    return (selection: LineRange, summary: string) => {
+      if (ready()) props.panel.feedback?.({ ref: { key, revision: read.document.revision, selection },
+        instance: read.session_instance, summary, note: "" });
+    };
+  }
   function invalidateQueries(read: CatalogRead | null, event?: Change) {
     queryAccess.update(access => {
       const instance = read?.session_instance ?? access.instance;
@@ -671,7 +682,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string; evidenceInstance?
       <PanelAction label={props.panel.t("chat.panel.catalog_allow")} disabled={sdk.chatSendPending(session)} onPress={allowNew} /></If>
     <If when={draft()}>{d => <View class="gap-2">
       <If when={!writable()}><Text class="text-muted-foreground">{props.panel.t("chat.panel.sheet_editor_read_only")}</Text></If>
-      <CatalogView evidenceSession={current() && !queryAccess().pending && state()?.session_instance ? session : undefined}
+      <CatalogView lineFeedback={lineFeedback()} evidenceSession={current() && !queryAccess().pending && state()?.session_instance ? session : undefined}
         splitAt={props.panel.splitAt} sourceAvailable={sourceAvailable} openSource={queryAccess().pending ? undefined : openSource} marketVersion={JSON.stringify([state()!.session_instance, state()!.document.revision, tradeAvailable()])}
         sheetVersion={JSON.stringify([state()!.session_instance, key, state()!.document.revision])}
         readCells={sheetsAvailable() && !queryAccess().pending ? readCells : undefined}

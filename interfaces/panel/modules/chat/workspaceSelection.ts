@@ -1,3 +1,5 @@
+import { completeOwner } from "./workspaceReferences";
+import { isRevision } from "./workspaceReads";
 import type { PanelSdk } from "../../shell/sdk";
 import type { DraftFile } from "./draftAttachments";
 import type { Grid } from "./workbenchDraft";
@@ -64,32 +66,47 @@ export function includesRange(grid: Axes, range: CellRange) {
 
 export const isSheetSelection = (entry: DraftFile) => "selection" in entry && entry.selection.ref.key.kind === "sheet";
 
-export function sheetFeedback(files: DraftFile[], text: string, session: string | null, owner?: string | null) {
+export const isLineSelection = (entry: DraftFile) => "selection" in entry && entry.selection.ref.key.kind === "surface";
+export const isWorkspaceSelection = (entry: DraftFile) => isSheetSelection(entry) || isLineSelection(entry);
+
+export function workspaceFeedback(files: DraftFile[], text: string, session: string | null, owner?: string | null) {
   if (!session || !owner || !files.length || files.length > 8 || !text.trim() || text.trimStart().startsWith("/")) return;
+  const version = isLineSelection(files[0]) ? 2 : 1;
   let remaining = 256, instance: string | undefined;
   const items = [];
   for (const file of files) {
     if (!("selection" in file) || file.owner !== owner) return;
     const { ref, instance: session_instance } = file.selection;
     const { key, revision, selection: range } = ref;
-    if (!session_instance || (instance && instance !== session_instance) || key.session !== session || key.kind !== "sheet" ||
-        !("type" in range) || range.type !== "cells" || !validIds(range.rows) || !validIds(range.columns)) return;
+    if (!session_instance || (instance && instance !== session_instance) || key.session !== session || !("type" in range)) return;
     instance = session_instance;
-    remaining -= range.rows.length * range.columns.length;
+    const locator = { key: { session, kind: key.kind, id: key.id }, revision, session_instance };
+    if (version === 1 && key.kind === "sheet" && range.type === "cells") {
+      if (!validIds(range.rows) || !validIds(range.columns)) return;
+      remaining -= range.rows.length * range.columns.length;
+      items.push({ ...locator, component: "grid", range: { type: "cells", rows: range.rows, columns: range.columns } });
+    } else if (version === 2 && key.kind === "surface" && range.type === "lines") {
+      const { owner, path, side, start, end, reference, version } = range;
+      if (!isRevision(revision) || revision === "0" || !key.id.trim() || !session_instance.trim() || !completeOwner(owner) || owner.session !== session ||
+          !reference.trim() || !path.trim() || !/^[a-f0-9]{64}$/.test(version) || (side !== "before" && side !== "after") ||
+          !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start <= 0 || start > end || end > 0xffffffff) return;
+      remaining -= end - start + 1;
+      const { run, message, call } = owner;
+      items.push({ ...locator, component: "diff", range: { type: "lines", reference, owner: { session, run, message, call }, path, side, version, start, end } });
+    } else return;
     if (remaining < 0) return;
-    items.push({ key: { session, kind: key.kind, id: key.id }, revision, session_instance, component: "grid",
-      range: { type: "cells", rows: range.rows, columns: range.columns } });
   }
-  return { type: "workspace_feedback", text, selection: { version: 1, items } };
+  return { type: "workspace_feedback", text, selection: { version, items } };
 }
 
-export function watchSheetRevisions(sdk: PanelSdk, feedback: NonNullable<ReturnType<typeof sheetFeedback>>) {
+export function watchSelectionRevisions(sdk: PanelSdk, feedback: NonNullable<ReturnType<typeof workspaceFeedback>>) {
   let changed = false;
   const release = sdk.on("workbench.changed", ({ topic, data }) => {
     const event = data as { kind?: string; session_key?: string; id?: string; revision?: string } | null;
-    if (topic !== "workbench.changed" || event?.kind !== "sheet") return;
-    if (feedback.selection.items.some(({ key, revision }) => key.session === event.session_key &&
-        key.id === event.id && revision !== event.revision)) changed = true;
+    if (topic !== "workbench.changed" || !event) return;
+    if (feedback.selection.items.some(({ key, revision, range }) => key.session === event.session_key &&
+        ((key.kind === event.kind && key.id === event.id && (key.kind === "surface" || revision !== event.revision)) ||
+          (range.owner && event.kind === "evidence" && event.id === range.owner.message)))) changed = true;
   });
   return { changed: () => changed, release };
 }

@@ -1307,16 +1307,21 @@ export type Args = {
   "chat.panel.edit_draft": undefined;
   "chat.panel.element_screenshot": undefined;
   "chat.panel.empty": undefined;
+  "chat.panel.evidence_after": { "line": string };
+  "chat.panel.evidence_before": { "line": string };
   "chat.panel.evidence_changed": undefined;
   "chat.panel.evidence_create_updated": undefined;
   "chat.panel.evidence_exited": { "code": string };
+  "chat.panel.evidence_extend": undefined;
   "chat.panel.evidence_failed": undefined;
   "chat.panel.evidence_missing": undefined;
   "chat.panel.evidence_missing_exit": undefined;
   "chat.panel.evidence_not_run": undefined;
+  "chat.panel.evidence_separate": undefined;
   "chat.panel.evidence_signal": { "signal": string };
   "chat.panel.evidence_timeout": undefined;
   "chat.panel.evidence_truncated": undefined;
+  "chat.panel.evidence_unsupported": undefined;
   "chat.panel.explored_calls": { "count": number };
   "chat.panel.export_markdown": undefined;
   "chat.panel.export_unconfirmed": undefined;
@@ -14396,6 +14401,20 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "暂无消息";
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.evidence_after":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "line") || typeof args["line"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select after line " + String(args["line"]);
+          case "zh-Hans": return "选择变更后第 " + String(args["line"]) + " 行";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.evidence_before":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "line") || typeof args["line"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select before line " + String(args["line"]);
+          case "zh-Hans": return "选择变更前第 " + String(args["line"]) + " 行";
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.evidence_changed":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -14415,6 +14434,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Process exited with code " + String(args["code"]);
           case "zh-Hans": return "进程退出码 " + String(args["code"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.evidence_extend":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Select a second line on the same side to extend the range.";
+          case "zh-Hans": return "再选择同一侧的另一行即可扩展选区。";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.evidence_failed":
@@ -14445,6 +14471,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "未执行";
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.evidence_separate":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Send diff selections on their own with a message. Your draft and attachments were kept.";
+          case "zh-Hans": return "请将差异选区和说明单独发送。草稿和附件已保留。";
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.evidence_signal":
         if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "signal") || typeof args["signal"] !== "string") throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -14464,6 +14497,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Output truncated or incomplete";
           case "zh-Hans": return "输出已截断或未完整取得";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.evidence_unsupported":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This service does not support diff selections. Your draft was kept. Remove the selection to send the message.";
+          case "zh-Hans": return "此服务不支持差异选区。草稿已保留，移除选区后可发送消息。";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.explored_calls":

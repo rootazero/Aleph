@@ -5,7 +5,14 @@ import { PanelAction, PanelSection } from "../../ui";
 type Span = { text: string; emphasis: boolean };
 type Line = { old_no: number | null; new_no: number | null; tag: "add" | "del" | "ctx"; spans: Span[] };
 type Pair = { old: Line | null; new: Line | null };
+export type LinePicker = {
+  selected(side: "before" | "after", line: number): boolean;
+  pick(side: "before" | "after", line: number): void;
+  summary(): string | undefined;
+  attach(): void;
+};
 export type Change = {
+  picker?: LinePicker;
   path: string;
   label: string;
   unavailable: string | null;
@@ -21,7 +28,16 @@ const gutterColor = () => token("tr-diff-gutter") || token("muted-foreground");
 
 const emphasisClass = "font-bold underline";
 
-function DiffLine(props: { line: Line; side?: "old" | "new" }) {
+function Gutter(props: { side: "before" | "after"; number: number | null; picker?: LinePicker; t?: Translator }) {
+  const label = () => props.t?.(props.side === "before" ? "chat.panel.evidence_before" : "chat.panel.evidence_after", { line: String(props.number) });
+  return <If when={props.picker && props.number} else={<Text class="min-w-9 shrink-0 text-right font-mono" style={{ color: gutterColor() }}>{props.number ?? ""}</Text>}>
+    <PanelAction class="min-w-9 shrink-0" tone={props.picker?.selected(props.side, props.number!) ? "primary" : "quiet"}
+      accessibilityLabel={label()} selected={props.picker?.selected(props.side, props.number!)}
+      onPress={() => props.picker?.pick(props.side, props.number!)} label={String(props.number)} />
+  </If>;
+}
+
+function DiffLine(props: { line: Line; side?: "old" | "new"; picker?: LinePicker; t?: Translator }) {
   const role = () => lineRole[props.line.tag];
   const ink = () => token(role()) || token("foreground");
   const background = () => {
@@ -31,10 +47,10 @@ function DiffLine(props: { line: Line; side?: "old" | "new" }) {
   return <View class="min-w-0 flex-1 flex-row items-start gap-1 px-1"
     style={{ backgroundColor: background() }}>
     <If when={props.side !== "new"}>
-      <Text class="min-w-9 shrink-0 text-right font-mono" style={{ color: gutterColor() }}>{props.line.old_no ?? ""}</Text>
+      <Gutter side="before" number={props.line.old_no} picker={props.picker} t={props.t} />
     </If>
     <If when={props.side !== "old"}>
-      <Text class="min-w-9 shrink-0 text-right font-mono" style={{ color: gutterColor() }}>{props.line.new_no ?? ""}</Text>
+      <Gutter side="after" number={props.line.new_no} picker={props.picker} t={props.t} />
     </If>
     <Text class="w-3 shrink-0 font-mono" style={{ color: ink() }}>{marker[props.line.tag]}</Text>
     <Text class="min-w-0 flex-1 font-mono" style={{ color: ink() }}>{props.line.spans.map((span) => (
@@ -66,7 +82,7 @@ export function Diff(props: { t: Translator; source: DiffSource; callKey: () => 
             <If when={!change().unavailable && !change().lines.length && !change().pairs.length}>
               <Text class="text-muted-foreground">{props.t("transcript.panel.no_changed_lines")}</Text>
             </If>
-            <Each of={change().lines}>{(line) => <DiffLine line={line()} />}</Each>
+            <Each of={change().lines}>{(line) => <DiffLine picker={change().picker} t={props.t} line={line()} />}</Each>
             <If when={change().pairs.length > 0}>
               <View class="flex-row gap-2">
                 <Text class="min-w-0 flex-1 text-muted-foreground">{props.t("transcript.panel.before")}</Text>
@@ -76,13 +92,17 @@ export function Diff(props: { t: Translator; source: DiffSource; callKey: () => 
             <Each of={change().pairs}>
               {(pair) => <View class="flex-row gap-2">
                 <If when={pair().old} else={<View class="min-w-0 flex-1" />}>
-                  {(line) => <DiffLine line={line()} side="old" />}
+                  {(line) => <DiffLine picker={change().picker} t={props.t} line={line()} side="old" />}
                 </If>
                 <If when={pair().new} else={<View class="min-w-0 flex-1" />}>
-                  {(line) => <DiffLine line={line()} side="new" />}
+                  {(line) => <DiffLine picker={change().picker} t={props.t} line={line()} side="new" />}
                 </If>
               </View>}
             </Each>
+            <If when={change().picker?.summary()}>{summary => <View class="gap-1">
+              <Text>{summary()}</Text><Text class="text-muted-foreground">{props.t("chat.panel.evidence_extend")}</Text>
+              <PanelAction label={props.t("chat.panel.sheet_editor_return_selection_to_chat")} onPress={() => change().picker?.attach()} />
+            </View>}</If>
             <If when={change().hidden > 0}>
               <Text class="text-muted-foreground">
                 {props.t("transcript.panel.more_lines", { count: change().hidden })}{change().hiddenHunks ? " · " + props.t("transcript.panel.hidden_hunks", { count: change().hiddenHunks }) : ""}

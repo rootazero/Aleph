@@ -1,9 +1,10 @@
-import { includesRange, isSheetSelection, sheetFeedback, watchSheetRevisions } from "./chat/workspaceSelection";
+import { includesRange, isLineSelection, isWorkspaceSelection, workspaceFeedback, watchSelectionRevisions } from "./chat/workspaceSelection";
 import { receiptMessage, type ReceiptFields, MessageError, terminationReason, type MessageRef, type Translator } from "../i18n";
 import { TradePanel } from "./chat/TradePanel";
 import { readSheet, type CatalogSend, sheetAvailable } from "./chat/workbenchDraft";
 import { reviewAllowed, reviewKey, reviewSlot, type CodeReference } from "./chat/codeReview";
-import { CatalogPanel, catalogMemory } from "./chat/CatalogView";
+import { currentLines } from "./chat/WorkspaceComposition";
+import { CatalogPanel, catalogMemory, readCatalog } from "./chat/CatalogView";
 import { matchesAnswer, type AnswerSheets } from "./chat/AnswerSheets";
 import { SheetPane } from "./chat/SheetEditor";
 // Core owns committed history. Rust folds authorized live presentation into
@@ -1907,16 +1908,25 @@ export function Chat(props: {
     }
   }
 
+  function lineOwner() {
+    const owner = resultOwner(), instance = reviewInstance();
+    return owner && instance && sdk.connection().workspace_selection_v2 === true && workbench.available("catalog") &&
+      sessionReady() && !historyFailed() && !recovering() ? JSON.stringify([owner, sdk.catalogGrantGeneration(), instance]) : null;
+  }
+  function feedbackGrant(files: DraftFile[]) {
+    return files.some(isLineSelection) ? lineOwner() : workbench.available("sheet") ? sheetOwner() : null;
+  }
   function returnSelection({ ref, summary, instance, note }: SelectionFeedback) {
-    const owner = ref.key.kind === "sheet" ? sheetOwner() : resultOwner();
-    if (!owner || ref.key.session !== sessionKey() || visibleWorkspace() !== ref.key.kind || composing() || sending() ||
-        !sameResource(workbench.resource()?.key, ref.key) || (instance && workbench.loaded()?.sheet?.instance() !== instance) ||
+    const lines = ref.key.kind === "surface";
+    const owner = lines ? lineOwner() : ref.key.kind === "sheet" ? sheetOwner() : resultOwner();
+    if (!owner || ref.key.session !== sessionKey() || visibleWorkspace() !== (lines ? "catalog" : ref.key.kind) || composing() || sending() ||
+        !sameResource(workbench.resource()?.key, ref.key) || (lines ? reviewInstance() !== instance : instance && workbench.loaded()?.sheet?.instance() !== instance) ||
         !attachments.addSelection({ ref, instance, summary }, owner)) {
       notice.set({ key: "workbench.panel.cannot_attach_feedback_to_the_current_draft", args: undefined });
       return;
     }
     draft.set(appendFeedback(draft(), note));
-    if (ref.key.kind === "sheet") workbench.returnToComposer();
+    if (lines || ref.key.kind === "sheet") workbench.returnToComposer();
     else workbench.close();
   }
 
@@ -1936,9 +1946,16 @@ export function Chat(props: {
     if (!("selection" in entry)) return true;
     const { ref, instance } = entry.selection;
     const { key, revision, selection } = ref;
-    if (entry.owner !== (key.kind === "sheet" ? sheetOwner() : resultOwner()) || key.session !== sessionKey()) return false;
+    if (key.session !== sessionKey() || entry.owner !== (key.kind === "surface" ? lineOwner() : key.kind === "sheet" ? sheetOwner() : resultOwner())) return false;
     try {
-      if (key.kind === "sheet" && "type" in selection && instance && workbench.available("sheet")) {
+      if (key.kind === "surface" && "type" in selection && selection.type === "lines" && instance && instance === reviewInstance()) {
+        const project = workbench.scope()?.project;
+        if (catalogMemory(sdk, key.session, project, key.id)?.evidenceInstance !== instance) return false;
+        const read = await readCatalog(sdk, { ...key, kind: "surface" }, project);
+        return entry.owner === lineOwner() && read.session_instance === instance && read.document.revision === revision &&
+          read.can_edit === true && currentLines(read, selection);
+      }
+      if (key.kind === "sheet" && "type" in selection && selection.type === "cells" && instance && workbench.available("sheet")) {
         const result = await readSheet(sdk, { ...key, kind: "sheet" }, "editor");
         const grid = result.document.body;
         return entry.owner === sheetOwner() && workbench.available("sheet") && result.session_instance === instance &&
@@ -2021,7 +2038,7 @@ export function Chat(props: {
   }
   const recoverCatalogSend = (request: CatalogSend) =>
     recoverStructuredSend(catalogParams(request), request.binding ?? null, "catalog_recovery");
-  const feedbackMatches = (request: FeedbackRequest) => request.owner === sheetOwner() && workbench.available("sheet") &&
+  const feedbackMatches = (request: FeedbackRequest) => request.owner === feedbackGrant(request.files) &&
     request.binding?.revision === binding()?.revision && request.binding?.agent_id === binding()?.agent_id;
   const feedbackLookup = () => {
     const request = sdk.feedbackRequest(sessionKey());
@@ -2049,14 +2066,16 @@ export function Chat(props: {
     if (queueMode ? !key || !canQueue() : !canSend()) return "refused";
     const originalFiles = attachments.files();
     const submittedFiles = preserveDraft ? [] : [...attachments.files()];
-    const sheet = !canvasAttachments && submittedFiles.some(isSheetSelection);
-    const owner = sheet ? sheetOwner() : undefined;
-    const feedback = sheet && sheetFeedback(submittedFiles, text, key, owner);
-    if (sheet && (text !== draft() || queueMode || taskId || !submittedFiles.every(isSheetSelection) || text.trimStart().startsWith("/"))) {
-      notice.set({ key: "workbench.panel.selection_separate", args: undefined });
+    const selection = !canvasAttachments && submittedFiles.some(isWorkspaceSelection);
+    const lines = submittedFiles.some(isLineSelection);
+    const owner = selection ? feedbackGrant(submittedFiles) : undefined;
+    const feedback = selection && workspaceFeedback(submittedFiles, text, key, owner);
+    if (selection && (text !== draft() || queueMode || taskId || text.trimStart().startsWith("/") ||
+        !submittedFiles.every(file => isWorkspaceSelection(file) && lines === isLineSelection(file)))) {
+      notice.set({ key: lines ? "chat.panel.evidence_separate" : "workbench.panel.selection_separate", args: undefined });
       return "refused";
     }
-    if (sheet && (!feedback || !workbench.available("sheet"))) {
+    if (selection && !feedback) {
       notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
       return "refused";
     }
@@ -2111,13 +2130,13 @@ export function Chat(props: {
     if (canvasAttachments) {
       if (canvasAttachments.length) params.attachments = canvasAttachments;
     } else if (submittedFiles.length) {
-      const revisions = feedback ? watchSheetRevisions(sdk, feedback) : undefined;
+      const revisions = feedback ? watchSelectionRevisions(sdk, feedback) : undefined;
       try {
         const directoryUnchanged = directory.guardSubmission();
         for (const file of submittedFiles) {
           if ("selection" in file && !await currentSelection(file)) {
             if (!sendIsStale() && originalFiles === attachments.files()) {
-              if (!sheet) attachments.remove(file.id);
+              if (!selection) attachments.remove(file.id);
               notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
             }
             lease.finish("refused");
@@ -2142,7 +2161,7 @@ export function Chat(props: {
           return "refused";
         }
         if (feedback) {
-          if (revisions?.changed() || owner !== sheetOwner() || !workbench.available("sheet") || targetBlocked() ||
+          if (revisions?.changed() || owner !== feedbackGrant(submittedFiles) || targetBlocked() ||
               submittedBinding?.revision !== binding()?.revision || submittedBinding?.agent_id !== binding()?.agent_id ||
               room !== roomProjectId() || composing()) {
             lease.finish("refused");
@@ -2253,7 +2272,7 @@ export function Chat(props: {
       if (!queueMode) apply(model.resolveSend(key ?? "", null, Date.now()) as Patch);
       if (failure instanceof RpcError && failure.code !== HOST_UNAVAILABLE) {
         if (feedback && failure.code === -32602 && failure.message === "Invalid params: invalid type: map, expected a string") {
-          notice.set({ key: "workbench.panel.selection_unsupported", args: undefined });
+          notice.set({ key: lines ? "chat.panel.evidence_unsupported" : "workbench.panel.selection_unsupported", args: undefined });
           return "refused";
         }
         if (feedback && selectionDenied(failure)) {
@@ -2527,7 +2546,7 @@ export function Chat(props: {
   const send = async (insert?: "force_insert") => {
     if (targetBlocked() || actionPending || !sdk.active() || composing() || thinking.open() || thinking.busy()) return;
     const input = draft();
-    if (attachments.files().some(isSheetSelection)) return sendDraftMessage(input, insert);
+    if (attachments.files().some(isWorkspaceSelection)) return sendDraftMessage(input, insert);
     providers.set(null);
     const thinkingCommand = /^\/(thinking|think)(?:\s+(.+))?$/is.exec(input.trim());
     if (thinkingCommand) {
@@ -4123,7 +4142,7 @@ export function Chat(props: {
       </View>
       </PanelBleed>} render={{
         context: () => contextPanel(),
-        catalog: () => <CatalogPanel reviewInstance={reviewInstance} splitAt={diff.splitAt} openResult={workbench.openResult} setTitle={workbench.editorTitle.set} interact={workbench.interact} t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
+        catalog: () => <CatalogPanel feedback={returnSelection} reviewInstance={reviewInstance} splitAt={diff.splitAt} openResult={workbench.openResult} setTitle={workbench.editorTitle.set} interact={workbench.interact} t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
           catalog={workbench.catalog()} project={workbench.scope()?.project}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("catalog")}
           modelOverride={selectedModelOverride} agentBinding={() => projectConversation() ? null : binding()}

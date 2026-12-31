@@ -90,10 +90,14 @@ export function sameResource(a: ResourceKey | undefined, b: ResourceKey) {
   return a?.session === b.session && a.kind === b.kind && a.id === b.id;
 }
 
+export type LineRange = {
+  type: "lines"; reference: string; owner: EvidenceOwner; path: string;
+  side: "before" | "after"; version: string; start: number; end: number;
+};
 export type SelectionRef = {
   key: ResourceKey;
   revision: string;
-  selection: CellRange | { shape_id: string };
+  selection: CellRange | LineRange | { shape_id: string };
 };
 export type SelectionFeedback = { ref: SelectionRef; instance?: string; summary: string; note: string };
 

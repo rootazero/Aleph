@@ -1,5 +1,5 @@
 import { evidenceLines, type EvidenceOwner } from "./workspaceReferences";
-import { evidenceChanges } from "./EvidenceView";
+import { containsLines, evidenceChanges } from "./EvidenceView";
 import { expect, test } from "nsh/test";
 import { indexComposition } from "./WorkspaceComposition";
 import type { Surface } from "./CatalogView";
@@ -79,4 +79,23 @@ test("workspace evidence requires a complete current v2 binding and a unique sou
     expect(indexComposition(body, sources).items.get("p")?.source).toBe(undefined);
   }
   expect(indexComposition(body, [item]).items.get("p")?.source).toEqual(item);
+});
+
+test("workspace evidence verifies side coordinates after an earlier insertion", () => {
+  const owner = { session: "s", run: "second", message: "s:21", call: "c" };
+  const versions = { before: "a".repeat(64), after: "b".repeat(64) };
+  const change = { path: "src/login.rs", kind: "modified", versions, added: 2, removed: 1, hunks: [
+    { old_start: 2, new_start: 2, lines: [{ tag: "add", text: "inserted" }] },
+    { old_start: 42, new_start: 43, lines: [{ tag: "del", text: "old" }, { tag: "add", text: "new" }] },
+  ] };
+  const source = { owner, changes: [change] };
+  const before = { type: "lines", reference: "r0", owner, path: change.path, side: "before", version: versions.before, start: 42, end: 42 } as const;
+  const after = { ...before, side: "after", version: versions.after, start: 43, end: 43 } as const;
+  expect(containsLines(source, before)).toBe(true);
+  expect(containsLines(source, after)).toBe(true);
+  expect(containsLines(source, { ...after, start: 42 })).toBe(false);
+  expect(containsLines(source, { ...before, version: versions.after })).toBe(false);
+  expect(containsLines(source, { ...before, path: "login.rs" })).toBe(false);
+  expect(containsLines(source, { ...before, owner: { ...owner, run: "first" } })).toBe(false);
+  expect(containsLines({ owner, changes: [{ ...change, hunks: change.hunks.slice(1), added: 1 }] }, after)).toBe(false);
 });

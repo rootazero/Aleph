@@ -8,6 +8,7 @@ import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSiz
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
+import { isLineSelection } from "../modules/chat/workspaceSelection";
 import { draftAttachmentName, type DraftFile } from "../modules/chat/draftAttachments";
 import { graphemeEnds } from "../modules/chat/liveTextReveal";
 import { Chat } from "../modules/Chat";
@@ -408,20 +409,22 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     row.status === "enabled" && row.permissions?.includes("workbench.create"));
   const sheetGrantGeneration = signal(0);
   const sheetGranted = (panel: PanelView | null) => !!panel?.workspace.some(row => row.id === "sheet" && row.status === "enabled");
-  function invalidateSheetGrant() {
+  function invalidateFeedbackGrant(view: "sheet" | "catalog") {
     for (const [key, state] of chatComposers) {
       if (!state.failedFeedback?.length) continue;
-      chatComposers.set(key, { ...state, failedFeedback: undefined });
+      const failedFeedback = state.failedFeedback.filter(request => request.files.some(isLineSelection) !== (view === "catalog"));
+      if (failedFeedback.length === state.failedFeedback.length) continue;
+      chatComposers.set(key, { ...state, failedFeedback });
       composerSettlements.get(key)?.update(value => value + 1);
     }
-    sheetGrantGeneration.update(value => value + 1);
+    (view === "catalog" ? catalogGrantGeneration : sheetGrantGeneration).update(value => value + 1);
   }
   function publishSnapshot(next: PanelView) {
     batch(() => {
       const previous = view();
-      if (catalogGranted(previous) && !catalogGranted(next)) catalogGrantGeneration.update(value => value + 1);
+      if ((catalogGranted(previous) && !catalogGranted(next)) || previous?.projectGeneration !== next.projectGeneration) invalidateFeedbackGrant("catalog");
       if (sheetGranted(previous) !== sheetGranted(next) || previous?.projectGeneration !== next.projectGeneration) {
-        invalidateSheetGrant();
+        invalidateFeedbackGrant("sheet");
       }
       view.set(next);
     });
@@ -457,8 +460,8 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       if (next != null && projectGeneration === projectAtStart && (checkSheet || checkCatalog)) {
         const observed = projectPanelView(next, null, connection(), projectAtStart, revisionAtStart);
         if (!observed.projectionError && observed.projectGeneration === projectAtStart) {
-          if (checkSheet && !sheetGranted(observed)) invalidateSheetGrant();
-          if (checkCatalog && !catalogGranted(observed)) catalogGrantGeneration.update(value => value + 1);
+          if (checkSheet && !sheetGranted(observed)) invalidateFeedbackGrant("sheet");
+          if (checkCatalog && !catalogGranted(observed)) invalidateFeedbackGrant("catalog");
         }
       }
       return false;
@@ -824,13 +827,14 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       const finishSend = this.beginChatSend(id, submitted.attempt, submitted.feedback);
       if (!finishSend) return null;
       const sendGeneration = id.generation;
-      const grant = untracked(sheetGrantGeneration);
+      const grantGeneration = (submitted.feedback || lookup)?.files.some(isLineSelection) ? catalogGrantGeneration : sheetGrantGeneration;
+      const grant = untracked(grantGeneration);
       const key = composerKey(id);
       const isLive = () => generation() === sendGeneration && connection().state === "connected";
       const composer = chatComposers.get(key) ?? { text: submitted.text, files: [...submitted.files], revision: 0 };
       const ids = new Set(submitted.files.map((file) => file.id));
       const revision = composer.revision ?? 0;
-      // Sheet preflight is cancellable. The composer owns the selection until dispatch.
+      // Selection preflight is cancellable. The composer owns the selection until dispatch.
       if (!submitted.feedback) {
         chatSendFiles.set(key, submitted.files);
         chatComposers.set(key, { ...composer, files: composer.files.filter((file) => !ids.has((file as { id: number }).id)) });
@@ -892,7 +896,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           // A missing receipt is inconclusive. Only a replayed selection denial settles the original send.
           const denied = lookup && selectionDenied(refusal) ? lookup : undefined;
           const failed = denied ?? (clearRevision !== null && outcome === "refused" ? submitted.feedback : undefined);
-          if (current && failed && grant === untracked(sheetGrantGeneration)) {
+          if (current && failed && grant === untracked(grantGeneration)) {
             if (current.revision === clearRevision && current.attachmentRevision === clearedAttachmentRevision &&
                 !current.text && !current.files.length && submitted.canRestoreFeedback?.()) {
               chatComposers.set(key, { ...current, text: failed.text, files: failed.files,

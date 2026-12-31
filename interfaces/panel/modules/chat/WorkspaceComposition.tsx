@@ -1,5 +1,5 @@
-import { completeOwner } from "./workspaceReferences";
-import { EvidenceView } from "./EvidenceView";
+import { completeOwner, type LineRange } from "./workspaceReferences";
+import { EvidenceView, containsLines } from "./EvidenceView";
 import { GridRange, SelectionTrend, type ReadCells, type Trend } from "./GridTrend";
 import { cleanup, computed, signal, Text, View, type JSX } from "nsh";
 import { SimulationChart, SimulationRisk, type ReadRisk, type RiskQuery } from "./SimulationComposition";
@@ -11,6 +11,7 @@ import { canQuote, type Binding, type Range, type Selection } from "./workspaceS
 
 type CurrentSource = CatalogRead["sources"][number] & { binding?: Binding; range?: Range };
 export type CatalogControls = {
+  lineFeedback?(range: LineRange, summary: string): void;
   evidenceSession?: string; splitAt?(width: number): boolean;
   openSource?(ref: Reference): void;
   sourceAvailable?(ref: Reference): boolean;
@@ -83,6 +84,19 @@ export function indexComposition(surface: Surface, sources: CurrentSource[]) {
     return !!item && (!item.ref || !!item.source);
   }
   return { items, canMove, blocked: blocked || surface.layout.some(item => !items.has(item.id)) };
+}
+
+function uniqueDiff(surface: Surface, reference: string) {
+  return surface.components.filter(c => c.type === "embed" && c.role === "diff" && c.reference === reference).length === 1;
+}
+
+export function currentLines(read: CatalogRead, range: LineRange) {
+  const surface = read.document.body;
+  if (surface.kind !== "surface" || !uniqueDiff(surface, range.reference)) return false;
+  const index = indexComposition(surface, read.sources);
+  const item = Array.from(index.items.values()).find(({ component: c }) =>
+    c.type === "embed" && c.role === "diff" && c.reference === range.reference);
+  return !!item?.source && !index.blocked && containsLines(item.source, range);
 }
 
 function SourceView(props: { t: Translator; reference: Reference; source?: CurrentSource; chart: boolean; readOnly: boolean; refresh?(id: string, revision: string): void }) {
@@ -183,6 +197,7 @@ export function WorkspaceComposition(props: CompositionProps): JSX.Element {
         if (c.type === "embed" && (c.role === "diff" || c.role === "diagnostic" || c.role === "verification")) {
           const role = c.role;
           return <EvidenceView t={props.t} role={role} splitAt={width => props.controls?.splitAt?.(width) ?? false}
+            reference={c.reference} feedback={!composing() && canReview() && uniqueDiff(props.surface, c.reference) ? props.controls?.lineFeedback : undefined}
             source={props.controls?.evidenceSession === p.item.ref?.key.session ? p.item.source : undefined} />;
         }
         if (c.type === "embed" && (c.role === "price_chart" || c.role === "risk_table")) {

@@ -30442,3 +30442,194 @@ for (const mode of ["same", "other turn", "changed again"] as const) test(`works
   expect(next.evidence).toEqual([a.owner]);
   expect(next.document.body.references[0]).toMatchObject({ revision: String(revision) });
 });
+
+async function openLineReview(width: number, scenario: string) {
+  const turn = reviewTurn(), permissions = reviewPermissions.slice(), pending = deferredReply<void>();
+  const { change, owner } = turn;
+  if (scenario === "missing") Reflect.deleteProperty(change, "versions");
+  if (scenario === "partial") change.added++;
+  if (scenario === "range" || scenario === "gap") {
+    const start = scenario === "gap" ? 44 : 43;
+    change.hunks.push({ old_start: start, new_start: start, lines: [{ tag: "ctx", text: "unchanged" }] });
+  }
+  let create!: ReviewCreate, reads = 0, sends = 0;
+  const paths = workspacePaths.slice();
+  const handlers = projectedChat(paths, {
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: turn.messages, total: turn.messages.length }),
+    "workbench.list": () => ({ session_instance: "one", keys: [] }),
+    "workbench.create": p => {
+      create = p as ReviewCreate;
+      return { request_id: create.request_id, key: create.document.key, revision: "1" };
+    },
+    "workbench.get": async () => {
+      const checking = ++reads > 1;
+      if (checking && ["late", "switch", "changed"].includes(scenario)) await pending.wait();
+      const { key, body } = create.document;
+      const references = body.references.map(ref => ({ ...ref, available: true }));
+      const source = { ...references[0], owner: checking && scenario === "other turn" ? { ...owner, run: "two" } : owner,
+        changes: [checking && scenario === "version" ? { ...change, versions: { ...change.versions, after: "c".repeat(64) } } : change] };
+      return { session_instance: checking && scenario === "instance" ? "two" : "one", can_edit: true,
+        document: { key, revision: checking && scenario === "revision" ? "2" : "1", body: { ...body, references } },
+        sources: scenario === "duplicate" ? [source, source] : [source] };
+    },
+  }, [], permissions);
+  const connection = handlers["aleph.connection"], rpc = handlers["aleph.rpc"];
+  const app = await openChat({ ...handlers,
+    "aleph.connection": () => ({ ...connection(), live_events: true, workspace_selection_v2: scenario !== "legacy" }),
+    "aleph.rpc": async (call: { method: string; params: unknown }) => {
+      if (call.method === "chat.send" && scenario === "unknown" && ++sends === 1) return { error: { code: -32090, message: "disconnected" } };
+      if (call.method === "chat.send" && scenario === "unrelated revoke") {
+        await pending.wait();
+        return { error: { code: -32602, message: "Workspace selection unavailable or expired" } };
+      }
+      return rpc(call);
+    },
+  }, { platform: width === 390 ? "web" : "macos", width, reducedMotion: true });
+  if (scenario === "missing") await app.waitFor("Earlier answer");
+  else {
+    await app.press(reviewLabel);
+    await app.waitFor(scenario === "duplicate" ? "Evidence unavailable. Check the original conversation." : "let new = 42;");
+  }
+  return { app, turn, create, permissions, paths, pending };
+}
+
+for (const width of [390, 1320]) for (const side of ["before", "after", "missing"] as const) {
+  test(`workspace evidence line ${side} ${width}`, async () => {
+    const { app, create, turn } = await openLineReview(width, side);
+    if (side === "missing") {
+      expect(app.shows(reviewLabel)).toBe(false);
+      expect(rpcCalls(app, "workbench.create")).toBe(0);
+      expect(app.shows("label:Select after line 42")).toBe(false);
+      expect(app.shows("label:Select before line 42")).toBe(false);
+      return;
+    }
+    await app.press(`label:Select ${side} line 42`);
+    await app.press("Return selection to chat");
+    await app.waitFor(`label:Remove src/login.rs · ${side === "before" ? "Before" : "After"} 42–42`);
+    expect(rpcCalls(app, "chat.send")).toBe(0);
+    await app.type("label:Message", "Why this change?");
+    await app.press("Send");
+    await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+    expect(rpcParams(app, "chat.send")[0].message).toEqual({ type: "workspace_feedback", text: "Why this change?",
+      selection: { version: 2, items: [{ key: create.document.key, revision: "1", session_instance: "one", component: "diff",
+        range: { type: "lines", reference: create.document.body.references[0].id, owner: turn.owner, path: turn.change.path,
+          side, version: turn.change.versions[side], start: 42, end: 42 } }] } });
+    expect(rpcCalls(app, "workbench.apply")).toBe(0);
+  });
+}
+
+for (const scenario of ["range", "gap", "partial", "legacy", "duplicate", "other turn", "version", "instance", "revision", "remove", "revoked", "late", "unknown", "unrelated revoke", "switch", "changed", "preedit", "offline", "mixed", "regrant"]) {
+  test(`workspace evidence line protects draft · ${scenario}`, async () => {
+    const { app, permissions, paths, pending } = await openLineReview(1320, scenario);
+    if (["partial", "legacy", "duplicate"].includes(scenario)) {
+      expect(app.shows("label:Select after line 42")).toBe(false);
+      return;
+    }
+    if (scenario === "range" || scenario === "gap") {
+      expect(app.shows(`label:Select after line ${scenario === "gap" ? 44 : 43}`)).toBe(false);
+      await app.press("Show full diff");
+    }
+    await app.press("label:Select after line 42");
+    if (scenario === "gap") {
+      await app.press("label:Select after line 44");
+      expect(app.shows("Return selection to chat")).toBe(false);
+      await app.waitFor("This selection is no longer available. Select it again.");
+      return;
+    }
+    if (scenario === "range") await app.press("label:Select after line 43");
+    await app.press("Return selection to chat");
+    const remove = `label:Remove src/login.rs · After 42–${scenario === "range" ? 43 : 42}`;
+    await app.waitFor(remove);
+    await app.type("label:Message", "Review this");
+    if (scenario === "offline") {
+      await app.host.send("aleph.connection", interruptedChat);
+      await app.wait(150);
+      expect(app.shows(remove)).toBe(false);
+      expect(rpcCalls(app, "chat.send")).toBe(0);
+      return;
+    }
+    if (scenario === "mixed") {
+      app.onPick(() => [{ name: "note.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+      await app.press("label:Attach files");
+      await app.waitFor("note.txt");
+      await app.press("Send");
+      await app.waitFor("Send diff selections on their own with a message. Your draft and attachments were kept.");
+      expect(app.shows(remove)).toBe(true);
+      expect(app.shows("note.txt")).toBe(true);
+      expect(app.value("label:Message")).toBe("Review this");
+      expect(rpcCalls(app, "chat.send")).toBe(0);
+      return;
+    }
+    if (scenario === "preedit") {
+      await app.compose("label:Message", "zhong");
+      await app.keyboard.press("Enter");
+      expect(rpcCalls(app, "chat.send")).toBe(0);
+      expect(app.shows(remove)).toBe(true);
+      return;
+    }
+    if (scenario === "remove") {
+      await app.press(remove);
+      expect(app.value("label:Message")).toBe("Review this");
+      expect(rpcCalls(app, "chat.send")).toBe(0);
+      return;
+    }
+    if (scenario === "revoked" || scenario === "regrant") {
+      permissions.splice(permissions.indexOf("workbench.create"), 1);
+      await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+      await app.wait(150);
+      if (scenario === "regrant") {
+        permissions.push("workbench.create");
+        await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+        await app.wait(150);
+      }
+    }
+    await app.press("Send");
+    if (["late", "switch", "changed", "unrelated revoke"].includes(scenario)) {
+      try {
+        await app.waitUntil(() => pending.hasStarted());
+        if (scenario === "late") await app.press(remove);
+        if (scenario === "switch") {
+          await app.press("label:Start new conversation");
+          await app.type("label:Message", "Next draft");
+        }
+        if (scenario === "changed") await app.host.send("aleph.event", { topic: "workbench.changed",
+          data: { session_key: "s-1", kind: "evidence", id: "s-1:2", revision: "4" } });
+        if (scenario === "unrelated revoke") {
+          paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+          await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+          await app.wait(150);
+        }
+      } finally { pending.resolve(); }
+      await app.wait(250);
+      if (scenario === "switch") {
+        expect(app.value("label:Message")).toBe("Next draft");
+        expect(app.shows(remove)).toBe(false);
+        expect(rpcCalls(app, "chat.send")).toBe(0);
+        return;
+      }
+      if (scenario === "unrelated revoke") {
+        expect(app.shows(remove)).toBe(true);
+        expect(app.value("label:Message")).toBe("Review this");
+        return;
+      }
+    } else if (scenario === "range") {
+      await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+      const message = rpcParams(app, "chat.send")[0].message as { selection: { items: { range: { side: string; start: number; end: number } }[] } };
+      const range = message.selection.items[0].range;
+      expect([range.side, range.start, range.end]).toEqual(["after", 42, 43]);
+      return;
+    } else if (scenario === "unknown") {
+      await app.waitFor("Check receipt");
+      await app.press("Check receipt");
+      await app.waitUntil(() => rpcCalls(app, "chat.send") === 2);
+      const [first, second] = rpcParams(app, "chat.send");
+      expect(second).toEqual({ ...first, message: { workspace_feedback_recovery: first.message } });
+      return;
+    } else {
+      await app.waitFor("This selection is no longer available. Select it again.");
+      expect(app.shows(remove)).toBe(true);
+    }
+    expect(app.value("label:Message")).toBe("Review this");
+    expect(rpcCalls(app, "chat.send")).toBe(0);
+  });
+}
