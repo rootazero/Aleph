@@ -1,3 +1,4 @@
+import { canQuote, designPick } from "./workspaceSelection";
 import { evidenceLines, type EvidenceOwner } from "./workspaceReferences";
 import { containsLines, evidenceChanges } from "./EvidenceView";
 import { expect, test } from "nsh/test";
@@ -98,4 +99,15 @@ test("workspace evidence verifies side coordinates after an earlier insertion", 
   expect(containsLines(source, { ...before, path: "login.rs" })).toBe(false);
   expect(containsLines(source, { ...before, owner: { ...owner, run: "first" } })).toBe(false);
   expect(containsLines({ owner, changes: [{ ...change, hunks: change.hunks.slice(1), added: 1 }] }, after)).toBe(false);
+});
+
+test("design selection remains bound to one saved element in the original draft", () => {
+  const a = { endpoint: "local", subject: "user", project: "p", generation: "1", session: "s", instance: "i",
+    kind: "design_draft", id: "A", revision: "2" };
+  const pick = designPick(a, "main", ["title"]);
+  expect(canQuote(pick, a)).toBe(true);
+  for (const change of [{ id: "B" }, { revision: "3" }, { instance: "new" }, { endpoint: "remote" }]) {
+    expect(canQuote(pick, { ...a, ...change })).toBe(false);
+  }
+  for (const ids of [[], [" "], ["title", "other"]]) expect(canQuote(designPick(a, "main", ids), a)).toBe(false);
 });

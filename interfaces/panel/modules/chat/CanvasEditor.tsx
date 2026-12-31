@@ -102,6 +102,7 @@ export function CanvasEditor(props: {
   setTitle?(read: () => string | undefined): void;
   readOnly?: boolean;
   designInstance?: string;
+  designSelection?(read: () => { shape: string; revision: string } | null, clear: () => void): void;
   initial?: unknown;
   viewport?: Viewport | null;
   interact?(): void;
@@ -165,7 +166,8 @@ export function CanvasEditor(props: {
   if (saved?.selection) {
     const state = JSON.parse(saved.selection);
     if (!design || state.instance === instance) {
-      selection.set(state.selection);
+      const revision = (initial as Document | undefined)?.canvas?.revision;
+      if (!design || saved.base_revision === revision || saved.draft) selection.set(state.selection);
       offset.set(state.offset);
       presentation.set(state.presentation);
     }
@@ -179,6 +181,13 @@ export function CanvasEditor(props: {
       generationDraft.set(state.generation);
     }
   }
+  if (design) props.designSelection?.(() => {
+    const canvas = document()?.canvas, shape = selection();
+    if (!instance || !loaded() || !canvas || !shape?.trim() || saving() || uploading() || generating() || preview() ||
+        editingText() || generationDraft() || annotation() || pending || unconfirmed() ||
+        canvas.shapes.filter(item => item.id === shape).length !== 1) return null;
+    return { shape, revision: String(canvas.revision) };
+  }, () => selection.set(null));
   props.capture?.(() => ({
     scroll: Math.round(offset().y), zoom: transform().scale, base_revision: document()?.canvas.revision ?? saved?.base_revision,
     selection: JSON.stringify({ instance, selection: selection(), offset: offset(), presentation: presentation() }),

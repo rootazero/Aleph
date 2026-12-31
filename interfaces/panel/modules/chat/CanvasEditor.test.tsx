@@ -183,6 +183,7 @@ test("compact Chat opens Canvas from the workspace picker", async () => {
 
 async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "create" | "link" | "readOnly" | "pending" = "edit", add: "Add text" | "Add image frame" = "Add text", switchViews = false, invalidFrame = false) {
   const feedback = mode === "feedback";
+  const sends: Params[] = [];
   let instance = "one";
   let settle!: (saved: boolean) => void;
   const pending = new Promise<boolean>(resolve => { settle = resolve; });
@@ -192,6 +193,7 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
   const { capture, encoded } = designSelectionFixture();
   const view = feedback ? "design" : "design_draft";
   const kind = feedback ? "prototype" : view;
+  const access = { session: "s", kind, delay: false, started: false, other: false };
   const writes: Params[] = [];
   const reads: number[] = [];
   const exports: Params[] = [];
@@ -240,9 +242,22 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
             writes.push(params);
             break;
           }
-          case "workbench.list": return ok({ session_instance: instance, keys: linked ? [{ session: "s", kind, id: canvas.id }] : [] });
-          case "canvas.list": return ok({ canvases: [{ ...canvas, shape_count: canvas.shapes.length }] });
-          case "canvas.get": reads.push(canvas.revision); return ok({ canvas, selection: [] });
+          case "chat.send": sends.push(params); return ok({ run_id: "run", session_key: "s" });
+          case "workbench.list": {
+            const ids = access.other ? [canvas.id, "second"] : [canvas.id];
+            return ok({ session_instance: instance, keys: linked ? ids.map(id => ({ session: access.session, kind: access.kind, id })) : [] });
+          }
+          case "canvas.list": {
+            const row = { ...canvas, shape_count: canvas.shapes.length };
+            return ok({ canvases: access.other ? [row, { ...row, id: "second", title: "Other" }] : [row] });
+          }
+          case "canvas.get": {
+            reads.push(canvas.revision);
+            const response = ok({ canvas: { ...canvas, id: params.canvas_id }, selection: [] });
+            if (!access.delay) return response;
+            access.started = true;
+            return pending.then(() => response);
+          }
           case "canvas.apply": {
             writes.push(params);
             if (mode === "pending" && writes.length === 2) return pending.then(saved => {
@@ -282,7 +297,7 @@ async function designFixture(mode: "edit" | "lost" | "feedback" | "conflict" | "
     await app.press(add);
     await app.waitUntil(() => writes.length === 1);
   }
-  return { app, writes, reads, canvas, exports, links, previews, settle, recreate: () => { instance = "two"; } };
+  return { app, access, sends, writes, reads, canvas, exports, links, previews, settle, unlink: () => { linked = false; }, recreate: () => { instance = "two"; } };
 }
 
 for (const change of ["updated", "unchanged", "recreated", "pending"] as const) {
@@ -618,3 +633,114 @@ async function openChatView(app: App, view: string) {
   if (!app.shows("label:Workspace views")) await app.press("id:workspace-title");
   await app.press(`label:Workspace views >> ${view}`);
 }
+
+for (const action of ["send", "remove", "recreate", "unlink", "duplicate", "revision", "before", "session", "kind", "late revision"] as const) test(`design selection ${action}`, async () => {
+  const { app, sends, writes, canvas, previews, recreate, unlink, access, settle, reads } = await designFixture();
+  await app.waitFor("label:Selection note");
+  await app.type("label:Selection note", "复核标题");
+  const shape = canvas.shapes[0].id;
+  const summary = `Canvas · cv-fixture · ${shape} · v1`;
+  if (action === "before") recreate();
+  await app.press("Return selection to chat");
+  const unavailable = "This selection is no longer available. Select it again.";
+  if (action === "before") {
+    await app.waitFor(unavailable);
+    expect(app.shows(summary)).toBe(false);
+    expect(sends.length).toBe(0);
+    return;
+  }
+  await app.waitFor(summary);
+  expect(sends.length).toBe(0);
+  expect(writes.length).toBe(1);
+  expect(previews.length).toBe(0);
+  if (action === "remove") await app.press(`label:Remove ${summary}`);
+  if (action === "recreate") recreate();
+  if (action === "unlink") unlink();
+  if (action === "duplicate") canvas.shapes.push({ ...canvas.shapes[0] });
+  if (action === "revision") ++canvas.revision;
+  if (action === "session") access.session = "other";
+  if (action === "kind") access.kind = "canvas";
+  const before = reads.length;
+  if (action === "late revision") access.delay = true;
+  const sending = app.press("label:Send");
+  if (action === "late revision") {
+    try {
+      await app.waitUntil(() => access.started);
+      await app.host.send("aleph.event", { topic: "canvas.updated", data: { canvas_id: canvas.id, revision: ++canvas.revision, ops: [] } });
+    } finally { settle(true); }
+  }
+  await sending;
+  if (["session", "kind", "unlink", "recreate"].includes(action)) expect(reads.length).toBe(before);
+  if (action === "send" || action === "remove") {
+    await app.waitUntil(() => sends.length === 1);
+    expect(sends[0].session_key).toBe("s");
+    const parts = String(sends[0].message).split("\n");
+    expect(parts.length).toBe(action === "remove" ? 1 : 2);
+    expect(sends[0].attachments).toBe(undefined);
+    const [note, ref] = parts;
+    expect(note).toBe("复核标题");
+    if (action === "remove") expect(ref).toBe(undefined);
+    else expect(JSON.parse(ref)).toEqual({ key: { kind: "canvas", session: "s", id: canvas.id }, revision: "1", selection: { shape_id: shape } });
+  } else {
+    await app.waitFor(unavailable);
+    expect(app.shows(summary)).toBe(false);
+    expect(sends.length).toBe(0);
+    expect(app.value("label:Message")).toBe("复核标题");
+  }
+});
+
+for (const change of ["switch", "edit", "revision", "late"] as const) test(`design selection restore ${change}`, async () => {
+  const { app, access, settle, canvas, sends } = await designFixture();
+  await app.waitFor("label:Selection note");
+  await app.compose("label:Selection note", "核对");
+  await app.submit("label:Selection note");
+  if (change === "edit") {
+    await app.press("Edit shape text");
+    await app.type("label:Shape text", " pending");
+    expect(app.shows("Return selection to chat")).toBe(false);
+  }
+  if (change === "switch") {
+    access.other = true;
+    await app.compose("label:Selection note", "zhong");
+    expect(app.enabled("Return selection to chat")).toBe(false);
+  }
+  access.delay = change === "late";
+  if (access.delay) {
+    await app.press("Return selection to chat");
+    await app.waitUntil(() => access.started);
+    expect(app.enabled("Return selection to chat")).toBe(false);
+  }
+  await app.press("Back to canvases");
+  await app.waitFor("label:Open canvas Banner");
+  if (access.delay) { access.delay = false; settle(true); }
+  if (change === "switch") {
+    await app.press("label:Open canvas Other");
+    await app.waitFor("label:Canvas drawing");
+    expect(app.shows("label:Selection note")).toBe(false);
+    await app.press("Back to canvases");
+  }
+  if (change === "revision") ++canvas.revision;
+  await app.press("label:Open canvas Banner");
+  await app.waitFor("label:Canvas drawing");
+  if (change === "edit") {
+    expect(app.value("label:Shape text")).toBe("Text pending");
+    await app.press("Cancel");
+  }
+  if (change === "revision") expect(app.shows("label:Selection note")).toBe(false);
+  else expect(app.value("label:Selection note")).toBe("核对");
+  expect(sends.length).toBe(0);
+  expect(app.value("label:Message")).toBe("");
+});
+
+test("design selection returns on a narrow Chinese workspace", async () => {
+  const { app, sends } = await designFixture();
+  await app.waitFor("label:Selection note");
+  await app.setViewport(390, 850);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("label:选区说明");
+  await app.type("label:选区说明", "核对");
+  await app.press("将选区带回对话");
+  await app.waitFor("label:消息");
+  expect(app.value("label:消息")).toBe("核对");
+  expect(sends.length).toBe(0);
+});

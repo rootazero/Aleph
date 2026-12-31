@@ -66,7 +66,12 @@ export async function draftAttachmentPayload(entry: DraftFile): Promise<DraftPay
 
 export function withDesignFeedback(text: string, entries: DraftFile[]) {
   for (const entry of entries) {
-    if ("selection" in entry && entry.selection.ref.key.kind === "canvas") text = appendFeedback(text, JSON.stringify(entry.selection.ref));
+    if (!("selection" in entry)) continue;
+    const ref = entry.selection.ref;
+    if (ref.key.kind === "canvas" || ref.key.kind === "design_draft") {
+      // Design authorization stays local. The legacy attachment references the backing canvas.
+      text = appendFeedback(text, JSON.stringify({ ...ref, key: { ...ref.key, kind: "canvas" } }));
+    }
   }
   const captures = entries.flatMap((entry) => {
     if (!("capture" in entry)) return [];

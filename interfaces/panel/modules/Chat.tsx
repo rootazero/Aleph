@@ -1,4 +1,4 @@
-import { includesRange, isLineSelection, isWorkspaceSelection, workspaceFeedback, watchSelectionRevisions } from "./chat/workspaceSelection";
+import { canQuote, designPick, includesRange, isLineSelection, isWorkspaceSelection, workspaceFeedback, watchSelectionRevisions } from "./chat/workspaceSelection";
 import { receiptMessage, type ReceiptFields, MessageError, terminationReason, type MessageRef, type Translator } from "../i18n";
 import { TradePanel } from "./chat/TradePanel";
 import { readSheet, type CatalogSend, sheetAvailable } from "./chat/workbenchDraft";
@@ -1916,17 +1916,58 @@ export function Chat(props: {
   function feedbackGrant(files: DraftFile[]) {
     return files.some(isLineSelection) ? lineOwner() : workbench.available("sheet") ? sheetOwner() : null;
   }
+  function designBinding(id: string, instance: string, revision: string) {
+    const scope = workbench.scope();
+    if (!sdk.active() || !scope || scope.session !== sessionKey() || !workbench.available("design_draft") || !instance) return null;
+    return { endpoint: scope.endpoint, subject: scope.subject, project: scope.project, session: scope.session,
+      generation: JSON.stringify([scope.connection, scope.project_generation]), kind: "design_draft", id, instance, revision };
+  }
+  async function currentDesign({ ref, instance }: Omit<SelectionFeedback, "note">) {
+    const { key, revision, selection } = ref;
+    if (!instance || key.session !== sessionKey() || !("shape_id" in selection)) return false;
+    const source = designBinding(key.id, instance, revision);
+    if (!source) return false;
+    const pick = designPick(source, "main", [selection.shape_id]);
+    let changed = false;
+    const stop = sdk.on("canvas.updated", ({ data }) => {
+      const event = data as { canvas_id?: string; revision?: number } | null;
+      if (event?.canvas_id === key.id && String(event.revision) !== revision) changed = true;
+    });
+    try {
+      const directory = await sdk.invoke("workbench.list", { session: key.session, presentation: "design_draft" }) as {
+        session_instance: string; keys: (typeof key)[] };
+      if (changed || directory.session_instance !== instance || !directory.keys.some(item => sameResource(item, key)) ||
+          !canQuote(pick, designBinding(key.id, instance, revision))) return false;
+      const { canvas } = await sdk.invoke("canvas.get", { canvas_id: key.id }) as {
+        canvas: { id: string; revision: number; shapes: { id: string }[] } };
+      return !changed && Number.isSafeInteger(canvas.revision) && canQuote(pick, designBinding(canvas.id, directory.session_instance, String(canvas.revision))) &&
+        canvas.shapes.filter(shape => shape.id === selection.shape_id).length === 1;
+    } catch { return false; } finally { stop(); }
+  }
+  function isDesignSelection(file: DraftFile) {
+    return "selection" in file && file.selection.ref.key.kind === "design_draft";
+  }
+  async function returnDesign(feedback: SelectionFeedback, current: () => boolean) {
+    const epoch = conversationEpoch, revision = recoveryDraftRevision, resource = workbench.resource();
+    const valid = await currentDesign(feedback);
+    if (!current() || epoch !== conversationEpoch || resource !== workbench.resource() || revision !== recoveryDraftRevision) return true;
+    if (valid) returnSelection(feedback);
+    return valid;
+  }
   function returnSelection({ ref, summary, instance, note }: SelectionFeedback) {
-    const lines = ref.key.kind === "surface";
+    const lines = ref.key.kind === "surface", design = ref.key.kind === "design_draft";
+    const files = attachments.files();
+    const loadedInstance = design ? workbench.loaded()?.designInstance : lines ? reviewInstance() : workbench.loaded()?.sheet?.instance();
     const owner = lines ? lineOwner() : ref.key.kind === "sheet" ? sheetOwner() : resultOwner();
     if (!owner || ref.key.session !== sessionKey() || visibleWorkspace() !== (lines ? "catalog" : ref.key.kind) || composing() || sending() ||
-        !sameResource(workbench.resource()?.key, ref.key) || (lines ? reviewInstance() !== instance : instance && workbench.loaded()?.sheet?.instance() !== instance) ||
+        (design ? files.length > 0 : files.some(isDesignSelection)) ||
+        !sameResource(workbench.resource()?.key, ref.key) || ((lines || design || instance) && loadedInstance !== instance) ||
         !attachments.addSelection({ ref, instance, summary }, owner)) {
       notice.set({ key: "workbench.panel.cannot_attach_feedback_to_the_current_draft", args: undefined });
       return;
     }
     draft.set(appendFeedback(draft(), note));
-    if (lines || ref.key.kind === "sheet") workbench.returnToComposer();
+    if (lines || design || ref.key.kind === "sheet") workbench.returnToComposer();
     else workbench.close();
   }
 
@@ -1961,6 +2002,7 @@ export function Chat(props: {
         return entry.owner === sheetOwner() && workbench.available("sheet") && result.session_instance === instance &&
           result.document.revision === revision && grid.kind === "sheet" && includesRange(grid, selection);
       }
+      if (key.kind === "design_draft") return currentDesign(entry.selection);
       if (key.kind === "canvas" && "shape_id" in selection && workbench.available("canvas")) {
         const { canvas } = await sdk.invoke("canvas.get", { canvas_id: key.id }) as {
           canvas: { id: string; revision: number; shapes: { id: string }[] } };
@@ -2066,6 +2108,11 @@ export function Chat(props: {
     if (queueMode ? !key || !canQueue() : !canSend()) return "refused";
     const originalFiles = attachments.files();
     const submittedFiles = preserveDraft ? [] : [...attachments.files()];
+    const design = !canvasAttachments && submittedFiles.some(isDesignSelection);
+    if (design && (submittedFiles.length !== 1 || text !== draft() || queueMode || taskId || text.trimStart().startsWith("/"))) {
+      notice.set({ key: "workbench.panel.selection_separate", args: undefined });
+      return "refused";
+    }
     const selection = !canvasAttachments && submittedFiles.some(isWorkspaceSelection);
     const lines = submittedFiles.some(isLineSelection);
     const owner = selection ? feedbackGrant(submittedFiles) : undefined;
@@ -2135,15 +2182,15 @@ export function Chat(props: {
         const directoryUnchanged = directory.guardSubmission();
         for (const file of submittedFiles) {
           if ("selection" in file && !await currentSelection(file)) {
+            lease.finish("refused");
             if (!sendIsStale() && originalFiles === attachments.files()) {
               if (!selection) attachments.remove(file.id);
               notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
             }
-            lease.finish("refused");
             return "refused";
           }
         }
-        const payload = feedback ? [] : await attachments.payload(submittedFiles);
+        const payload = feedback || design ? [] : await attachments.payload(submittedFiles);
         if (!attachments.active() || sendIsStale() || originalFiles !== attachments.files() || submittedRevision !== draftRevision || !directoryUnchanged()) {
           lease.finish("refused");
           return "refused";
@@ -2160,8 +2207,10 @@ export function Chat(props: {
           lease.finish("refused");
           return "refused";
         }
-        if (feedback) {
-          if (revisions?.changed() || owner !== feedbackGrant(submittedFiles) || targetBlocked() ||
+        if (feedback || design) {
+          const changed = design ? !workbench.available("design_draft") || !("selection" in submittedFiles[0]) || submittedFiles[0].owner !== resultOwner()
+            : revisions?.changed() || owner !== feedbackGrant(submittedFiles);
+          if (changed || targetBlocked() ||
               submittedBinding?.revision !== binding()?.revision || submittedBinding?.agent_id !== binding()?.agent_id ||
               room !== roomProjectId() || composing()) {
             lease.finish("refused");
@@ -2546,7 +2595,7 @@ export function Chat(props: {
   const send = async (insert?: "force_insert") => {
     if (targetBlocked() || actionPending || !sdk.active() || composing() || thinking.open() || thinking.busy()) return;
     const input = draft();
-    if (attachments.files().some(isWorkspaceSelection)) return sendDraftMessage(input, insert);
+    if (attachments.files().some(file => isWorkspaceSelection(file) || isDesignSelection(file))) return sendDraftMessage(input, insert);
     providers.set(null);
     const thinkingCommand = /^\/(thinking|think)(?:\s+(.+))?$/is.exec(input.trim());
     if (thinkingCommand) {
@@ -4176,7 +4225,7 @@ export function Chat(props: {
         tray: () => <WorkspaceTray sdk={sdk} t={props.t} capacity={attachments.capacity}
           attachmentTarget={() => attachments.picking() ? null : String(conversationEpoch)}
           attach={attachments.addEncoded} attached={workbench.close} />,
-        design_draft: () => <CanvasLibrary t={props.t} sdk={sdk} designSession={sessionKey()!} designInstance={workbench.loaded()?.designInstance}
+        design_draft: () => <CanvasLibrary returnDesign={returnDesign} t={props.t} sdk={sdk} designSession={sessionKey()!} designInstance={workbench.loaded()?.designInstance}
           requestedCanvas={workbench.resource()?.key.id}
           canSend={canSend} send={sendMessage} draft={() => designTitle} setDraft={value => { designTitle = value; }}
           setTitle={workbench.editorTitle.set} initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}

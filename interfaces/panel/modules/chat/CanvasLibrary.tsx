@@ -1,9 +1,10 @@
 import { messageSignal, type Translator } from "../../i18n";
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { PanelAction, PanelEmpty, PanelInput, PanelMeta, PanelSection, PanelStatus } from "../../ui";
+import { controlSize, PanelAction, PanelEmpty, PanelInput, PanelMeta, PanelSection, PanelStatus } from "../../ui";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import type { SelectionFeedback } from "./workspaceReferences";
+import { cellInput } from "./SheetEditor";
 import type { Viewport } from "./Workbench";
 import { CanvasEditor, type CanvasAttachment, type CanvasSendResult } from "./CanvasEditor";
 
@@ -29,6 +30,7 @@ export function CanvasLibrary(props: {
   capture?(fn: () => Viewport): void;
   feedbackSession?: string;
   feedback?(value: SelectionFeedback): void;
+  returnDesign?(value: SelectionFeedback, current: () => boolean): Promise<boolean>;
   designSession?: string;
   designInstance?: string;
   requestedCanvas?: string | null;
@@ -179,30 +181,73 @@ export function CanvasLibrary(props: {
 
   const visibleRows = () => session ? rows().filter(row => linked().has(row.id) !== importing()) : rows();
   const viewport = signal<(() => Viewport) | null>(null);
-  const note = signal("");
+  const composing = signal(false);
+  const saved: { instance?: string; selection?: string; note?: string } | undefined =
+    session && props.viewport?.selection ? JSON.parse(props.viewport.selection) : undefined;
+  const note = signal({ text: saved?.instance === props.designInstance ? saved?.note ?? "" : "",
+    target: saved?.selection ? { shape: saved.selection, revision: String(props.viewport?.base_revision) } : undefined });
+  type Picked = { shape: string; revision: string };
+  const designShape = signal<(() => Picked | null) | null>(null);
+  let clearDesign: (() => void) | undefined;
+  function description() {
+    const target = designShape()?.(), { target: noteTarget, text } = note();
+    return !session || (target && target.shape === noteTarget?.shape && target.revision === noteTarget.revision) ? text : "";
+  }
+  const noteInput = cellInput(note().text, value => {
+    note.set({ text: value, target: designShape()?.() ?? undefined });
+    props.interact?.();
+  }, composing.set);
+  cleanup(() => noteInput.blur());
+  function capture(read: () => Viewport) {
+    viewport.set(read);
+    props.capture?.(() => {
+      const state = read();
+      if (!session || !state.selection) return state;
+      const selection = JSON.parse(state.selection), { target: noteTarget, text } = note();
+      if (selection.selection === noteTarget?.shape && String(state.base_revision) === noteTarget?.revision) {
+        state.selection = JSON.stringify({ ...selection, note: text });
+      }
+      return state;
+    });
+  }
   function selectedShape() {
+    if (session) return designShape()?.() ?? null;
     const state = viewport()?.();
     if (!state?.selection || state.draft || state.base_revision === undefined) return null;
     const shape = JSON.parse(state.selection).selection;
     return typeof shape === "string" && shape ? { shape, revision: String(state.base_revision) } : null;
   }
   async function returnSelection() {
-    const selected = selectedShape(), id = opened(), origin = props.feedbackSession, description = note().trim();
-    if (!selected || !id || !origin || !description || busy()) return;
+    const selected = selectedShape(), id = opened(), origin = session ?? props.feedbackSession, text = description().trim();
+    if (!selected || !id || !origin || !text || busy() || composing()) return;
     busy.set(true);
     try {
+      if (session) {
+        const { shape, revision } = selected, originalNote = note();
+        const current = () => {
+          const pick = selectedShape();
+          return active() && !composing() && id === opened() && pick?.shape === shape && pick.revision === revision && note() === originalNote;
+        };
+        const valid = await props.returnDesign?.({ ref: { key: { kind: "design_draft", session, id }, revision, selection: { shape_id: shape } },
+          instance: props.designInstance, summary: props.t("workbench.panel.canvas_reference", { id, shape, revision }), note: text }, current);
+        if (!valid && current()) {
+          clearDesign?.();
+          notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+        }
+        return;
+      }
       const { canvas } = await props.sdk.invoke("canvas.get", { canvas_id: id }) as {
         canvas: { id: string; revision: number; shapes: { id: string }[] } };
       if (!active() || origin !== props.feedbackSession || id !== opened()) return;
       const current = selectedShape();
       const { revision, shape } = selected;
-      if (current?.shape !== shape || current.revision !== revision || description !== note().trim() || canvas.id !== id ||
+      if (current?.shape !== shape || current.revision !== revision || text !== note().text.trim() || canvas.id !== id ||
           String(canvas.revision) !== revision || !canvas.shapes.some(item => item.id === shape)) {
         notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
         return;
       }
       props.feedback?.({ ref: { key: { kind: "canvas", session: origin, id }, revision, selection: { shape_id: shape } },
-        summary: props.t("workbench.panel.canvas_reference", { id, shape, revision }), note: description });
+        summary: props.t("workbench.panel.canvas_reference", { id, shape, revision }), note: text });
     } catch {
       if (active()) notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
     } finally { if (active()) busy.set(false); }
@@ -258,12 +303,20 @@ export function CanvasLibrary(props: {
         {(id) => (
           <View class="min-h-0 min-w-0 flex-1 gap-2">
             <CanvasEditor t={props.t} setTitle={props.setTitle} intent={session ? "design" : "canvas"} designInstance={props.designInstance}
-              readOnly={!writable()} canvasId={id()} initial={props.initial} viewport={props.viewport} interact={props.interact} capture={read => { viewport.set(read); props.capture?.(read); }}
+              readOnly={!writable()} canvasId={id()} initial={props.initial} viewport={props.viewport} interact={props.interact} capture={capture}
+              designSelection={(read, clear) => { designShape.set(read); clearDesign = clear; }}
               sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => props.onSelect(null)} />
-            <If when={props.feedbackSession && selectedShape()}>
-              <If when={notice()}>{text => <PanelStatus message={text()} />}</If>
-              <PanelInput accessibilityLabel={props.t("chat.panel.sheet_editor_selection_note")} value={note()} onChange={({value}) => note.set(value)} />
-              <PanelAction label={props.t("chat.panel.sheet_editor_return_selection_to_chat")} disabled={busy() || !note().trim()} onPress={() => void returnSelection()} />
+            <If when={notice()}>{text => <PanelStatus message={text()} />}</If>
+            {/* Reserve the row so selecting a shape does not move the drawing under the pointer. */}
+            <If when={session || (props.feedbackSession && selectedShape())}>
+              <View class={session ? `flex-row items-center gap-2 ${controlSize()}` : "gap-2"}>
+                <If when={selectedShape()}>
+                  <PanelInput class={session ? "flex-1" : ""} accessibilityLabel={props.t("chat.panel.sheet_editor_selection_note")} placeholder={props.t("chat.panel.sheet_editor_selection_note")} value={description()}
+                    onFocus={() => noteInput.focus(description())} onBlur={() => noteInput.blur()}
+                    onCompositionChange={({ composing }) => noteInput.composition(composing)} onChange={({value}) => noteInput.change(value)} />
+                  <PanelAction label={props.t("chat.panel.sheet_editor_return_selection_to_chat")} disabled={busy() || composing() || !description().trim()} onPress={() => void returnSelection()} />
+                </If>
+              </View>
             </If>
           </View>
         )}

@@ -22,6 +22,10 @@ export function sameBinding(a: Binding, b: Binding): boolean {
     a.kind === b.kind && a.id === b.id && a.revision === b.revision;
 }
 
+export function designPick(source: Binding, component: string, ids: readonly string[]): Selection {
+  return { source, component, range: { type: "shape", elements: [...ids] } };
+}
+
 function validIds(ids: string[]) {
   return ids.length > 0 && ids.every(id => id.length > 0);
 }
@@ -35,7 +39,7 @@ export function canQuote(pick: Selection, current: Binding | null): boolean {
     case "paragraph": return current.kind === "document" && !!r.block;
     case "lines": return current.kind === "evidence" && !!r.file && (r.side === "old" || r.side === "new") &&
       Number.isSafeInteger(r.first) && Number.isSafeInteger(r.last) && r.first > 0 && r.first <= r.last;
-    case "shape": return current.kind === "design_draft" && validIds(r.elements);
+    case "shape": return current.kind === "design_draft" && r.elements.length === 1 && !!r.elements[0]?.trim();
     default: return false;
   }
 }
