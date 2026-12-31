@@ -823,17 +823,17 @@ test("composition blocks a revoked grid retry until its receipt resolves", async
   expect(receipts).toEqual(requests);
 });
 
-async function market(separateSources = false) {
+async function market(sources: "shared" | "separate" | "extra" = "shared") {
   const fixture = await survey(1320, false, true);
   const { app, ref, state } = fixture;
   state.unsupported = false;
-  state.editable = !separateSources;
+  state.editable = sources !== "separate";
   await app.setLocaleSettings({ languages: ["zh-CN"] });
   fixture.rows = [["AAA", "9007199254740992", "10"], ["BBB", "9007199254740992", "1"], ["AAA", "9007199254740993", "9"], ["AAA", "9007199254740994", "8"]];
-  fixture.body = { ...surface, catalog_version: 2, surface_kind: "dashboard", inputs: {}, references: separateSources ? [ref, fixture.other] : [ref],
+  fixture.body = { ...surface, catalog_version: 2, surface_kind: "dashboard", inputs: {}, references: sources === "shared" ? [ref] : [ref, fixture.other],
     layout: [{ id: "prices" }, { id: "risk" }], components: [
       { type: "embed", id: "prices", reference: "r", role: "price_chart" },
-      { type: "embed", id: "risk", reference: separateSources ? fixture.other.id : "r", role: "risk_table" },
+      { type: "embed", id: "risk", reference: sources === "separate" ? fixture.other.id : "r", role: "risk_table" },
     ] };
   await app.press("survey");
   await app.waitFor("survey · v1");
@@ -920,10 +920,96 @@ test("risk rejects another instance without publishing its document", async () =
 
 
 test("read-only risk ignores a different simulation with identical bars", async () => {
-  const { app, queries, requests } = await market(true);
+  const { app, queries, requests } = await market("separate");
   await app.press("选择可见区间");
   await app.type("label:模拟数量", "3");
   expect(app.shows("请在同一来源的模拟行情图上选择时间区间")).toBe(true);
   expect(queries.length).toBe(0);
   expect(requests.length).toBe(0);
+});
+
+for (const mode of ["pending", "displayed", "replacement", "duplicate"]) test(`surface risk authorization ${mode}`, async () => {
+  const { app, state, queries, reads, hold, change, requests } = await market();
+  const loss = "模拟损失 6 · 2 根行情";
+  await app.press("选择可见区间");
+  const finishRisk = hold();
+  await app.type("label:模拟数量", "3");
+  await app.waitUntil(() => queries.length === 1);
+  if (mode !== "pending") { finishRisk(); await app.waitFor(loss); }
+  const finishRead = hold(), count = reads.length;
+  if (mode === "replacement") state.instance = "two";
+  if (mode === "pending" || mode === "displayed") state.revision = "2";
+  await change();
+  await app.waitUntil(() => reads.length > count);
+  finishRisk();
+  await app.wait(100);
+  expect(app.shows(loss)).toBe(false);
+  expect(app.shows("label:模拟数量")).toBe(false);
+  await app.press("起点后移一根");
+  expect(queries.length).toBe(1);
+  if (mode === "displayed") state.error = -32090;
+  finishRead();
+  if (mode === "displayed") {
+    await app.waitFor("无法读取，请检查权限或重新连接");
+    expect(app.shows(loss)).toBe(false);
+    expect(app.shows("label:模拟数量")).toBe(false);
+    state.error = 0;
+    state.revision = "1";
+    await change();
+    await app.waitUntil(() => reads.length > count + 1);
+    await app.wait(100);
+    expect(app.shows("label:模拟数量")).toBe(false);
+    state.revision = "2";
+    await app.press("重新读取");
+  }
+  if (mode === "duplicate") {
+    await app.waitFor(loss);
+    expect(queries.length).toBe(2);
+  } else {
+    await app.waitFor(`survey · v${state.revision}`);
+    await app.waitFor("label:模拟数量");
+    expect(app.shows(loss)).toBe(false);
+    await app.press("选择可见区间");
+    await app.type("label:模拟数量", "2");
+    await app.waitFor("模拟损失 4 · 2 根行情");
+  }
+  expect(requests.length).toBe(0);
+});
+
+test("surface risk authorization survives an unrelated source refresh", async () => {
+  const { app, queries, reads, hold, change, other } = await market("extra");
+  await app.press("选择可见区间");
+  const finishRisk = hold();
+  await app.type("label:模拟数量", "3");
+  await app.waitUntil(() => queries.length === 1);
+  const finishRead = hold(), count = reads.length;
+  other.revision = "2";
+  await change("simulation", "other-data", "2");
+  await app.waitUntil(() => reads.length > count);
+  finishRead();
+  finishRisk();
+  await app.waitFor("模拟损失 6 · 2 根行情");
+  expect(queries.length).toBe(1);
+});
+
+test("risk reauthorization requires a fresh selection after source revocation", async () => {
+  const { app, ref, queries, hold, change, reads } = await market();
+  await app.press("选择可见区间");
+  const finishRisk = hold();
+  await app.type("label:模拟数量", "3");
+  await app.waitUntil(() => queries.length === 1);
+  const count = reads.length, finishRead = hold();
+  await change("simulation", "data");
+  await app.waitUntil(() => reads.length > count);
+  expect(app.shows("label:模拟数量")).toBe(false);
+  finishRead();
+  await app.waitFor("label:模拟数量");
+  finishRisk();
+  await app.wait(100);
+  expect(app.shows("模拟损失 6 · 2 根行情")).toBe(false);
+  expect(queries.length).toBe(1);
+  await app.press("选择可见区间");
+  await app.type("label:模拟数量", "2");
+  await app.waitFor("模拟损失 4 · 2 根行情");
+  expect(queries[1].source_revision).toBe(ref.revision);
 });
