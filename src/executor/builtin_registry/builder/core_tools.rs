@@ -31,7 +31,13 @@ use super::BuiltinToolRegistry;
 /// One implementation, shared by the core and the optional registration
 /// paths, so the two cannot diverge on failure behaviour.
 pub(crate) fn tool_schema<T: schemars::JsonSchema>(name: &str) -> serde_json::Value {
-    serde_json::to_value(schemars::schema_for!(T)).unwrap_or_else(|e| {
+    let mut schema = schemars::schema_for!(T);
+    schema.remove("$schema");
+    // Schemars defaults the root title to the type name. Keep custom titles.
+    if schema.get("title").and_then(serde_json::Value::as_str) == Some(T::schema_name().as_ref()) {
+        schema.remove("title");
+    }
+    serde_json::to_value(schema).unwrap_or_else(|e| {
         tracing::error!("Failed to serialize schema for {}: {}", name, e);
         serde_json::json!({
             "type": "object",
@@ -653,6 +659,51 @@ mod tests {
     use std::collections::HashMap;
 
     use super::BuiltinToolRegistry;
+
+    #[test]
+    fn tool_schema_omits_only_generated_root_metadata() {
+        use crate::builtin_tools::file_ops::{read::FileReadArgs, write::FileWriteArgs};
+
+        fn check<T: schemars::JsonSchema>(name: &str) {
+            let mut expected = schemars::schema_for!(T).to_value();
+            let original_bytes = serde_json::to_vec(&expected).unwrap().len();
+            let root = expected.as_object_mut().unwrap();
+            assert!(root.remove("$schema").is_some());
+            assert_eq!(root.remove("title").unwrap(), T::schema_name().as_ref());
+
+            let actual = super::tool_schema::<T>(name);
+            assert_eq!(actual, expected);
+            assert!(serde_json::to_vec(&actual).unwrap().len() < original_bytes);
+        }
+
+        check::<FileReadArgs>("file_read");
+        check::<FileWriteArgs>("file_write");
+    }
+
+    #[test]
+    fn tool_schema_preserves_custom_titles_fields_and_references() {
+        #[derive(schemars::JsonSchema)]
+        #[schemars(title = "Document state")]
+        #[allow(dead_code)]
+        enum State {
+            Draft,
+            Published,
+        }
+
+        #[derive(schemars::JsonSchema)]
+        #[schemars(title = "Document update")]
+        #[allow(dead_code)]
+        struct Update {
+            #[schemars(title = "Display name", length(min = 1))]
+            title: String,
+            #[schemars(rename = "$schema")]
+            schema: State,
+        }
+
+        let mut expected = schemars::schema_for!(Update);
+        expected.remove("$schema");
+        assert_eq!(super::tool_schema::<Update>("update"), expected.to_value());
+    }
 
     #[test]
     fn gemini_exposes_every_worktree_action_and_field() {
