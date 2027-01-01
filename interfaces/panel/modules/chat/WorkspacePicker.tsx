@@ -5,7 +5,7 @@ import { PanelAction, PanelInput, PanelStatus } from "../../ui";
 import type { ResourceKey } from "./Workbench";
 
 export type WorkspaceTab = ViewId | "context";
-export type PickerItem = { id: WorkspaceTab; label: string; key?: ResourceKey; instance?: string };
+export type PickerItem = { id: WorkspaceTab; label: string; key?: ResourceKey; instance?: string; revision?: string };
 
 export function pickerItems(items: readonly PickerItem[], query: string): PickerItem[] {
   const term = query.trim().toLowerCase();

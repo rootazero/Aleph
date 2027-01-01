@@ -170,7 +170,7 @@ const cellKey = (row: string, column: string) => JSON.stringify([row, column]);
 // Pending requests survive a remount. Authority always comes from a new read.
 export type SheetMemory = {
   view?: import("../../shell/view").ViewId;
-  workspace?: { key: import("./Workbench").ResourceKey; view: import("../../shell/view").ViewId; instance: string; pinned: boolean; open: boolean };
+  workspace?: { key: import("./Workbench").ResourceKey; view: import("../../shell/view").ViewId; instance: string; pinned: boolean; open: boolean; application?: { revision: string; grant: string } };
   design?: { viewport?: import("./Workbench").Viewport };
   inputs?: Map<string, CellDraft>;
   catalog?: { revision: string; ops: CatalogOp[]; pending?: string; unknownSend?: CatalogSend };

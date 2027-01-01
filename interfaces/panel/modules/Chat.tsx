@@ -297,7 +297,12 @@ export function Chat(props: {
     if (pendingSendEvents.size >= 16) pendingSendEvents.delete(pendingSendEvents.keys().next().value!);
     pendingSendEvents.set(run, { ...prior, ...event });
   };
+  function applicationSession() {
+    const chat = chatInstance();
+    return sessionReady() && !applicationHistoryStale() && !historyFailed() && !recovering() && chat?.key === sessionKey() ? chat : null;
+  }
   const workbench = createWorkbench({
+    applicationSession,
     reviewInstance, onRetainInstance: retainSheetInstance, fullTranscript: () => fullTranscript(),
     sdk, t: props.t, session: () => sessionKey(), project: () => roomProjectId() ?? activeProjectId(),
     ready: () => sessionReady(), run: () => activeRun(), fullscreen: () => !!fullscreen(), team: () => !!team(),
@@ -3790,7 +3795,11 @@ export function Chat(props: {
   effect(() => {
     if ((!workbench.available("sheet") && !workbench.available("document") && !workbench.available("catalog")) || !sessionKey()) return;
     return sdk.on("workbench.changed", ({ topic, data }) => {
-      const event = data as { session_key: string; run_id?: string; kind: string; id: string; revision?: string };
+      const event = data as { session_key: string; session_instance?: string; run_id?: string; kind: string; id: string; revision?: string };
+      if (topic === "workbench.changed" && event?.kind === "application" && event.session_key === sessionKey()) {
+        workbench.applicationChanged(event.session_instance);
+        return;
+      }
       if (recovering() || topic !== "workbench.changed" || (event?.kind !== "sheet" && event?.kind !== "document" && event?.kind !== "surface") || event.session_key !== sessionKey() ||
           !event.run_id || event.run_id !== activeRun() || !event.id) return;
       const key = { session: event.session_key, kind: event.kind, id: event.id } as const;
@@ -3912,7 +3921,7 @@ export function Chat(props: {
       const links = resultLinks().filter(item => item.owner === owner && item.run === run && (call === undefined || item.call === call));
       return links.flatMap(({ link }, index) => {
         const kind = link.ref.key.kind;
-        const view = kind === "simulation" ? "trade" : kind === "surface" ? "catalog" : kind === "webpage" ? "browser" : kind;
+        const view = kind === "simulation" ? "trade" : kind === "surface" || kind === "application" ? "catalog" : kind === "webpage" ? "browser" : kind;
         return workbench.available(view) && links.findIndex(item => sameResource(item.link.ref.key, link.ref.key)) === index ? [link] : [];
       });
     },
@@ -4382,11 +4391,8 @@ export function Chat(props: {
       </View>
       </PanelBleed>} render={{
         context: () => contextPanel(),
-        catalog: () => <CatalogPanel applicationSession={() => {
-          const chat = chatInstance();
-          return sessionReady() && !applicationHistoryStale() && !historyFailed() && !recovering() && visibleWorkspace() === "catalog" &&
-            workbench.available("catalog") && chat?.key === sessionKey() ? chat : null;
-        }} timeFeedback={instance => sourceFeedback("trade", instance)} feedback={returnSelection} reviewInstance={reviewInstance} splitAt={diff.splitAt} openResult={workbench.openResult} setTitle={workbench.editorTitle.set} interact={workbench.interact} t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
+        catalog: () => <CatalogPanel applicationSession={() => visibleWorkspace() === "catalog" && workbench.available("catalog") ? applicationSession() : null}
+          initialApplication={workbench.loaded()?.application} applicationLoaded={workbench.applicationLoaded} timeFeedback={instance => sourceFeedback("trade", instance)} feedback={returnSelection} reviewInstance={reviewInstance} splitAt={diff.splitAt} openResult={workbench.openResult} setTitle={workbench.editorTitle.set} interact={workbench.interact} t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.kind === "surface" ? workbench.resource()?.key.id : undefined}
           catalog={workbench.catalog()} project={workbench.scope()?.project}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("catalog")}
           modelOverride={selectedModelOverride} agentBinding={() => projectConversation() ? null : binding()}

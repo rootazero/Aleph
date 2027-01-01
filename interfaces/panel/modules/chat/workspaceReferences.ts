@@ -6,14 +6,15 @@ import { outputReader } from "./output";
 import type { ResourceKey } from "./Workbench";
 import { isRevision } from "./workspaceReads";
 
-export type ResultRef = { type: "object"; key: ResourceKey; revision?: string } |
+export type ApplicationRef = { type: "application"; key: ResourceKey & { kind: "application" }; revision: string };
+export type ResultRef = ApplicationRef | { type: "object"; key: ResourceKey; revision?: string } |
   { type: "evidence"; session: string; run: string; message: string; call: string };
 export type ObjectRef = Extract<ResultRef, { type: "object" }>;
 export type EvidenceRef = Extract<ResultRef, { type: "evidence" }>;
 export type EvidenceOwner = Omit<EvidenceRef, "type">;
 export type EvidenceChange = { owner: EvidenceOwner; versions: { before: string; after: string }; change: Change };
 export type Source = { key: string; run_id: string; tool_call_id: string };
-export type ResultLink = { ref: ObjectRef; instance?: string; current?(): boolean };
+export type ResultLink = { ref: ObjectRef | ApplicationRef; instance?: string; current?(): boolean };
 export type ResultActions = {
   review?(key: string): { open(): void; failed: boolean; changed: boolean } | null;
   answerSheets?: import("./AnswerSheets").AnswerSheets;

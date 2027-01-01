@@ -4,7 +4,7 @@ import type { ResultLink, SelectionFeedback, LineRange } from "./workspaceRefere
 import { trendValues, type ReadCells, type Trend } from "./GridTrend";
 import { readSheet, sheetAvailable } from "./workbenchDraft";
 import { resolveMessage, type MessageRef, type Translator } from "../../i18n";
-import { ApplicationView, applicationsAvailable, validApplicationInstance, type ApplicationSelection } from "./ApplicationView";
+import { ApplicationView, applicationsAvailable, validApplicationInstance, type ApplicationSelection, type Summary, readApplications } from "./ApplicationView";
 import { batch, cleanup, Clipboard, computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { covers, createReadQueue, isRevision, type Change } from "./workspaceReads";
 import { PanelAction } from "../../ui";
@@ -152,8 +152,26 @@ export function catalogMemory(sdk: PanelSdk, session: string, project: string | 
 }
 
 export type CompositionOrigin = { key: Key; unavailable(revision?: string): void };
+export type ApplicationSession = { key: string; instance?: string };
+export function applicationGrant(sdk: PanelSdk, project: string | undefined, session: string, chat?: ApplicationSession | null) {
+  if (!applicationsAvailable(sdk)) return null;
+  if (!chat || chat.key !== session) return undefined;
+  const { subject, endpoint } = sdk.connection();
+  return JSON.stringify([endpoint, subject, sdk.generation, project, sdk.workspaceGeneration(), sdk.catalogGrantGeneration(), session, chat.instance]);
+}
+type Directory = { keys: Key[]; session_instance?: string };
+export type ApplicationRead = { directory: Directory; summary: Summary; instance: string; grant: string };
+export async function readApplication(sdk: PanelSdk, session: string, instance: string, target: ApplicationSelection,
+  grant: string, history: string | undefined, current: () => boolean): Promise<ApplicationRead | null> {
+  const directory = await sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }) as Directory;
+  if (!current() || !Array.isArray(directory.keys) || (directory.session_instance === undefined ? history : directory.session_instance) !== instance) return null;
+  const [summary] = await readApplications(sdk, { session, instance }, { kind: "exact", ...target });
+  return summary && current() ? { directory, summary, instance, grant } : null;
+}
 type PanelProps = {
-  applicationSession(): { key: string; instance?: string } | null;
+  applicationSession(): ApplicationSession | null;
+  initialApplication?: ApplicationRead;
+  applicationLoaded?(instance: string, selection: ApplicationSelection | "unavailable" | null): void;
   timeFeedback?(instance: string): SourceFeedback | undefined;
   feedback?(feedback: SelectionFeedback): void; reviewInstance?(): string | undefined; splitAt(width: number): boolean; openResult(link: ResultLink & { composition: CompositionOrigin }): void; setTitle?(read: () => string): void; interact?(): void; catalog?: CatalogRead; project?: string; t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
   modelOverride(): CatalogSend["model_override"];
@@ -165,21 +183,21 @@ export function CatalogPanel(props: PanelProps) {
   const message = signal<MessageRef | string>({ key: "chat.panel.catalog_loading", args: undefined });
   const connection = sdk.connectionScope();
   const application = signal<{ selection: ApplicationSelection | null } | null>(null);
+  const surfaceId = computed(() => props.id);
   const browsing = computed(() => application() !== null);
   const directory = signal<{ grant: string; instance: string } | null>(null);
   const update = signal(0);
   // null keeps legacy forms available. undefined waits for authoritative chat history.
   const grant = computed(() => {
-    if (props.id || connection !== sdk.connectionScope() || !applicationsAvailable(sdk)) return null;
-    const chat = props.applicationSession();
-    if (!chat || chat.key !== session) return undefined;
-    const { subject, endpoint } = sdk.connection();
-    return JSON.stringify([endpoint, subject, props.project, sdk.workspaceGeneration(), sdk.catalogGrantGeneration(), session, chat.instance]);
+    if (surfaceId() || connection !== sdk.connectionScope()) return null;
+    return applicationGrant(sdk, props.project, session, props.applicationSession());
   });
   const context = () => {
     const entry = directory();
     return entry && entry.grant === grant() ? { session, instance: entry.instance } : null;
   };
+  let initial = props.initialApplication;
+  let seed: Summary | undefined;
   let request = 0;
   // Keep the last authorized identity during manual refresh, without keeping the entry open.
   let listedInstance: string | undefined;
@@ -190,7 +208,9 @@ export function CatalogPanel(props: PanelProps) {
     directory.set(null);
     if (owner === undefined) return;
     try {
-      const result = await sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }) as { keys: Key[]; session_instance?: string };
+      const opened = initial?.grant === owner ? initial : undefined;
+      initial = undefined;
+      const result = opened?.directory ?? await sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }) as Directory;
       if (read !== request || grant() !== owner) return;
       const history = props.applicationSession()?.instance;
       const instance = result.session_instance === undefined ? history : result.session_instance;
@@ -204,6 +224,10 @@ export function CatalogPanel(props: PanelProps) {
       message.set(keys().length ? { key: "chat.panel.catalog_open", args: undefined } : { key: "chat.panel.catalog_start", args: undefined });
       if (owner && validApplicationInstance(instance) && (history === undefined || history === instance)) {
         listedInstance = instance;
+        if (opened && opened.instance === instance) {
+          seed = opened.summary;
+          application.set({ selection: { id: seed.id, revision: seed.revision } });
+        }
         directory.set({ grant: owner, instance });
       }
     } catch {
@@ -212,7 +236,12 @@ export function CatalogPanel(props: PanelProps) {
       message.set({ key: "chat.panel.catalog_unavailable", args: undefined });
     }
   }
+  function leaveApplication() {
+    if (listedInstance && application()?.selection) props.applicationLoaded?.(listedInstance, null);
+    seed = undefined;
+  }
   function resetDirectory(owner: ReturnType<typeof grant>, id = props.id) {
+    leaveApplication();
     listedInstance = undefined;
     application.set(null);
     keys.set([]);
@@ -221,7 +250,7 @@ export function CatalogPanel(props: PanelProps) {
     else ++request;
   }
   effect(() => {
-    const owner = grant(), id = props.id;
+    const owner = grant(), id = surfaceId();
     const stop = owner ? sdk.on("workbench.changed", ({ topic, data }) => {
       const event = data as { kind?: string; session_key?: string; session_instance?: string };
       if (topic !== "workbench.changed" || event?.kind !== "application" || event.session_key !== session ||
@@ -256,9 +285,12 @@ export function CatalogPanel(props: PanelProps) {
       </View>}><CatalogEditor panel={props} id={id()} evidenceInstance={instance} authorized={authorized} /></If>;
     }}</Each>
   </View></Scroll>}>
-    <PanelAction label={props.t("chat.panel.catalog_back")} onPress={() => application.set(null)} />
-    <ApplicationView sdk={sdk} t={props.t} context={context} update={update} selection={() => application()?.selection ?? null}
-      select={selection => application.set({ selection })} />
+    <PanelAction label={props.t("chat.panel.catalog_back")} onPress={() => { leaveApplication(); application.set(null); }} />
+    <ApplicationView initial={seed} confirmed={selection => {
+      const owner = context();
+      if (owner) props.applicationLoaded?.(owner.instance, selection ?? "unavailable");
+    }} sdk={sdk} t={props.t} context={context} update={update} selection={() => application()?.selection ?? null}
+      select={selection => { leaveApplication(); props.interact?.(); application.set({ selection }); }} />
   </If>;
 }
 

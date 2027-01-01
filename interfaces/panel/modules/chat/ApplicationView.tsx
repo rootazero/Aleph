@@ -15,12 +15,12 @@ const actionLabels = {
   more: "workbench.application.more",
   older: "workbench.application.older",
 } as const;
-type Summary = ApplicationSelection & { summary: string; reason?: "remote_read_only" | "runtime_unavailable" };
+export type Summary = ApplicationSelection & { summary: string; reason?: "remote_read_only" | "runtime_unavailable" };
 
 // Rust str::trim uses Unicode White_Space, unlike JavaScript trim.
 const nonblank = (value: string) => /\P{White_Space}/u.test(value);
 const validId = (id: string) => typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id);
-const revision = (value: unknown): value is string => typeof value === "string" && value !== "0" && covers("18446744073709551615", value);
+export const validApplicationRevision = (value: unknown): value is string => typeof value === "string" && value !== "0" && covers("18446744073709551615", value);
 const record = (value: unknown, keys: string[]): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every(key => keys.includes(key));
 export function validApplicationInstance(instance: unknown): instance is string {
@@ -46,10 +46,10 @@ export async function readApplications(sdk: Reader, { session, instance }: Conte
     if (!validId(query.id)) throw invalid();
     params.key = { session, kind: "application", id: query.id };
     if (query.kind === "exact") {
-      if (!revision(query.revision)) throw invalid();
+      if (!validApplicationRevision(query.revision)) throw invalid();
       params.revision = query.revision;
     } else if (query.before !== undefined) {
-      if (!revision(query.before)) throw invalid();
+      if (!validApplicationRevision(query.before)) throw invalid();
       params.before = query.before;
     }
   }
@@ -63,7 +63,7 @@ export async function readApplications(sdk: Reader, { session, instance }: Conte
     if (!record(row, ["key", "revision", "summary", "runnable", "reason"]) || !record(row.key, ["session", "kind", "id"])) throw invalid();
     const { key, revision: rev, summary, runnable, reason } = row;
     const id = key.id;
-    if (key.session !== session || key.kind !== "application" || typeof id !== "string" || !validId(id) || !revision(rev) ||
+    if (key.session !== session || key.kind !== "application" || typeof id !== "string" || !validId(id) || !validApplicationRevision(rev) ||
         typeof summary !== "string" || !nonblank(summary) || new TextEncoder().encode(summary).length > 2048 ||
         (reason !== undefined && reason !== "remote_read_only" && reason !== "runtime_unavailable") || runnable !== (reason === undefined)) throw invalid();
     if (query.kind === "heads") {
@@ -79,6 +79,8 @@ export async function readApplications(sdk: Reader, { session, instance }: Conte
 }
 
 export function ApplicationView(props: {
+  initial?: Summary;
+  confirmed?(selection: ApplicationSelection | null): void;
   Action?: typeof PanelAction;
   sdk: Reader; t: Translator; context(): Context | null; update(): number;
   selection(): ApplicationSelection | null; select(value: ApplicationSelection | null): void;
@@ -89,6 +91,7 @@ export function ApplicationView(props: {
   const action = signal<{ kind: keyof typeof actionLabels; press(): void } | null>(null);
   const back = signal<(() => void) | undefined>(undefined);
   const history = signal(false);
+  let initial = props.initial;
   let current: (() => boolean) | undefined;
   cleanup(() => { current = undefined; });
   effect(() => {
@@ -126,9 +129,13 @@ export function ApplicationView(props: {
         pending.set(true);
         action.set(null);
         try {
-          const page = await readApplications(sdk, context, query);
+          const seed = initial;
+          initial = undefined;
+          const page = query.kind === "exact" && seed && seed.id === query.id && seed.revision === query.revision
+            ? [seed] : await readApplications(sdk, context, query);
           if (!valid()) return;
           const last = page[page.length - 1];
+          if (query.kind === "exact" && !seed) props.confirmed?.(last ? selection : null);
           if (query.kind === "exact" && last) offer("history", { kind: "versions", id: last.id });
           if (page.length === 16) {
             if (query.kind === "heads") offer("more", { kind: "heads", after: last.id });
@@ -137,7 +144,10 @@ export function ApplicationView(props: {
           if (query.kind === "versions") history.set(true);
           rows.update(previous => [...previous, ...page.filter(item => query.kind !== "versions" || item.revision !== selection?.revision)]);
         } catch {
-          if (valid()) offer("retry", query);
+          if (valid()) {
+            if (query.kind === "exact") props.confirmed?.(null);
+            offer("retry", query);
+          }
         } finally {
           if (valid()) pending.set(false);
         }
