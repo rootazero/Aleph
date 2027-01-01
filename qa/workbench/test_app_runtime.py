@@ -31,13 +31,13 @@ class RuntimeTest(unittest.TestCase):
             ('pause', 660000, dict(begin=10, end=10)),
             ('resume', 680000, dict(ticks=11, visibility='hidden', timed_out=False,
                                     elapsed_us=10000, first_progress_us=10000, budget_ms=3000)),
-            ('stall_requested', 690000, dict(max_ms=500)),
+            ('stall_requested', 690000, dict(max_ms=3000)),
             ('stall_signal', 700100, dict(received_us=700000)),
-            ('stall_deadline', 801000, dict(deadline_ms=100, missed=True)),
-            ('force_stop', 803000, dict(stop_us=802000, executed=True, reason=None,
+            ('stall_deadline', 2701000, dict(deadline_ms=2000, missed=True)),
+            ('force_stop', 2703000, dict(stop_us=2702000, executed=True, reason=None,
                                         reaped=True, repeat=False)),
-            ('requests', 804000, dict(complete=True, denied=0)),
-            ('cleanup', 805000, dict(stop_verified=True, workspace_removed=True)),
+            ('requests', 2704000, dict(complete=True, denied=0)),
+            ('cleanup', 2705000, dict(stop_verified=True, workspace_removed=True)),
         ]:
             self.rows.append(dict(event=event, elapsed_us=stamp, data=data))
         for name in ['before', 'after']:
@@ -77,12 +77,37 @@ class RuntimeTest(unittest.TestCase):
             self.check()
 
     def check(self):
-        return runtime.validate(self.out, self.rows, 8, {9}, 900000)
+        return runtime.validate(self.out, self.rows, 8, {9}, 4000000)
 
     def test_complete_observation_is_unsupported(self):
         self.assertGreater(self.check()['changed_curve_pixels'], 0)
         self.assertEqual(runtime.exit_code({'errors': []}), 2)
         self.assertEqual(runtime.exit_code({'errors': ['missing']}), 1)
+
+    def test_stall_rejects_legacy_observation(self):
+        self.rows[10]['data']['max_ms'] = 500
+        self.rows[12]['data']['deadline_ms'] = 100
+        self.rows[13]['data']['stop_us'] = 802000
+        for row in self.rows[12:]:
+            row['elapsed_us'] -= 1900000
+        with self.assertRaisesRegex(ValueError, 'stall timing'):
+            self.check()
+
+    def test_stall_deadline_and_stop_boundaries(self):
+        self.rows[12]['elapsed_us'] = 2700000
+        self.check()
+        for index, key, value in [(10, 'max_ms', 500), (12, 'deadline_ms', 100),
+                                  (11, 'received_us', 700001), (11, 'received_us', 689999),
+                                  (13, 'stop_us', 2699999), (13, 'stop_us', 2703001),
+                                  (13, 'reaped', False), (15, 'stop_verified', False)]:
+            with self.subTest(key=key, value=value), patch.dict(self.rows[index]['data'], {key: value}):
+                with self.assertRaises(ValueError):
+                    self.check()
+        for row in self.rows[13:]:
+            row['elapsed_us'] += 1000000
+        self.rows[13]['data']['stop_us'] = 3690000
+        with self.assertRaisesRegex(ValueError, 'stall timing'):
+            self.check()
 
     def test_missing_reordered_inconsistent_or_failed_evidence(self):
         for index, key, value in [(3, 'test_pid', 9), (4, 'pid', 10), (7, 'png', '../after.png'),
@@ -96,7 +121,7 @@ class RuntimeTest(unittest.TestCase):
         with patch.dict(self.rows[6]['data']['state'], mean='3'):
             with self.assertRaises(ValueError):
                 self.check()
-        for index, stamp in [(12, 799999), (9, 660001), (15, 930000), (5, 1)]:
+        for index, stamp in [(12, 2699999), (9, 660001), (15, 4000001), (5, 1)]:
             with patch.dict(self.rows[index], elapsed_us=stamp), self.assertRaises(ValueError):
                 self.check()
         self.rows.pop()

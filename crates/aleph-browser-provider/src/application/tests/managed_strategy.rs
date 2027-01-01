@@ -14,6 +14,7 @@ use std::process::Child;
 use std::time::{Duration, Instant};
 use tokio::time::{sleep, timeout};
 
+const STALL_MS: u64 = 3000;
 const HTML: &str = include_str!("../../../../../qa/workbench/fixtures/strategy/index.html");
 const SNAPSHOT: &str =
     r#"{"bars":[{"close":"1.00"},{"close":"2.00"},{"close":"3.00"},{"close":"6.00"}]}"#;
@@ -229,10 +230,18 @@ impl Probe {
         };
         let scenario = async {
             let progress = self.interact(&page).await;
-            let reply = cdp.start_call(Some(&page.session), "Runtime.evaluate",json!({
-                "expression":"console.log('qa-busy'); {const end=performance.now()+500; while(performance.now()<end){} }"
-            })).unwrap();
-            self.record("stall_requested", json!({"max_ms":500}));
+            let deadline_ms = RuntimeLimits::default().unresponsive_ms;
+            let expression = format!(
+                "console.log('qa-busy'); {{const end=performance.now()+{STALL_MS}; while(performance.now()<end){{}} }}"
+            );
+            self.record("stall_requested", json!({"max_ms":STALL_MS}));
+            let reply = cdp
+                .start_call(
+                    Some(&page.session),
+                    "Runtime.evaluate",
+                    json!({"expression":expression}),
+                )
+                .unwrap();
             let signal = async {
                 let at = received.await.unwrap();
                 self.record(
@@ -241,11 +250,11 @@ impl Probe {
                 );
                 at
             };
-            let missed = missed_response(signal, async {
-                reply.await.expect("lost CDP response during stall");
-            })
-            .await;
-            self.record("stall_deadline", json!({"missed":missed,"deadline_ms":100}));
+            let missed = missed_response(Duration::from_millis(deadline_ms), signal, reply).await;
+            self.record(
+                "stall_deadline",
+                json!({"missed":missed,"deadline_ms":deadline_ms}),
+            );
             (progress, missed)
         };
         tokio::select! {
@@ -409,19 +418,25 @@ async fn poll_progress<F: Future<Output = u64>>(
     }
 }
 
-async fn missed_response(
+async fn missed_response<T, E: std::fmt::Debug>(
+    budget: Duration,
     signal: impl Future<Output = tokio::time::Instant>,
-    reply: impl Future<Output = ()>,
+    reply: impl Future<Output = Result<T, E>>,
 ) -> bool {
+    let reply = async {
+        reply.await.expect("lost CDP response during stall");
+    };
     tokio::pin!(reply);
     let start = tokio::select! {
         biased;
         at = signal => at,
         () = &mut reply => return false,
     };
-    tokio::time::timeout_at(start + Duration::from_millis(100), reply)
-        .await
-        .is_err()
+    tokio::select! {
+        biased;
+        () = reply => false,
+        () = tokio::time::sleep_until(start + budget) => true,
+    }
 }
 
 #[tokio::test]
@@ -450,19 +465,52 @@ async fn application_resume_requires_progress_and_retries_unchanged_ticks() {
 
 #[tokio::test]
 async fn application_stall_deadline_excludes_time_waiting_for_signal() {
-    let signal = async {
-        sleep(Duration::from_millis(120)).await;
-        tokio::time::Instant::now()
-    };
-    let replied = async {
-        sleep(Duration::from_millis(150)).await;
-    };
-    assert!(!missed_response(signal, replied).await);
+    async fn replied_after(ms: u64) -> Result<(), ()> {
+        sleep(Duration::from_millis(ms)).await;
+        Ok(())
+    }
+    let budget = Duration::from_millis(RuntimeLimits::default().unresponsive_ms);
+    assert_eq!(budget, Duration::from_secs(2));
     assert!(
-        missed_response(
+        !missed_response(
+            budget,
             async { tokio::time::Instant::now() },
-            std::future::pending()
+            replied_after(150),
         )
         .await
     );
+    let signal = async {
+        sleep(Duration::from_millis(30)).await;
+        tokio::time::Instant::now()
+    };
+    assert!(!missed_response(Duration::from_millis(20), signal, replied_after(40),).await);
+    let start = tokio::time::Instant::now();
+    let short = Duration::from_millis(5);
+    assert!(
+        missed_response(
+            short,
+            async { start },
+            std::future::pending::<Result<(), ()>>()
+        )
+        .await
+    );
+    assert!(start.elapsed() >= short);
+}
+
+#[tokio::test]
+async fn application_stall_reply_before_signal_or_ready_at_deadline_is_not_a_miss() {
+    let budget = Duration::from_millis(10);
+    assert!(!missed_response(budget, std::future::pending(), async { Ok::<_, ()>(()) }).await);
+    let expired = tokio::time::Instant::now() - budget;
+    assert!(!missed_response(budget, async { expired }, async { Ok::<_, ()>(()) }).await);
+}
+
+#[tokio::test]
+#[should_panic(expected = "lost CDP response during stall")]
+async fn application_stall_transport_error_is_not_a_miss() {
+    let budget = Duration::from_millis(10);
+    let expired = tokio::time::Instant::now() - budget;
+    let (sender, reply) = tokio::sync::oneshot::channel::<()>();
+    drop(sender);
+    missed_response(budget, async { expired }, reply).await;
 }

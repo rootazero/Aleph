@@ -18,6 +18,8 @@ import psutil
 from PIL import Image, ImageChops
 
 PROBE = 'application::tests::managed_strategy::application_managed_strategy_probe'
+STALL_MS = 3000
+UNRESPONSIVE_MS = 2000
 GAPS = ['isolation', 'network_guarantee', 'resource_limits', 'descendant_reaping']
 EVENTS = ('support start experiment launch browser version frame frame pause resume '
           'stall_requested stall_signal stall_deadline force_stop requests cleanup').split()
@@ -115,11 +117,14 @@ def validate(directory, rows, pid, children, duration_us):
             <= min(3000000, times['resume'] - times['pause']), 'resume timing')
     signal = number(data['stall_signal']['received_us'])
     deadline, stop = data['stall_deadline'], data['force_stop']
-    require(number(data['stall_requested']['max_ms']) == 500 and deadline['missed'] is True
-            and number(deadline['deadline_ms']) == 100
-            and times['stall_requested'] <= signal <= times['stall_signal']
-            and signal + 100000 <= times['stall_deadline'] <= number(stop['stop_us'])
-            <= times['force_stop'], 'stall timing')
+    requested = times['stall_requested']
+    stop_us = number(stop['stop_us'])
+    require(number(data['stall_requested']['max_ms']) == STALL_MS and deadline['missed'] is True
+            and number(deadline['deadline_ms']) == UNRESPONSIVE_MS
+            and requested <= signal <= times['stall_signal']
+            and signal + UNRESPONSIVE_MS * 1000 <= times['stall_deadline'] <= stop_us
+            and stop_us < requested + STALL_MS * 1000
+            and stop_us <= times['force_stop'], 'stall timing')
     require(stop['executed'] is True and stop['reason'] is None and stop['reaped'] is True
             and stop['repeat'] is False and data['cleanup']['stop_verified'] is True
             and data['cleanup']['workspace_removed'] is True, 'stop or cleanup')
@@ -395,9 +400,9 @@ def main(argv=None):
         print(exc, file=sys.stderr)
         return 1
     report = dict(host=platform.platform(), errors=[], qualification='unsupported', reasons=GAPS,
-                  limits=dict(memory_bytes=256 * 1024**2, startup_ms=5000, unresponsive_ms=2000,
+                  limits=dict(memory_bytes=256 * 1024**2, startup_ms=5000, unresponsive_ms=UNRESPONSIVE_MS,
                               max_instances=1),
-                  limitations=['500ms stall with 100ms deadline does not test 2000ms policy',
+                  limitations=['a finite scripted stall cannot establish termination of arbitrary workloads',
                                'frozen ticks do not establish absence of hidden frames',
                                'zero denied requests does not establish network isolation',
                                'sampling gaps and short-lived descendants make resource totals lower bounds',
