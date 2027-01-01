@@ -27,7 +27,7 @@ pub(super) struct Feedback {
     counts: Counts,
 }
 
-// Panel sends [sheet, {document, trade}] through the existing opaque string binding.
+// Panel sends [sheet, {document, trade, research}] through the existing opaque string binding.
 #[derive(Deserialize)]
 struct Grants(Option<String>, Sources);
 
@@ -35,6 +35,7 @@ struct Grants(Option<String>, Sources);
 struct Sources {
     document: Option<String>,
     trade: Option<String>,
+    research: Option<String>,
 }
 
 impl Grants {
@@ -48,6 +49,14 @@ impl Grants {
             Counts::Source {
                 component: "chart", ..
             } => self.1.trade.as_deref(),
+            Counts::Source {
+                component: "evidence",
+                ..
+            } => self
+                .1
+                .research
+                .as_deref()
+                .filter(|grant| !grant.trim().is_empty()),
             Counts::Source { .. } => None,
         }
     }
@@ -75,6 +84,18 @@ fn retain_matching(messages: &mut [Message], read: Option<&Grants>, current: Opt
 impl ChatState {
     pub(super) fn reconcile_feedback(&self, history: &mut History) {
         let Some(read) = history.feedback_read_grant.as_deref() else {
+            // Legacy readers never requested v4 authorization.
+            for message in &mut history.messages {
+                if matches!(
+                    message.workspace_feedback.as_ref().map(|note| note.counts),
+                    Some(Counts::Source {
+                        component: "evidence",
+                        ..
+                    })
+                ) {
+                    message.workspace_feedback = None;
+                }
+            }
             return;
         };
         let read = serde_json::from_str::<Grants>(read).ok();
@@ -127,13 +148,25 @@ pub(super) fn optional<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Feedbac
 
 fn summarize(raw: Value) -> Option<Feedback> {
     let mut buffer = vec![0; 32 * 1024];
-    serde_json::to_writer(std::io::Cursor::new(buffer.as_mut_slice()), &raw).ok()?;
+    let mut writer = std::io::Cursor::new(buffer.as_mut_slice());
+    serde_json::to_writer(&mut writer, &raw).ok()?;
+    let size = writer.position() as usize;
     let selection = Selection::deserialize(raw).ok()?;
+    if selection.version == 4 {
+        // Core escapes each angle bracket as a six-byte JSON Unicode escape.
+        let brackets = buffer[..size]
+            .iter()
+            .filter(|&&byte| matches!(byte, b'<' | b'>'))
+            .count();
+        if size + brackets * 5 > buffer.len() {
+            return None;
+        }
+    }
     let first = selection.items.first()?;
     if selection.items.len() > 8 || first.session_instance.trim().is_empty() {
         return None;
     }
-    if selection.version == 3 {
+    if matches!(selection.version, 3 | 4) {
         if selection.items.iter().any(|item| {
             item.key.session != first.key.session || item.session_instance != first.session_instance
         }) {
@@ -142,6 +175,7 @@ fn summarize(raw: Value) -> Option<Feedback> {
         let component = match &first.range {
             SelectionRange::Paragraph { .. } => "paragraph",
             SelectionRange::Time { .. } => "chart",
+            SelectionRange::Evidence { .. } => "evidence",
             _ => return None,
         };
         return Some(Feedback {
@@ -215,12 +249,18 @@ impl Message {
 }
 
 #[test]
-fn workspace_feedback_v4_has_no_panel_count_until_authorized() {
+fn workspace_feedback_v4_requires_valid_protocol_shape() {
     let raw = serde_json::json!({"version":4,"items":[{
         "key":{"kind":"research","session":"room","id":"study"},
         "revision":"7","session_instance":"live","component":"evidence",
         "range":{"type":"evidence","run_id":"run","source_id":"source-2","digest":"a".repeat(64)}
     }]});
     assert!(Selection::deserialize(raw.clone()).is_ok());
-    assert!(summarize(raw).is_none());
+    assert!(summarize(raw.clone()).is_some());
+    let mut oversized = raw.clone();
+    oversized["items"][0]["range"]["source_id"] = serde_json::json!("<".repeat(6000));
+    assert!(summarize(oversized).is_none());
+    let mut invalid = raw;
+    invalid["items"][0]["range"]["title"] = serde_json::json!("private");
+    assert!(summarize(invalid).is_none());
 }

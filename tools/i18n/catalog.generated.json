@@ -1840,6 +1840,9 @@
     },
     "chat.panel.replay_busy": {},
     "chat.panel.replying": {},
+    "chat.panel.research_history_selection": {
+      "ranges": "string"
+    },
     "chat.panel.research_pane_add_question": {},
     "chat.panel.research_pane_add_source": {},
     "chat.panel.research_pane_affects": {},
@@ -1917,6 +1920,10 @@
     "chat.panel.research_pane_sources": {},
     "chat.panel.research_pane_stop_research": {},
     "chat.panel.research_pane_stopped": {},
+    "chat.panel.research_selection": {
+      "ordinal": "string",
+      "revision": "string"
+    },
     "chat.panel.reset_font": {},
     "chat.panel.reset_theme": {},
     "chat.panel.restore_failed_draft": {},

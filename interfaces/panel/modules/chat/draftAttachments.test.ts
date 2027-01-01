@@ -77,3 +77,21 @@ test("final encoded admission accounts for per-file padding and shared count lim
   expect(encodedAttachmentsWithinLimit([{ data: half }, { data: half }, { data: "AA==" }])).toBe(false);
   expect(encodedAttachmentsWithinLimit(Array.from({ length: 11 }, () => ({ data: "AA==" })))).toBe(false);
 });
+
+test("research feedback refuses conflicts without replacing existing attachments", () => {
+  const draft = createDraftAttachments(() => true);
+  const study = { instance: "one", summary: "Source 2", ref: { key: { kind: "research" as const, session: "s", id: "study" },
+    revision: "7", selection: { type: "evidence" as const, source_id: "second", run_id: "run", digest: "a".repeat(64) } } };
+  const encoded = { name: "keep.txt", mime_type: "text/plain", data: "YQ==" };
+  expect(draft.addEncoded(encoded, 1)).toBe(true);
+  const original = draft.files()[0];
+  expect(draft.addSelection(study, "owner")).toBe(false);
+  expect(draft.files()).toEqual([original]);
+  draft.remove(original.id);
+  expect(draft.addSelection(study, "owner")).toBe(true);
+  expect(draft.addSelection(study, "owner")).toBe(false);
+  const id = draft.files()[0].id;
+  expect(draft.files()).toEqual([{ id, selection: study, owner: "owner" }]);
+  draft.remove(id);
+  expect(draft.files()).toEqual([]);
+});

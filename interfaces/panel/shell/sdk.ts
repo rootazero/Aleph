@@ -273,7 +273,7 @@ export type ShellAccess = {
   workspaceGeneration?(): number;
   catalogGrantGeneration?(): number;
   sheetGrantGeneration?(): number;
-  sourceGrantGeneration?(source: "document" | "trade"): number;
+  sourceGrantGeneration?(source: "document" | "trade" | "research"): number;
   workspaceViews?(): readonly WorkspaceViewSpec[];
   chatForeground?(): boolean;
   hasBoundChatCommands?(): boolean;
@@ -400,7 +400,7 @@ export type PanelSdk = {
   workspaceGeneration(): number;
   catalogGrantGeneration(): number;
   sheetGrantGeneration(): number;
-  sourceGrantGeneration(source: "document" | "trade"): number;
+  sourceGrantGeneration(source: "document" | "trade" | "research"): number;
   workspaceViews(): readonly WorkspaceViewSpec[];
   invoke(method: string, params?: Record<string, unknown>): Promise<unknown>;
   refreshSession(method: "sessions.list" | "thinking.get" | "chat.history", params?: Record<string, unknown>, needed?: () => boolean): SessionRefresh;

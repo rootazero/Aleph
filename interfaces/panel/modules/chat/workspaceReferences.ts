@@ -1,5 +1,5 @@
 import type { Change } from "./Diff";
-import type { CellRange, ParagraphRange, TimeRange } from "./workspaceSelection";
+import type { CellRange, EvidenceRange, ParagraphRange, TimeRange } from "./workspaceSelection";
 import { signal } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { outputReader } from "./output";
@@ -97,7 +97,7 @@ export type LineRange = {
 export type SelectionRef = {
   key: ResourceKey;
   revision: string;
-  selection: CellRange | LineRange | ParagraphRange | TimeRange | { shape_id: string };
+  selection: CellRange | LineRange | ParagraphRange | TimeRange | EvidenceRange | { shape_id: string };
 };
 export type SelectionFeedback = { ref: SelectionRef; instance?: string; summary: string; note: string };
 

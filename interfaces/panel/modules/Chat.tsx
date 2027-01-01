@@ -1,4 +1,4 @@
-import { canQuote, designPick, includesRange, type SourceFeedback, currentSource, selectionView, sourceGrant, isSheetSelection, isWorkspaceSelection, workspaceFeedback, watchSelectionRevisions } from "./chat/workspaceSelection";
+import { canQuote, designPick, includesRange, type SourceFeedback, type SourceView, currentSource, selectionView, sourceGrant, isSheetSelection, isWorkspaceSelection, workspaceFeedback, watchSelectionRevisions } from "./chat/workspaceSelection";
 import { receiptMessage, type ReceiptFields, MessageError, terminationReason, type MessageRef, type Translator } from "../i18n";
 import { TradePanel } from "./chat/TradePanel";
 import { readSheet, type CatalogSend, sheetAvailable } from "./chat/workbenchDraft";
@@ -132,7 +132,7 @@ type History = {
     | { status: "resync_required" | "unavailable" };
 };
 
-type SourceGrants = { document: string | null; trade: string | null };
+type SourceGrants = Record<SourceView, string | null>;
 type HistoryRead = { history: History; sources: SourceGrants; reviewGrant: string | null; grant: string | null };
 
 type Occupancy = { used?: number; window: number };
@@ -141,7 +141,7 @@ type TextRow = {
   kind: "text"; key: string; role: string; text: string; streaming: boolean;
   author_agent_id?: string; assistant_run_id?: string; settled_run_id?: string;
   evidence?: CodeReference[];
-  workspace_feedback?: { ranges: number; cells: number; component?: undefined } | { ranges: number; component: "paragraph" | "chart" };
+  workspace_feedback?: { ranges: number; cells: number; component?: undefined } | { ranges: number; component: "paragraph" | "chart" | "evidence" };
 };
 export type ToolRow = {
   kind: "tool";
@@ -402,6 +402,7 @@ export function Chat(props: {
   const loading = signal(sessionKey() !== null);
   const feedbackOwner = signal<string | null>(null);
   const historySources = signal<SourceGrants | null>(null);
+  const researchReadGeneration = signal(0);
   const historyReady = signal(sessionKey() === null);
   const reservedTask = signal(!!taskId);
   const outcome = signal<SessionOutcome & { row: string | null } | null>(null);
@@ -1017,8 +1018,12 @@ export function Chat(props: {
     const key = sessionKey(), history = reviewHistory();
     return key && history && history.grant === reviewGrant(key) ? history.instance : undefined;
   }
+  function historySourceGrant(key: string, view: SourceView) {
+    const grant = sourceGrant(sdk, key, view);
+    return grant && view === "research" ? JSON.stringify([grant, researchReadGeneration()]) : grant;
+  }
   function sourceGrants(key: string) {
-    return { document: sourceGrant(sdk, key, "document"), trade: sourceGrant(sdk, key, "trade") };
+    return { document: sourceGrant(sdk, key, "document"), trade: sourceGrant(sdk, key, "trade"), research: historySourceGrant(key, "research") };
   }
   function bindHistoryGrant(key: string, { history, grant, reviewGrant: review, sources }: HistoryRead) {
     const current = historyGrant(key), catalog = reviewGrant(key);
@@ -1027,6 +1032,7 @@ export function Chat(props: {
     model.bindReviewGrant(catalog ?? "");
     const feedback = current && current === grant, evidence = catalog && catalog === review;
     const allowed = (note: History["messages"][number]["workspace_feedback"]) => {
+      if (note?.version === 4) return sources.research && sources.research === active.research;
       if (note?.version !== 3) return feedback;
       const component = note.items?.[0]?.component;
       const view = component === "paragraph" ? "document" : component === "chart" ? "trade" : null;
@@ -1999,7 +2005,7 @@ export function Chat(props: {
     return owner && instance && sdk.connection().workspace_selection_v2 === true && workbench.available("catalog") &&
       sessionReady() && !historyFailed() && !recovering() ? JSON.stringify([owner, sdk.catalogGrantGeneration(), instance]) : null;
   }
-  function sourceOwner(view: "document" | "trade", instance?: string) {
+  function sourceOwner(view: SourceView, instance?: string) {
     const chat = chatInstance(), owner = resultOwner();
     if (!owner || !instance || chat?.instance !== instance || chat.key !== sessionKey() || !sessionReady() ||
         historyFailed() || recovering() || !workbench.available(view)) return null;
@@ -2054,7 +2060,7 @@ export function Chat(props: {
     return valid;
   }
   let sourceRead = 0;
-  function sourceFeedback(view: "document" | "trade", instance?: string): SourceFeedback | undefined {
+  function sourceFeedback(view: SourceView, instance?: string): SourceFeedback | undefined {
     const owner = sourceOwner(view, instance), origin = workbench.resource();
     if (!owner || !instance || !origin) return;
     return async (ref, summary, current) => {
@@ -2062,9 +2068,10 @@ export function Chat(props: {
       const valid = () => token === sourceRead && epoch === conversationEpoch && revision === recoveryDraftRevision &&
         origin === workbench.resource() && owner === sourceOwner(view, instance) && current();
       if (!valid()) return;
+      const read = researchReadGeneration();
       const available = await currentSource(sdk, ref, instance).catch(() => false);
       if (!valid()) return;
-      if (!available) {
+      if (!available || (view === "research" && read !== researchReadGeneration())) {
         notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
         return;
       }
@@ -2075,9 +2082,9 @@ export function Chat(props: {
   function returnSelection({ ref, summary, instance, note }: SelectionFeedback, surface?: SelectionFeedback["ref"]["key"]) {
     const lines = ref.key.kind === "surface", design = ref.key.kind === "design_draft";
     const files = attachments.files();
-    const source = ref.key.kind === "simulation" ? "trade" : ref.key.kind === "document" ? "document" : null;
+    const source = ref.key.kind === "research" ? "research" : ref.key.kind === "simulation" ? "trade" : ref.key.kind === "document" ? "document" : null;
     const loaded = workbench.loaded();
-    const loadedInstance = surface ? loaded?.catalog?.session_instance : design ? loaded?.designInstance : lines ? reviewInstance() : source === "trade" ? loaded?.recordInstance : loaded?.sheet?.instance();
+    const loadedInstance = source === "research" ? chatInstance()?.instance : surface ? loaded?.catalog?.session_instance : design ? loaded?.designInstance : lines ? reviewInstance() : source === "trade" ? loaded?.recordInstance : loaded?.sheet?.instance();
     const owner = source ? sourceOwner(source, instance) : lines ? lineOwner() : ref.key.kind === "sheet" ? sheetOwner() : resultOwner();
     if (!owner || ref.key.session !== sessionKey() || visibleWorkspace() !== (surface || lines ? "catalog" : source ?? ref.key.kind) || composing() || sending() ||
         (design ? files.length > 0 : files.some(isDesignSelection)) ||
@@ -2123,7 +2130,7 @@ export function Chat(props: {
         return entry.owner === sheetOwner() && workbench.available("sheet") && result.session_instance === instance &&
           result.document.revision === revision && grid.kind === "sheet" && includesRange(grid, selection);
       }
-      if ((key.kind === "document" || key.kind === "simulation") && instance) {
+      if ((key.kind === "research" || key.kind === "document" || key.kind === "simulation") && instance) {
         return await currentSource(sdk, ref, instance) && entry.owner === feedbackGrant([entry]);
       }
       if (key.kind === "design_draft") return currentDesign(entry.selection);
@@ -2959,8 +2966,8 @@ export function Chat(props: {
     feedbackVisible: component => {
       const key = sessionKey();
       if (component) {
-        const view = component === "paragraph" ? "document" : "trade";
-        const grant = key && sourceGrant(sdk, key, view);
+        const view = component === "evidence" ? "research" : component === "paragraph" ? "document" : "trade";
+        const grant = key && historySourceGrant(key, view);
         return !!grant && historySources()?.[view] === grant && workbench.scope()?.session === key &&
           sessionReady() && !recovering() && !historyFailed() && workbench.available(view);
       }
@@ -3778,6 +3785,8 @@ export function Chat(props: {
   });
   cleanup(sdk.on("research.changed", ({ topic, data }) => {
     if (topic === "research.changed" && (data as { session_key?: string } | null)?.session_key === sessionKey()) {
+      // Privacy is session-wide. Invalidate reads without changing ownership of pending receipts.
+      researchReadGeneration.update(value => value + 1);
       void discoverResearch();
     }
   }));

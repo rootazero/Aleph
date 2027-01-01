@@ -192,6 +192,8 @@ export function createDraftAttachments(active: () => boolean,
     addSelection(selection: Omit<SelectionFeedback, "note">, owner: string) {
       const saved = files();
       if (!isCurrent() || picking() || remainingCount(saved) <= 0) return false;
+      if (selection.ref.key.kind === "research" ? saved.length > 0 :
+          saved.some(item => "selection" in item && item.selection.ref.key.kind === "research")) return false;
       edit([...saved, { id: ++nextId, selection, owner }]);
       return true;
     },

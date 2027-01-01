@@ -1,7 +1,8 @@
 import { expect, test } from "nsh/test";
 import { createTranslator } from "../../i18n";
-import type { PanelSdk } from "../../shell/sdk";
-import { canQuote, currentSource, sourceGrant, sameBinding, type Selection, workspaceFeedback, selectedCells, includesRange } from "./workspaceSelection";
+import type { ResearchSnapshot } from "./research";
+import { createChatSends, type PanelSdk } from "../../shell/sdk";
+import { canQuote, currentSource, researchSelection, watchSelectionRevisions, sourceGrant, sameBinding, type Selection, workspaceFeedback, selectedCells, includesRange } from "./workspaceSelection";
 import { withDesignFeedback, type DraftFile } from "./draftAttachments";
 
 test("selection_stays_with_source", () => {
@@ -167,4 +168,119 @@ for (const view of ["document", "trade"] as const) test(`workspaceFeedback v3 ${
   blocks[0].kind = "title";
   bars[0].symbol = "BBB";
   expect(await currentSource(sdk, ref, "one")).toBe(false);
+});
+
+const evidence = { type: "evidence" as const, run_id: "run", source_id: "second", digest: "a".repeat(64) };
+const studyKey = { session: "s", kind: "research" as const, id: "study" };
+const studyRef = { key: studyKey, revision: "7", selection: evidence };
+const studyFile = { id: 3, owner: "owner", selection: { instance: "one", summary: "Private", ref: studyRef } };
+
+test("workspaceFeedback v4 serializes one exact research locator only", () => {
+  const encode = (files: DraftFile[]) => workspaceFeedback(files, "Review", "s", "owner");
+  const ref = { ...studyRef, key: { ...studyKey, title: "secret" }, selection: { ...evidence, excerpt: "private", locator: "url" } };
+  expect(encode([{ ...studyFile, selection: { ...studyFile.selection, ref } }])).toEqual({ type: "workspace_feedback", text: "Review",
+    selection: { version: 4, items: [{ key: studyKey, revision: "7", component: "evidence", range: evidence, session_instance: "one" }] } });
+  for (const other of [studyFile, sourceFile("document"), file(1)]) {
+    expect(encode([studyFile, other])).toBe(undefined);
+    expect(encode([other, studyFile])).toBe(undefined);
+  }
+  for (const change of [{ digest: "F".repeat(64) }, { run_id: " " }, { source_id: "中".repeat(2731) }, { source_id: "<".repeat(6000) }]) {
+    const ref = { ...studyRef, selection: { ...evidence, ...change } };
+    expect(encode([{ ...studyFile, selection: { ...studyFile.selection, ref } }])).toBe(undefined);
+  }
+});
+
+test("workspaceFeedback v4 requires current explicit unambiguous public research projection", async () => {
+  const state = { state: "connected", subject: "me", endpoint: "ipc", live_events: true, workspace_v1: true,
+    workspace_selection_v2: true, workspace_selection_v3: true, workspace_selection_v3_time: true, workspace_selection_v4: false };
+  const source = { id: "second", locator: "url", title: "secret", excerpt: "private", digest: evidence.digest, private: false, lead_only: false, excluded: false, superseded: false };
+  const snapshot = { session_key: "s", study_id: "study", run_id: "run", revision: "7", selection_source_ids: ["second"], sources: [{ ...source, id: "first" }, source] };
+  const study = snapshot as ResearchSnapshot;
+  expect(researchSelection(study, "first", createTranslator(() => "en"))).toBe(undefined);
+  expect(researchSelection(study, "second", createTranslator(() => "en"))).toEqual({ ref: studyRef, summary: "Research source 2 · Revision 7" });
+  expect(researchSelection(study, "second", createTranslator(() => "zh-Hans"))?.summary).toBe("研究来源 2 · 版本 7");
+  let reply: unknown = snapshot, generation = 1, revoke = false, reads = 0;
+  const sdk = { connection: () => state, active: () => true, generation: 1, workspaceGeneration: () => 1,
+    sourceGrantGeneration: () => generation, workspaceViews: () => [{ id: "research", status: "enabled" }],
+    invokeOnConnection: async (method: string, params: unknown) => {
+      reads++;
+      expect(method).toBe("research.get");
+      expect(params).toEqual({ session_key: "s", study_id: "study" });
+      if (revoke) generation++;
+      return reply;
+    } } as unknown as PanelSdk;
+  const current = () => currentSource(sdk, studyRef, "one");
+  expect(await current()).toBe(false);
+  expect(reads).toBe(0);
+  state.workspace_selection_v4 = true;
+  state.workspace_selection_v3 = state.workspace_selection_v2 = false;
+  expect(await current()).toBe(true);
+  for (const change of [{ session_key: "other" }, { run_id: "other" }, { study_id: "other" }, { revision: "8" },
+    { selection_source_ids: undefined }, { selection_source_ids: [] }, { selection_source_ids: ["second", "second"] },
+    { sources: [source, source] }, ...[{ private: true }, { excluded: true }, { superseded: true }, { lead_only: true },
+      { digest: "b".repeat(64) }].map(change => ({ sources: [{ ...source, ...change }] }))]) {
+    reply = { ...snapshot, ...change };
+    expect(await current()).toBe(false);
+  }
+  reply = snapshot;
+  const original = sourceGrant(sdk, "s", "research");
+  for (const key of ["subject", "endpoint"] as const) {
+    const value = state[key];
+    state[key] = "other";
+    expect(sourceGrant(sdk, "s", "research") === original).toBe(false);
+    state[key] = value;
+  }
+  expect(sourceGrant(sdk, "other", "research") === original).toBe(false);
+  revoke = true;
+  expect(await current()).toBe(false);
+});
+
+test("workspaceFeedback v4 observes research revisions until dispatch and keeps one unknown receipt", async () => {
+  const message = workspaceFeedback([studyFile], "Review", "s", "owner")!;
+  const listeners = new Map<string, (event: { topic: string; data: unknown }) => void>();
+  const sdk = { on(topic: string, listener: (event: { topic: string; data: unknown }) => void) {
+    listeners.set(topic, listener);
+    return () => listeners.delete(topic);
+  } } as unknown as PanelSdk;
+  const watch = watchSelectionRevisions(sdk, message);
+  const changed = (session_key: string, study_id: string, revision: string) =>
+    listeners.get("research.changed")!({ topic: "research.changed", data: { session_key, study_id, revision } });
+  changed("other", "study", "8");
+  changed("s", "study", "7");
+  expect(watch.changed()).toBe(false);
+  changed("s", "study", "8");
+  expect(watch.changed()).toBe(true);
+  watch.release();
+  expect(listeners.size).toBe(0);
+  const readSdk = { ...sdk, connection: () => ({ state: "connected", subject: "me", endpoint: "ipc", live_events: true,
+    workspace_v1: true, workspace_selection_v4: true }), active: () => true, generation: 1, workspaceGeneration: () => 1,
+    sourceGrantGeneration: () => 1, workspaceViews: () => [{ id: "research", status: "enabled" }],
+    invokeOnConnection: async () => {
+      changed("s", "other", "8");
+      return { session_key: "s", study_id: "study", run_id: "run", revision: "7", selection_source_ids: ["second"],
+        sources: [{ id: "second", digest: evidence.digest, private: false, lead_only: false, excluded: false }] };
+    } } as unknown as PanelSdk;
+  const sibling = watchSelectionRevisions(readSdk, message);
+  // A matching, already captured reply must not override the invalidation during the read.
+  expect(await currentSource(readSdk, studyRef, "one")).toBe(true);
+  expect(sibling.changed()).toBe(true);
+  sibling.release();
+  const paragraph = watchSelectionRevisions(sdk, workspaceFeedback([sourceFile("document")], "Review", "s", "owner")!);
+  expect(listeners.has("research.changed")).toBe(false);
+  paragraph.release();
+
+  let generation = 1;
+  const sends = createChatSends(() => generation, () => true, () => {});
+  const id = sends.composerId("s");
+  const request = { params: { message, session_key: "s", idempotency_key: "first" }, owner: "owner", textOwner: "chat",
+    binding: null, text: "Review", files: [studyFile] };
+  const finish = sends.beginChatSend(id, "first", request)!;
+  sends.dispatchFeedback(id);
+  finish(true);
+  expect(sends.beginChatSend(id, "another", request)).toBe(null);
+  expect(sends.feedbackRequest(sends.composerId("other"))).toBe(undefined);
+  sends.beginChatSend(id, "first")!(false, true);
+  expect(sends.feedbackRequest(id)).toBe(request);
+  generation++;
+  expect(sends.feedbackRequest(id)).toBe(undefined);
 });

@@ -404,8 +404,8 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   }
 
   const workspacePending = signal(false);
-  const selectionViews = ["catalog", "sheet", "document", "trade"] as const;
-  const grantGenerations = { catalog: signal(0), sheet: signal(0), document: signal(0), trade: signal(0) };
+  const selectionViews = ["catalog", "sheet", "document", "trade", "research"] as const;
+  const grantGenerations = { catalog: signal(0), sheet: signal(0), document: signal(0), trade: signal(0), research: signal(0) };
   const granted = (panel: PanelView | null, view: SelectionView) => !!panel?.workspace.some(row =>
     row.id === view && row.status === "enabled" && (view !== "catalog" || row.permissions?.includes("workbench.create")));
   function feedbackText(request: FailedFeedback) {

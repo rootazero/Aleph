@@ -2292,3 +2292,47 @@ fn workspace_feedback_late_page_preserves_only_current_matching_counts() {
         assert!(snapshot["rows"][0].get("workspace_feedback").is_none());
     }
 }
+
+#[test]
+fn workspace_feedback_research_requires_matching_read_and_current_grants() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    let grant = |research: &str| {
+        json!(["sheet",{"document":"d","trade":"t","research":research}]).to_string()
+    };
+    let mut page = paged_history(
+        None,
+        json!([{"message_id":"42","role":"user","content":"Q","run_id":"r","workspace_feedback":{"version":4,"items":[{
+            "key":{"session":"s-1","kind":"research","id":"study"},"session_instance":"one","revision":"7",
+            "component":"evidence","range":{"type":"evidence","run_id":"run","source_id":"private","digest":"a".repeat(64)}}]}}]),
+        None,
+        Some("b"),
+        "ready",
+    );
+    page["session_instance"] = json!("one");
+    model.bind_feedback_grant(grant("old"));
+    let hidden = |snapshot: Value| assert!(snapshot["rows"][0].get("workspace_feedback").is_none());
+    hidden(model.replace_history(page.clone(), Value::Null));
+    page["feedback_read_grant"] = json!(grant("old"));
+    let expected = json!({"ranges":1,"component":"evidence"});
+    let snapshot = model.replace_history(page.clone(), Value::Null);
+    assert_eq!(snapshot["rows"][0]["workspace_feedback"], expected);
+    assert!(!snapshot.to_string().contains("private"));
+    model.bind_feedback_grant(json!(["sheet",{"document":"d","trade":"t"}]).to_string());
+    hidden(model.replace_history(page.clone(), Value::Null));
+    model.bind_feedback_grant(grant("new"));
+    hidden(model.replace_history(page.clone(), Value::Null));
+    let mut current = page.clone();
+    current["feedback_read_grant"] = json!(grant("new"));
+    model.replace_history(current.clone(), Value::Null);
+    assert_eq!(
+        model.replace_history(page.clone(), Value::Null)["rows"][0]["workspace_feedback"],
+        expected
+    );
+    for field in ["message_id", "content", "run_id"] {
+        model.replace_history(current.clone(), Value::Null);
+        let mut changed = page.clone();
+        changed["messages"][0][field] = json!("other");
+        hidden(model.replace_history(changed, Value::Null));
+    }
+}

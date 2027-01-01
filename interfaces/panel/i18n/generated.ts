@@ -1469,6 +1469,7 @@ export type Args = {
   "chat.panel.remove_name": { "name": string };
   "chat.panel.replay_busy": undefined;
   "chat.panel.replying": undefined;
+  "chat.panel.research_history_selection": { "ranges": string };
   "chat.panel.research_pane_add_question": undefined;
   "chat.panel.research_pane_add_source": undefined;
   "chat.panel.research_pane_affects": undefined;
@@ -1546,6 +1547,7 @@ export type Args = {
   "chat.panel.research_pane_sources": undefined;
   "chat.panel.research_pane_stop_research": undefined;
   "chat.panel.research_pane_stopped": undefined;
+  "chat.panel.research_selection": { "ordinal": string, "revision": string };
   "chat.panel.reset_font": undefined;
   "chat.panel.reset_theme": undefined;
   "chat.panel.restore_failed_draft": undefined;
@@ -15607,6 +15609,13 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "正在回复…";
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.research_history_selection":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "ranges") || typeof args["ranges"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Research evidence referenced at send time · " + String(args["ranges"]);
+          case "zh-Hans": return "发送时引用的研究证据 · " + String(args["ranges"]);
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.research_pane_add_question":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -16144,6 +16153,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Stopped";
           case "zh-Hans": return "已停止";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_selection":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "ordinal") || typeof args["ordinal"] !== "string" || !Object.hasOwn(args, "revision") || typeof args["revision"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Research source " + String(args["ordinal"]) + " · Revision " + String(args["revision"]);
+          case "zh-Hans": return "研究来源 " + String(args["ordinal"]) + " · 版本 " + String(args["revision"]);
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.reset_font":

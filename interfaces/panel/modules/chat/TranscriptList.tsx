@@ -28,7 +28,7 @@ const messageIcons = {
 };
 
 export type RenderedTranscript = {
-  feedbackVisible: (component?: "paragraph" | "chart") => boolean;
+  feedbackVisible: (component?: "paragraph" | "chart" | "evidence") => boolean;
   answers: WeakSet<AnswerRow>;
   prose: WeakMap<Extract<ChatRow, { kind: "text" }>, () => { text: string; pending: boolean }>;
 };
@@ -119,6 +119,7 @@ function TranscriptItem(props: {
   function feedbackLabel(note: NonNullable<ReturnType<typeof feedback>>) {
     const ranges = String(note.ranges);
     if ("cells" in note) return t("chat.panel.sheet_history_selection", { ranges, cells: String(note.cells) });
+    if (note.component === "evidence") return t("chat.panel.research_history_selection", { ranges });
     return note.component === "paragraph" ? t("chat.panel.paragraph_history_selection", { ranges })
       : t("chat.panel.chart_history_selection", { ranges });
   }
