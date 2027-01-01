@@ -2,6 +2,7 @@
 import re
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = ROOT / 'docs/reference'
@@ -34,6 +35,28 @@ class WorkbenchDocs(unittest.TestCase):
                 with self.subTest(name=name, replacement=replacement), self.assertRaises(AssertionError):
                     self.check_renderers(CHAT.replace(branch, replacement))
 
+    def check_link(self, link):
+        path, separator, fragment = link.partition('#')
+        target = REFERENCE / path
+        self.assertTrue(target.is_file(), link)
+        if separator:
+            self.assertTrue(fragment, link)
+            self.assertEqual(target.suffix, '.md', link)
+            # The locator links directly to plain Chinese ATX headings.
+            headings = re.findall(r'^#{1,6}[ \t]+(.+?)[ \t]*$', target.read_text(), re.M)
+            self.assertIn(fragment, headings, link)
+
+    def test_workbench_links(self):
+        with TemporaryDirectory() as directory:
+            guide = Path(directory) / 'guide.md'
+            guide.write_text('## 三稿评审\n仅有正文\n')
+            self.check_link(str(guide))
+            self.check_link(f'{guide}#三稿评审')
+            for link in (f'{directory}/missing.md#三稿评审', f'{guide}#缺失标题',
+                         f'{guide}#', f'{guide}#仅有正文'):
+                with self.subTest(link=link), self.assertRaises(AssertionError):
+                    self.check_link(link)
+
     def test_workbench_entry(self):
         locator = (REFERENCE / 'FEATURE_LOCATOR.md').read_text()
         self.assertTrue('### 对话右栏工作台' in locator, 'Missing workbench entry')
@@ -54,8 +77,8 @@ class WorkbenchDocs(unittest.TestCase):
         for path in ['MODE_SYSTEM.md', 'DESKTOP_SHELL.md', '../../qa/workbench_dual.py',
                      '../superpowers/runs/2026-12-17-workbench.md']:
             self.assertIn(path, links)
-        for path in links:
-            self.assertTrue((REFERENCE / path).is_file(), path)
+        for link in links:
+            self.check_link(link)
 
 
 class TriggerTests(unittest.TestCase):
