@@ -236,6 +236,17 @@ fn privacy_query_failure_blocks_otherwise_readable_capture() {
         )
         .unwrap();
     assert!(db.private("room").is_err());
+    let mut db = db;
+    let projected = crate::research::control::handle_with_selection(
+        &mut db,
+        "owner",
+        "research.get",
+        json!({"session_key":"room","study_id":s.study_id}),
+        true,
+    )
+    .unwrap();
+    assert_eq!(projected["selection_source_ids"], json!([]));
+    assert_eq!(projected["sources"], s.snapshot()["sources"]);
     assert!(db.get::<Study>("room", &s.study_id).is_ok());
     assert_eq!(key.read_at(&path, 1024), None);
 }
@@ -301,4 +312,127 @@ fn page_checks_only_requested_studies_and_each_source_independently() {
     assert!(current_at(&path, "room", picks()).is_empty());
     db.purge("room").unwrap();
     assert!(current_at(&path, "room", picks()).is_empty());
+}
+
+#[test]
+fn research_get_projects_only_eligible_ids_without_changing_details() {
+    use crate::research::control::handle_with_selection;
+    let dir = tempfile::tempdir().unwrap();
+    for (change, expected) in [
+        ((|_: &mut Study| {}) as fn(&mut Study), vec![0, 1]),
+        (|s: &mut Study| s.sources[0].excluded = true, vec![1]),
+        (
+            |s: &mut Study| {
+                s.calls.remove(&s.sources[1].call_id);
+            },
+            vec![0],
+        ),
+        (
+            |s: &mut Study| s.sources[1].id = s.sources[0].id.clone(),
+            vec![],
+        ),
+        (
+            |s: &mut Study| s.sources[1].excerpt = "a".repeat(MAX_EXCERPT_BYTES + 1),
+            vec![0],
+        ),
+        (|s: &mut Study| s.sources[1].private = true, vec![0]),
+        (|s: &mut Study| s.run_id.clear(), vec![]),
+        (|s: &mut Study| s.revision = "01".into(), vec![]),
+    ] {
+        let mut s = captured();
+        change(&mut s);
+        let mut db = save(&dir.path().join(&s.study_id), &s);
+        let args = json!({"session_key":"room", "study_id":s.study_id});
+        let get = |db: &mut Store, actor, show| {
+            handle_with_selection(db, actor, "research.get", args.clone(), show)
+        };
+        assert!(get(&mut db, "other", true).is_err());
+        let legacy = get(&mut db, "owner", false).unwrap();
+        assert_eq!(legacy, s.snapshot());
+        let mut current = get(&mut db, "owner", true).unwrap();
+        let ids: Vec<_> = expected
+            .into_iter()
+            .map(|i: usize| &s.sources[i].id)
+            .collect();
+        assert_eq!(
+            current
+                .as_object_mut()
+                .unwrap()
+                .remove("selection_source_ids"),
+            Some(json!(ids))
+        );
+        assert_eq!(current, legacy);
+        db.create("room", "other", "private", &json!({"private":true}))
+            .unwrap();
+        let protected = get(&mut db, "owner", true).unwrap();
+        assert_eq!(protected["selection_source_ids"], json!([]));
+        assert_eq!(protected["sources"], legacy["sources"]);
+    }
+}
+
+#[test]
+fn research_get_projects_the_reconciled_revision_without_persisting_ids() {
+    use crate::research::control::handle_with_selection;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = running_with_sources();
+    s.process = "previous process".into();
+    let mut db = save(&dir.path().join("research.sqlite"), &s);
+    for _ in 0..2 {
+        let snapshot = handle_with_selection(
+            &mut db,
+            "owner",
+            "research.get",
+            json!({"session_key":"room", "study_id":s.study_id}),
+            true,
+        )
+        .unwrap();
+        assert_eq!(snapshot["revision"], "2");
+        assert_eq!(snapshot["state"], "paused");
+        assert_eq!(
+            snapshot["selection_source_ids"],
+            json!([s.sources[0].id, s.sources[1].id])
+        );
+        let stored: serde_json::Value = db.get("room", &s.study_id).unwrap();
+        assert!(stored.get("selection_source_ids").is_none());
+    }
+    let list = handle_with_selection(
+        &mut db,
+        "owner",
+        "research.list",
+        json!({"session_key":"room"}),
+        true,
+    )
+    .unwrap();
+    assert!(list["items"][0].get("selection_source_ids").is_none());
+}
+
+#[test]
+fn research_selection_limits_wire_ids_by_bytes_but_not_the_owner() {
+    let boundary = "界".repeat(2730) + "ab";
+    assert_eq!(boundary.len(), 8192);
+    for field in ["session", "study", "run", "source", "owner"] {
+        for extra in ["", "c"] {
+            let mut s = captured();
+            let value = boundary.clone() + extra;
+            match field {
+                "session" => s.session_key = value,
+                "study" => s.study_id = value,
+                "run" => s.run_id = value,
+                "source" => s.sources[1].id = value,
+                "owner" => s.owner = value,
+                _ => unreachable!(),
+            }
+            let ids = source_ids(&s.owner, &s.session_key, &s.study_id, &s);
+            let expected = extra.is_empty() || field == "owner";
+            assert_eq!(
+                ids.contains(&s.sources[1].id.as_str()),
+                expected,
+                "{field} {extra}"
+            );
+            assert_eq!(
+                ids.contains(&s.sources[0].id.as_str()),
+                expected || field == "source"
+            );
+        }
+    }
 }

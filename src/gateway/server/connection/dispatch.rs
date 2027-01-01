@@ -513,7 +513,7 @@ pub(crate) async fn device_trade_test_origin(
 }
 
 #[cfg(all(test, any(unix, windows)))]
-async fn device_workbench_test_origin(
+pub(crate) async fn device_workbench_test_origin(
     id: &str,
     web: bool,
     granted: Vec<aleph_protocol::system_hello::Feature>,
@@ -1599,7 +1599,7 @@ pub(super) async fn dispatch_for_peer(
     }
     if matches!(
         req.method.as_str(),
-        "chat.history" | "exec.approvals.pending" | "exec.approval.resolve"
+        "chat.history" | "research.get" | "exec.approvals.pending" | "exec.approval.resolve"
     ) || req.method.starts_with("exec.native.")
     {
         return PANEL_SHELL_ORIGIN

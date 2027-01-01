@@ -1,7 +1,7 @@
 mod attempt;
 mod capture;
 mod control;
-pub(crate) use control::rpc;
+pub(crate) use control::{get_with_selection, rpc};
 pub use state::Contribution;
 pub(crate) mod egress;
 mod evidence;

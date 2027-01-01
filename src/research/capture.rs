@@ -14,7 +14,7 @@ use url::Url;
 
 const MAX_TITLE_BYTES: usize = 256;
 pub(super) const MAX_EXCERPT_BYTES: usize = 1024;
-const MAX_LOCATOR_BYTES: usize = 8192;
+pub(super) const MAX_LOCATOR_BYTES: usize = 8192;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservedSource {

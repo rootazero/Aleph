@@ -51,6 +51,18 @@ impl Store {
         snapshot.commit().map_err(err)?;
         Ok(result)
     }
+    pub(super) fn get_with_privacy<T: DeserializeOwned>(
+        &self,
+        session: &str,
+        id: &str,
+    ) -> Result<(T, bool)> {
+        let snapshot = self.0.unchecked_transaction().map_err(err)?;
+        let study = self.get(session, id)?;
+        // An unreadable sibling disables selection but must not hide the study.
+        let private = self.private(session).unwrap_or(true);
+        snapshot.commit().map_err(err)?;
+        Ok((study, private))
+    }
     pub fn get<T: DeserializeOwned>(&self, session: &str, id: &str) -> Result<T> {
         read(
             self.0

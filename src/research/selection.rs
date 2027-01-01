@@ -1,6 +1,6 @@
 //! Check captures after the gateway authorizes the owner and canonical session.
 use super::{
-    capture::{canonical_web_locator, MAX_EXCERPT_BYTES},
+    capture::{canonical_web_locator, MAX_EXCERPT_BYTES, MAX_LOCATOR_BYTES},
     store::Store,
 };
 use std::{collections::HashSet, path::Path};
@@ -28,15 +28,11 @@ impl EvidenceSelection<'_> {
 
     fn validate_key(&self) -> Option<()> {
         let revision = self.revision.parse::<u64>().ok()?;
-        if [
-            self.owner,
-            self.session_key,
-            self.study_id,
-            self.run_id,
-            self.source_id,
-        ]
-        .iter()
-        .any(|field| field.trim().is_empty())
+        // V4 bounds the wire identifiers by the capture locator limit. The owner is local.
+        if self.owner.trim().is_empty()
+            || [self.session_key, self.study_id, self.run_id, self.source_id]
+                .iter()
+                .any(|field| field.len() > MAX_LOCATOR_BYTES || field.trim().is_empty())
             || revision == 0
             || revision.to_string() != self.revision
             || self.digest.len() != 64
@@ -95,6 +91,32 @@ impl EvidenceSelection<'_> {
         }
         Some(&source.excerpt)
     }
+}
+
+pub(super) fn source_ids<'a>(
+    owner: &str,
+    session_key: &str,
+    study_id: &str,
+    study: &'a super::state::Study,
+) -> Vec<&'a str> {
+    study
+        .sources
+        .iter()
+        .filter_map(|source| {
+            let pick = EvidenceSelection {
+                owner,
+                session_key,
+                study_id,
+                run_id: &study.run_id,
+                revision: study.revision.clone(),
+                source_id: &source.id,
+                digest: &source.digest,
+            };
+            pick.validate_key()?;
+            pick.checked_excerpt(study, MAX_EXCERPT_BYTES)?;
+            Some(source.id.as_str())
+        })
+        .collect()
 }
 
 pub(crate) fn current_on_page(
