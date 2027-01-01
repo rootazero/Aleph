@@ -33,6 +33,9 @@ export function readConnection(value: unknown): ConnectionState | null {
   if (connection.live_events && connection.workspace_v1 && typeof raw.workspace_selection_v2 === "boolean") {
     connection.workspace_selection_v2 = raw.workspace_selection_v2;
   }
+  if (connection.live_events && connection.workspace_v1 && typeof raw.workspace_selection_v4 === "boolean") {
+    connection.workspace_selection_v4 = raw.workspace_selection_v4;
+  }
   if (connection.live_events && connection.workspace_v1 &&
     typeof raw.workspace_selection_v3_paragraph === "boolean" && typeof raw.workspace_selection_v3_time === "boolean" &&
     raw.workspace_selection_v3 === (raw.workspace_selection_v3_paragraph || raw.workspace_selection_v3_time)) {
@@ -60,5 +63,6 @@ export function connectionChanged(previous: ConnectionState, next: ConnectionSta
     next.workspace_selection_v3 !== previous.workspace_selection_v3 ||
     next.workspace_selection_v3_paragraph !== previous.workspace_selection_v3_paragraph ||
     next.workspace_selection_v3_time !== previous.workspace_selection_v3_time ||
+    next.workspace_selection_v4 !== previous.workspace_selection_v4 ||
     next.workspace_selection_v2 !== previous.workspace_selection_v2 || next.workspace_tray !== previous.workspace_tray;
 }

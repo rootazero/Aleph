@@ -319,14 +319,14 @@ test("first_frame_is_hello", async () => {
   socket().open();
   assert.deepEqual(socket().sent, [helloPayload(1)]);
   const expected = JSON.parse(frame("hello").payload);
-  expected.params.features.push("chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_design_review_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_selection_v2", "workspace_selection_v3", "workspace_trade_v1", "workspace_trade_time_v1");
+  expected.params.features.push("chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_design_review_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_selection_v2", "workspace_selection_v3", "workspace_selection_v4", "workspace_trade_v1", "workspace_trade_time_v1");
   assert.deepEqual(JSON.parse(helloPayload(1)), expected);
   socket().reply(hello(1, ["live_events", "workspace_tray"]));
   await tick();
   assert.deepEqual(events.at(-1), {
     name: "aleph.connection",
     data: { state: "connected", endpoint: "https://aleph.test:18790", subject: "0123abcd", pairing: false,
-      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, max_message_bytes: golden.max_payload, workspace_v1: false, workspace_selection_v2: false, workspace_selection_v3: false, workspace_selection_v3_paragraph: false, workspace_selection_v3_time: false, workspace_design_review_v1: false, can_disconnect: true },
+      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, max_message_bytes: golden.max_payload, workspace_v1: false, workspace_selection_v2: false, workspace_selection_v3: false, workspace_selection_v3_paragraph: false, workspace_selection_v3_time: false, workspace_selection_v4: false, workspace_design_review_v1: false, can_disconnect: true },
   });
   socket().close();
   assert.equal((await host.call("aleph.connection")).workspace_tray, undefined);
@@ -2110,6 +2110,49 @@ test("design review requires this socket's complete grant without transcript or 
     old.reply(hello(1, review));
     await tick();
     assert.equal((await state()).workspace_design_review_v1, undefined);
+  }
+});
+
+test("selection v4 full hello fits the 1024-byte budget in both directions", async () => {
+  const { player, env, socket } = harness();
+  const host = await createHost(player, env);
+  socket().open();
+  const request = socket().sent[0];
+  const reply = hello(1, JSON.parse(request).params.features);
+  reply.result.limits.max_message_bytes = 1024;
+  reply.result.connection_id = "web-v1-" + "a".repeat(36);
+  reply.result.subject = "b".repeat(32);
+  assert.ok(Buffer.byteLength(request) <= 1024);
+  assert.ok(Buffer.byteLength(JSON.stringify(reply)) <= 1024);
+  socket().reply(reply);
+  const current = await host.call("aleph.connection");
+  assert.equal(current.workspace_selection_v4, true);
+  assert.equal(current.workspace_selection_v3_paragraph, true);
+  assert.equal(current.workspace_selection_v3_time, true);
+  assert.equal(current.workspace_selection_v2, true);
+});
+
+test("selection v4 requires the complete current grant independently of v2 and v3", async () => {
+  const features = ["live_events", "chat_transcript", "workspace_v1", "workspace_catalog_v1", "workspace_catalog_v2",
+    "workspace_selection_v4"];
+  const { player, env, socket } = harness();
+  const host = await createHost(player, env);
+  const state = () => host.call("aleph.connection");
+  const offers = [features, ...features.map((_, i) => features.filter((_, j) => i !== j)),
+    [...features, "workspace_selection_v4"], [...features, "unknown"], [...features, "workspace_selection_v3"]];
+  for (const offered of offers) {
+    const current = socket();
+    current.open();
+    assert.equal((await state()).workspace_selection_v4, undefined);
+    current.reply(hello(1, offered));
+    const connected = await state();
+    assert.equal(connected.workspace_selection_v4, offered === features, offered.join(","));
+    assert.equal(connected.workspace_selection_v2, false);
+    assert.equal(connected.workspace_selection_v3, false);
+    current.close();
+    await host.call("aleph.connect", null);
+    current.reply(hello(1, features));
+    assert.equal((await state()).workspace_selection_v4, undefined);
   }
 });
 

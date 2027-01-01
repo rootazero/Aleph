@@ -770,6 +770,9 @@ impl Shared {
                         state["workspace_selection_v2"] = json!(
                             link.live_events && granted && client.hello_workspace_selection_v2()
                         );
+                        state["workspace_selection_v4"] = json!(
+                            link.live_events && granted && client.hello_workspace_selection_v4()
+                        );
                     }
                 }
             }
@@ -1247,6 +1250,7 @@ pub(crate) fn hello() -> HelloParams {
             Feature::WorkspaceCatalogV2,
             Feature::WorkspaceSelectionV2,
             Feature::WorkspaceSelectionV3,
+            Feature::WorkspaceSelectionV4,
             Feature::WorkspaceTradeV1,
             Feature::WorkspaceTradeTimeV1,
         ],
@@ -1339,6 +1343,31 @@ mod tests {
         let engine =
             nsh_engine::Engine::start(config, || nsh_core::ApproxTextEngine, NoWindow).unwrap();
         (host, engine, rx)
+    }
+
+    #[test]
+    fn selection_v4_full_hello_fits_wire_budget() {
+        use aleph_protocol::{system_hello::negotiate_features, JsonRpcRequest, JsonRpcResponse};
+        let params = hello();
+        let id = json!("a".repeat(36));
+        let request = JsonRpcRequest::with_id("system.hello", Some(json!(params)), id.clone());
+        let features = negotiate_features(&params.features, &params.features);
+        assert!(features.contains(&Feature::WorkspaceSelectionV4));
+        let response = JsonRpcResponse::success(
+            id,
+            json!({
+                "protocol":params.protocol, "server":{"name":"aleph", "version":env!("CARGO_PKG_VERSION")},
+                "connection_id":format!("ipc-{}", "a".repeat(36)), "features":features,
+                "subject":"b".repeat(32), "first_ai_required":true,
+                "limits":{"max_message_bytes":1024,"max_inflight_requests":8}
+            }),
+        );
+        for frame in [
+            serde_json::to_vec(&request).unwrap(),
+            serde_json::to_vec(&response).unwrap(),
+        ] {
+            assert!(frame.len() <= 1024, "{} bytes", frame.len());
+        }
     }
 
     #[test]
@@ -1554,6 +1583,9 @@ mod tests {
         assert!(hello().features.contains(&Feature::ChatTranscript));
         assert!(hello().features.contains(&Feature::WorkspaceV1));
         assert!(hello().features.contains(&Feature::WorkspaceCatalogV2));
+        assert!(aleph_protocol::system_hello::admits_selection_v4(
+            &hello().features
+        ));
         assert!(hello().features.contains(&Feature::WorkspaceSelectionV2));
         use aleph_protocol::workbench::selection::Component;
         for component in [Component::Paragraph, Component::Chart] {

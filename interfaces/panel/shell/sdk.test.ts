@@ -1085,6 +1085,21 @@ test("design review follows the current live workspace connection", () => {
   }
 });
 
+test("selection v4 tracks only an explicit current workspace grant", () => {
+  const raw = { ...CONNECTED, live_events: true, workspace_v1: true, workspace_selection_v4: true };
+  const granted = readConnection(raw)!;
+  expect(granted.workspace_selection_v4).toBe(true);
+  const revoked = readConnection({ ...raw, workspace_selection_v4: false })!;
+  expect(revoked.workspace_selection_v4).toBe(false);
+  expect(connectionChanged(granted, revoked)).toBe(true);
+  for (const patch of [{ state: "disconnected" }, { state: "connecting" }, { live_events: false },
+    { workspace_v1: false }, { workspace_selection_v4: "true" }, { workspace_selection_v4: undefined }]) {
+    const current = readConnection({ ...raw, ...patch })!;
+    expect(current.workspace_selection_v4).toBe(undefined);
+    expect(connectionChanged(granted, current)).toBe(true);
+  }
+});
+
 test("selection v3 tracks each current source independently", () => {
   const raw = { ...CONNECTED, live_events: true, workspace_v1: true, workspace_selection_v3: true,
     workspace_selection_v3_paragraph: true, workspace_selection_v3_time: true };
