@@ -1,5 +1,6 @@
 #![allow(dead_code)] // The extracted engines retain their independent fixtures and diagnostics.
 
+pub mod application;
 mod artifacts;
 mod browser;
 mod dispatch;
