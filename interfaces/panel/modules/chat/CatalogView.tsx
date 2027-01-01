@@ -275,7 +275,7 @@ function CatalogEditor(props: { panel: PanelProps; id: string; evidenceInstance?
         references[0].available && !!currentSource(ref, references[0]) && sources[0].available !== false && !!currentSource(ref, sources[0]);
       if (!current()) return;
       return () => feedback({ key: { ...ref.key, kind: "simulation" }, revision: ref.revision, selection },
-        `${selection.symbol} · ${selection.start}–${selection.end} · ${ref.key.id} · v${ref.revision}`, current);
+        `${props.panel.t("chat.panel.feedback_simulation")} · ${selection.symbol} · ${selection.start}–${selection.end} · v${ref.revision}`, current);
     };
   }
   const readRisk: ReadRisk = async (ref, query) => {

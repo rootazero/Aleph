@@ -1,5 +1,5 @@
 import { messageSignal, type Translator } from "../../i18n";
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
 import { PanelAction, PanelInput, panelInputClass } from "../../ui";
 import type { PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
@@ -42,13 +42,25 @@ export function OfficeEditor(props: Props) {
     const body = draft.document()?.body;
     return body?.kind === "document" ? body.blocks : [];
   };
+  const paragraphNumbers = computed(() => {
+    const numbers = new Map<string, string>();
+    let number = 0;
+    for (const block of blocks()) {
+      if (block.kind === "paragraph") numbers.set(block.id, String(++number));
+    }
+    return numbers;
+  });
   function paragraph(block: Block) {
     const doc = draft.document(), feedback = props.feedback;
     if (!feedback || !doc || block.kind !== "paragraph" || !block.id.trim() || !block.text.trim()) return;
     const ready = () => draft.current() && draft.document() === doc && draft.status() === "saved" && !draft.composing();
-    if (!ready()) return;
-    return () => feedback({ key: draft.key, revision: doc.revision, selection: { type: "paragraph", block: block.id } },
-      `${t("chat.panel.office_editor_paragraph")} · ${block.id} · v${doc.revision}`, ready);
+    const number = paragraphNumbers().get(block.id);
+    if (!number || !ready()) return;
+    return {
+      label: t("chat.panel.return_numbered_paragraph", { number }),
+      send: () => feedback({ key: draft.key, revision: doc.revision, selection: { type: "paragraph", block: block.id } },
+        `${t("chat.panel.feedback_paragraph", { number })} · v${doc.revision}`, ready),
+    };
   }
   const choices = signal<ResourceKey[]>([]);
   const choice = signal<{ source: ResourceKey; revision: string } | null>(null);
@@ -109,7 +121,8 @@ export function OfficeEditor(props: Props) {
         label={block().kind === "title" ? t("chat.panel.office_editor_title") : block().kind === "list" ? t("chat.panel.office_editor_list_one_item_per_line") : t("chat.panel.office_editor_paragraph")} />}>
         <View class="h-72"><SheetEditor interact={props.interact} grid={{ ...(block() as Extract<Block, {kind:"grid"}>).grid, kind:"sheet" }} draft={draft.grid(block().id)} readOnly={props.readOnly} t={props.t} /></View>
       </If>
-      <If when={paragraph(block())}>{quote => <PanelAction label={t("chat.panel.return_paragraph")} onPress={() => quote()()} />}</If>
+      <If when={paragraph(block())}>{quote => <PanelAction label={t("chat.panel.return_paragraph")}
+        accessibilityLabel={quote().label} onPress={() => quote().send()} />}</If>
     </View>}</Each>
   </View></Scroll>;
 }

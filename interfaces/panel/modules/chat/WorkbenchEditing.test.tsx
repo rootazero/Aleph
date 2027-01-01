@@ -1267,7 +1267,8 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
             imports.push(params);
             doc = { key: params.key, revision: "1", body: { kind: "document", blocks: [{ id: "p", kind: "paragraph", text: "Original" }] } };
             if (feedback?.mixed) doc.body.blocks.push({ id: "t", kind: "title", text: "private title" },
-              { id: "l", kind: "list", items: ["private item"] }, { id: "blank", kind: "paragraph", text: " " });
+              { id: "l", kind: "list", items: ["private item"] }, { id: "blank", kind: "paragraph", text: " " },
+              { id: "e4cd5f11-b336-4575-8951-fe4557fd71de", kind: "paragraph", text: "Second nonempty" });
             if (loseImport && imports.length === 1) return { error: { code: -32000, message: "Lost response" } };
             return ok({ key: doc.key, revision: doc.revision, request_id: params.request_id });
           case "workbench.export":
@@ -2001,19 +2002,20 @@ test("report snapshot stays independent when the linked sheet advances", async (
 
 for (const granted of [true, false]) test(`workspace feedback paragraph grant ${granted}`, async () => {
   const { app, writes, sends, reads, key } = await openReport(undefined, false, true, false, { granted, mixed: true });
-  const label = "Return paragraph to chat";
+  const label = "label:Return paragraph 3 to chat";
   if (granted) await app.waitFor(label);
-  expect([app.shows(label), writes.length, reads()]).toEqual([granted, 0, 1]);
+  expect([app.shows("label:Return paragraph 1 to chat"), app.shows("label:Return paragraph 2 to chat"), app.shows(label), writes.length, reads()])
+    .toEqual([granted, false, granted, 0, 1]);
   if (!granted) return;
   await app.press(label);
-  await app.waitFor("Paragraph · p · v1");
+  await app.waitFor("Paragraph 3 · v1");
   expect([app.value("label:Message"), sends.length, reads()]).toEqual(["Keep draft", 0, 2]);
   await app.press("Send");
   await app.waitUntil(() => sends.length === 1);
   expect(sends[0].message).toEqual({ type: "workspace_feedback", text: "Keep draft", selection: { version: 3, items: [
-    { key, session_instance: "one", revision: "1", component: "paragraph", range: { type: "paragraph", block: "p" } },
+    { key, session_instance: "one", revision: "1", component: "paragraph", range: { type: "paragraph", block: "e4cd5f11-b336-4575-8951-fe4557fd71de" } },
   ] } });
-  expect(reads()).toBe(3);
+  expect([reads(), writes.length]).toEqual([3, 0]);
 });
 
 test("workspace feedback hides paragraph while composing on narrow editor", async () => {
@@ -2039,10 +2041,10 @@ test("workspace feedback hides a dirty paragraph while the save is pending", asy
 });
 
 test("workspace feedback removes a read-only paragraph without changing the draft", async () => {
-  const { app, writes, sends, reads } = await openReport(undefined, false, true, false, { granted: true, readOnly: true, width: 540 });
-  await app.press("Return paragraph to chat");
-  await app.waitFor("Paragraph · p · v1");
-  await app.press("label:Remove Paragraph · p · v1");
-  expect([app.shows("Paragraph · p · v1"), app.value("label:Message"), reads(), writes.length, sends.length])
+  const { app, writes, sends, reads } = await openReport(undefined, false, true, false, { granted: true, readOnly: true, mixed: true, width: 540 });
+  await app.press("label:Return paragraph 3 to chat");
+  await app.waitFor("Paragraph 3 · v1");
+  await app.press("label:Remove Paragraph 3 · v1");
+  expect([app.shows("Paragraph 3 · v1"), app.value("label:Message"), reads(), writes.length, sends.length])
     .toEqual([false, "Keep draft", 2, 0, 0]);
 });

@@ -1331,6 +1331,8 @@ export type Args = {
   "chat.panel.fallbacklabels_invalid_output": undefined;
   "chat.panel.fallbacklabels_timeout": undefined;
   "chat.panel.fallbacklabels_unavailable": undefined;
+  "chat.panel.feedback_paragraph": { "number": string };
+  "chat.panel.feedback_simulation": undefined;
   "chat.panel.files": undefined;
   "chat.panel.find_conversation": undefined;
   "chat.panel.fixed_mode": { "mode": string };
@@ -1553,6 +1555,7 @@ export type Args = {
   "chat.panel.retry_history": undefined;
   "chat.panel.retry_older": undefined;
   "chat.panel.retry_prompt": undefined;
+  "chat.panel.return_numbered_paragraph": { "number": string };
   "chat.panel.return_paragraph": undefined;
   "chat.panel.return_to_saved_draft": undefined;
   "chat.panel.review_add_annotation": undefined;
@@ -14638,6 +14641,20 @@ export function createTranslator(current: () => Locale): Translator {
           case "zh-Hans": return "路由服务不可用";
         }
         throw new RangeError("Unknown locale");
+      case "chat.panel.feedback_paragraph":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "number") || typeof args["number"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Paragraph " + String(args["number"]);
+          case "zh-Hans": return "第 " + String(args["number"]) + " 段";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.feedback_simulation":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Simulated market data";
+          case "zh-Hans": return "模拟行情";
+        }
+        throw new RangeError("Unknown locale");
       case "chat.panel.files":
         if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
         switch (current()) {
@@ -16190,6 +16207,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Retry last prompt";
           case "zh-Hans": return "重试上一条提示";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.return_numbered_paragraph":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "number") || typeof args["number"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Return paragraph " + String(args["number"]) + " to chat";
+          case "zh-Hans": return "将第 " + String(args["number"]) + " 段带回对话";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.return_paragraph":

@@ -1659,6 +1659,10 @@
     "chat.panel.fallbacklabels_invalid_output": {},
     "chat.panel.fallbacklabels_timeout": {},
     "chat.panel.fallbacklabels_unavailable": {},
+    "chat.panel.feedback_paragraph": {
+      "number": "string"
+    },
+    "chat.panel.feedback_simulation": {},
     "chat.panel.files": {},
     "chat.panel.find_conversation": {},
     "chat.panel.fixed_mode": {
@@ -1922,6 +1926,9 @@
     "chat.panel.retry_history": {},
     "chat.panel.retry_older": {},
     "chat.panel.retry_prompt": {},
+    "chat.panel.return_numbered_paragraph": {
+      "number": "string"
+    },
     "chat.panel.return_paragraph": {},
     "chat.panel.return_to_saved_draft": {},
     "chat.panel.review_add_annotation": {},

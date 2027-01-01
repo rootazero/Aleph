@@ -883,7 +883,10 @@ async function market(sources: "shared" | "separate" | "extra" | "other session"
   const { app, ref, state } = fixture;
   state.unsupported = false;
   state.editable = sources !== "separate";
-  if (grant) ref.revision = "9007199254740993";
+  if (grant) {
+    ref.key.id = "e4cd5f11-b336-4575-8951-fe4557fd71de";
+    ref.revision = "9007199254740993";
+  }
   if (sources === "other session") ref.key.session = "other";
   await app.setLocaleSettings({ languages: ["zh-CN"] });
   fixture.rows = [["AAA", "9007199254740992", "10"], ["BBB", "9007199254740992", "1"], ["AAA", "9007199254740993", "9"], ["AAA", "9007199254740994", "8"]];
@@ -1777,6 +1780,18 @@ for (const scenario of ["diff", "diagnostic", "verification", "other", "missing"
   });
 }
 
+const marketSummary = "模拟行情 · AAA · 9007199254740992–9007199254740994 · v9007199254740993";
+
+test("workspace feedback removes market selection by readable source and exact endpoints", async () => {
+  const { app, attempts, reads, requests, queries } = await market("separate", true);
+  await app.press("选择可见区间");
+  await app.press("将选区带回对话");
+  await app.waitFor(marketSummary);
+  await app.press(`label:移除 ${marketSummary}`);
+  expect([app.shows(marketSummary), app.value("label:消息"), attempts.length, reads.length, requests.length, queries.length])
+    .toEqual([false, "untouched draft", 0, 2, 0, 0]);
+});
+
 for (const granted of [true, false]) test(`workspace feedback market grant ${granted}`, async () => {
   const { app, queries, requests, attempts, reads, ref } = await market("separate", granted);
   const label = "将选区带回对话";
@@ -1786,7 +1801,7 @@ for (const granted of [true, false]) test(`workspace feedback market grant ${gra
   expect([app.shows(label), requests.length, queries.length, reads.length]).toEqual([granted, 0, 0, 1]);
   if (!granted) return;
   await app.press(label);
-  await app.waitFor("AAA · 9007199254740992–9007199254740994 · data · v9007199254740993");
+  await app.waitFor(marketSummary);
   expect([app.value("label:消息"), attempts.length, reads.length]).toEqual(["untouched draft", 0, 2]);
   await app.press("发送");
   await app.waitUntil(() => attempts.length === 1);
