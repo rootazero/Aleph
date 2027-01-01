@@ -1,6 +1,6 @@
 # 模拟应用的发布与只读查看
 
-截至 `9e32220983`，M0 至 M5 均未整体验收。当前实现可发布版本和查看获准摘要。**本机和远程都不能在产品中运行应用。** 没有应用删除、草稿、配置另存或确认执行入口。以下操作按当前源码和分项测试说明，正式双端验收仍按[路线图](../superpowers/plans/2026-12-29-intelligent-ui-roadmap.md)与[隔离应用计划](../superpowers/plans/2026-12-26-adaptive-workspace-03-apps.md)执行。
+截至 `f78f3901a1`，M0 至 M5 均未整体验收。当前实现可发布版本和查看获准摘要。**本机和远程都不能在产品中运行应用。** 没有应用删除、草稿、配置另存或确认执行入口。以下操作按当前源码和分项测试说明，正式双端验收仍按[路线图](../superpowers/plans/2026-12-29-intelligent-ui-roadmap.md)与[隔离应用计划](../superpowers/plans/2026-12-26-adaptive-workspace-03-apps.md)执行。
 
 ## 查看已发布的版本
 
@@ -32,9 +32,22 @@ Desktop IPC、设备远程与 Gateway Web 使用[握手](../../shared/protocol/s
 [提供程序](../../crates/aleph-browser-provider/src/application.rs)的正式启动返回 `Unsupported`。[运行契约](../../crates/aleph-browser-provider-ipc/src/application.rs)要求同时保证隔离、禁网、限额和可终止。初始预算为单实例 256 MiB、启动 5 秒、无响应 2 秒。摘要协商、受控 RPC、浏览器画面和编译成功都无法证明这些保证。
 
 - `342092575d` 在 macOS Chrome 159 与 Windows-test Chromium 145 独立无头加载[均线样本](../../qa/workbench/fixtures/strategy/index.html)。两端分别核对中英文两种尺寸共 12 个键盘、切图及拖动状态，另测 12 次非法输入和 6 次边界值。Mac 进程树 `phys_footprint` 为 272.74、282.74 MiB，Windows 独占驻留量（USS）为 123.99、146.03 MiB。
-- [受管 Chromium 探针](../../crates/aleph-browser-provider/src/application/tests/managed_strategy.rs) `754270e001` 配[外部监督](../../qa/workbench/app_runtime.py)检查曲线变化、暂停后计数恢复、模拟卡顿停止和已发现后代回收。macOS 用 `19c3033439` 监督，`mac271f/g` 的物理内存占用 `phys_footprint` 峰值下界为 356.72、352.53 MiB，均超过预算，前者有进程全程缺样。页面仍隐藏时计数恢复不能证明可见帧恢复。
-- Windows-test 两次读取 USS 遭拒。`82bff67504` 监督同版探针，`win271f/g` 改测进程私有提交量，峰值下界为 175.76、185.79 MiB，各有一次退出时枚举缺样。提交量包含未驻留的私有提交内存，不能替代 USS 或与 Mac 物理占用横比。探针退出 0，监督退出 2，资格仍为 `unsupported`。
+- 早期[受管 Chromium 探针](../../crates/aleph-browser-provider/src/application/tests/managed_strategy.rs) `754270e001` 使用 500 毫秒卡顿和 100 毫秒响应门槛。`19c3033439` 监督的 `mac271f/g` 物理占用下界为 356.72、352.53 MiB。Windows-test 两次读取 USS 遭拒，`82bff67504` 监督的 `win271f/g` 改测私有提交量，下界为 175.76、185.79 MiB。Mac 首次有进程全程缺样，Windows 两次均在退出时枚举缺样。隐藏时计数恢复不能证明可见帧恢复。
 
-两端均未证明完整后代回收、系统禁网、硬限额和正式超时策略。`419f94eaf2` → `fd12e35dda` 用替身连接测 360 组摘要读取，偏差由 58 降至 0。`d4917d9d05` 在 Windows-test 通过 53 项协议和 648 项 Core 筛选测试，包含修正的模拟来源断言。以上均未完成正式产品双端实机执行验证。
+### 两秒卡顿与进程回收
 
-复核时先按[测试环境说明](../../qa/workbench/MACOS.md)准备 Python 依赖。在仓库根目录运行 `python3 -m unittest discover -s qa/workbench -p test_app_runtime.py` 检查监督脚本，运行 `nsh test interfaces/panel/modules/chat/ApplicationView.test.tsx` 检查摘要交互。`981b547e21` 的 Web 源码和生成物各 4096 组、设备远程 2052 组协商检查中，各有 34 组获准查看应用。重放协商组合没有启动应用，旧端缺扩展也无需更改协议版本号。
+`2ba9703b02` 用固定三秒卡顿检查两秒无响应门槛。[外部监督](../../qa/workbench/app_runtime.py)记录的五次运行都回收了直接子进程。从收到页面信号到开始停止，macOS 两次为 2003.090、2004.989 毫秒，Windows-test 三次为 2017.912、2007.386、2004.630 毫秒。无 Job 的 `win302b` 等待两秒后仍有两个浏览器后代，监督器清理后归零，该次仍失败。
+
+五次采样均有缺口。macOS 的 `phys_footprint` 峰值下界为 354.25、352.76 MiB，均超过 256 MiB。Windows 私有提交量下界为 187.54、187.40、191.26 MiB，含未驻留内存，不能替代 USS、与 Mac 横比或证明限额生效。
+
+`f78f3901a1` 的 [Windows Job 监督器](../../qa/workbench/app_windows_job.py)在组外运行，将等待进程、同版 Rust 探针和浏览器树纳入 256 MiB 提交量限制。`tree303f/j` 正常退出后两秒内自然清空，系统记录的组峰值为 210.21、202.42 MiB。`tree303g/h/i` 首帧强停时分别有 12、11、11 个活动进程，5.56、4.19、4.76 毫秒后均归零。
+
+进程清空后，`tree303d` 和 `tree303diagc` 仍因 `LOCK` 共享冲突清理失败。组外所有者现仅对 Windows 错误 32 每隔 50 毫秒重试，预算一秒，每次重核目录身份及链接、重解析点。上述五次新测均清理成功，`tree303i` 重试一次，清理耗时 98.99 毫秒。
+
+[受管应用探针复测](../../qa/workbench/MACOS.md#受管应用探针复测)只验证固定样本。Windows Job 的组限额和回收结果不能证明正式运行具备完整隔离、系统禁网或任意负载下的终止保证。
+
+### 摘要与协议复核
+
+`419f94eaf2` → `fd12e35dda` 用替身连接测 360 组摘要读取，偏差由 58 降至 0。`d4917d9d05` 在 Windows-test 通过 53 项协议和 648 项 Core 筛选测试，包含修正的模拟来源断言。以上均未完成正式产品双端实机执行验证。
+
+[测试环境说明](../../qa/workbench/MACOS.md)列出依赖。在仓库根目录运行 `nsh test interfaces/panel/modules/chat/ApplicationView.test.tsx` 检查摘要交互。`981b547e21` 的 Web 源码和生成物各 4096 组、设备远程 2052 组协商检查中，各有 34 组获准查看应用。重放协商组合没有启动应用，旧端缺扩展也无需更改协议版本号。

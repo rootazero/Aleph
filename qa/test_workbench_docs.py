@@ -103,6 +103,22 @@ class WorkbenchDocs(unittest.TestCase):
         self.assertEqual(params['presentation'], 'editor')
         self.assertRegex(paragraph, r'`session_instance`.*workbench\.application.*`instance`')
 
+    def test_application_runtime_examples(self):
+        guide = (REFERENCE / 'INTELLIGENT_UI_APPLICATIONS.md').read_text()
+        link = '../../qa/workbench/MACOS.md#受管应用探针复测'
+        self.assertIn(f']({link})', guide)
+        self.check_link(link)
+        section = (ROOT / 'qa/workbench/MACOS.md').read_text().split('## 受管应用探针复测')[1].split('\n## ')[0]
+        commands = [line for block in re.findall(r'```(?:bash|powershell)\n(.*?)```', section, re.S)
+                    for line in block.splitlines() if re.search(r'app_(runtime|windows_job)\.py ', line)]
+        self.assertCountEqual([re.search(r'--host (\w+)', line)[1] for line in commands if 'app_runtime.py' in line],
+                              ['macos', 'windows'])
+        self.assertCountEqual(['--stop-after-frame' in line for line in commands if 'app_windows_job.py' in line],
+                              [False, True])
+        for line in commands:
+            self.assertIn('--probe ', line)
+            self.assertIn('--out ', line)
+
     def test_workbench_entry(self):
         locator = (REFERENCE / 'FEATURE_LOCATOR.md').read_text()
         self.assertTrue('### 对话右栏工作台' in locator, 'Missing workbench entry')

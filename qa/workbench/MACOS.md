@@ -1,6 +1,6 @@
 # macOS 工作台 M0 实测
 
-单独复测时，先完成“固定环境与提交”，然后按目标跳至 [M1 结构化回答复测](#结构化回答复测)或 [M2 表格选区回传复测](#表格选区回传复测)。下文 M0 的连续操作要求仅适用于 M0。
+[M5 受管应用探针复测](#受管应用探针复测)独立使用已有环境。单独复测 M1 或 M2 时，先完成“固定环境与提交”，然后按目标跳至 [M1 结构化回答复测](#结构化回答复测)或 [M2 表格选区回传复测](#表格选区回传复测)。下文 M0 的连续操作要求仅适用于 M0。
 
 本流程只给出复现方法。Desktop IPC 本机窗口和 Gateway 配对的 Chrome 分开判定，Windows 另需硬件加速交互桌面。[宿主边界](../../docs/reference/DESKTOP_SHELL.md)与[功能入口](../../docs/reference/FEATURE_LOCATOR.md#对话右栏工作台)供人工核对。
 
@@ -401,3 +401,62 @@ done
 **归档复核。** `answer-*` 目录保留截图和选区操作前的 `history-0.json`、`history-1.json`。成功报告中的 `feedback_calls`、`web_history_matched`、`history_ranges`、`history_cells` 是核验摘要。报告不含完整往返帧、提供方请求或反馈后的历史。人工逐项核对请求范围、历史响应和重进结果时，须在运行期间另行采集相关帧、请求与历史，或独立交互复测。采集资料仅在本地保留，分享前脱敏。
 
 另测移除或取消不发送、预检中移除再恢复、换主体或会话实例、撤权、旧响应迟到、版本变化和未知回执。检查原请求不会重复入队。旧服务明确拒绝时草稿应保留，提供方反馈请求为零。上述负例不能由一次成功发送替代。
+
+## 受管应用探针复测
+
+从独立工作树根目录开始，使用专用测试账号、已有的 Python 3.12 或更高版本、Pillow 12.3.0 和 psutil 7.2.2。以下路径对应 `2ba9703b02` 的提供程序库测试二进制和 `f78f3901a1` 的监督脚本。命令中的 SHA-256 仅适用于现场留存的二进制。先核对来源、版本和路径，只允许固定的 `application::tests::managed_strategy::application_managed_strategy_probe`。缺少可信二进制或依赖就停止，不自动构建，不加载用户应用包。每次让脚本在仅测试账号可写的 `target/qa/m5` 下创建新目录，禁止复用、符号链接和重解析点。
+
+**macOS Bash** 使用已有的本机 Chrome 和 Python 包目录。
+
+```bash
+(
+  set -eu
+  umask 077
+  export PYTHONPATH="$PWD/target/qa/m0/python"
+  export ALEPH_BROWSER_LIVE_CHROME_PATH='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  probe="$PWD/target/qa/m5/provider/debug/build/aleph-browser-provider/91b599f64a005e67/out/aleph_browser_provider-91b599f64a005e67"
+  test -x "$probe"
+  test -x "$ALEPH_BROWSER_LIVE_CHROME_PATH"
+  echo "d69d56324e4b07960a6a6d9c5198e93644c757553baf7333b5cd4a9cc01b526c  $probe" | shasum -a 256 -c -
+  export TMPDIR="$PWD/target/qa/m5"
+  python3 -B -m unittest discover -s qa/workbench -p 'test_app_*.py'
+  for run in 1 2; do
+    out="target/qa/m5/mac-$(uuidgen)-$run"
+    code=0
+    python3 -B qa/workbench/app_runtime.py --host macos --probe "$probe" --out "$out" || code=$?
+    echo "$out exit=$code"
+  done
+)
+```
+
+**64 位 Windows PowerShell** 使用已有的 Python 环境和 Chromium。`app_windows_job.py` 必须传 `--probe`，可选 `--stop-after-frame`。先测无 Job，再测两次正常退出和三次首帧强停。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$env:PYTHONPATH = (Resolve-Path 'target/qa/m0/python').Path
+$env:TEMP = $env:TMP = (Resolve-Path 'target/qa/m5').Path
+$env:RUST_MIN_STACK = '33554432'
+$env:ALEPH_BROWSER_LIVE_CHROME_PATH = (Resolve-Path 'target/qa/m0/browsers/chromium-1208/chrome-win64/chrome.exe').Path
+$probe = (Resolve-Path 'target/qa/m5/aleph_browser_provider-302abc.exe').Path
+if ((Get-FileHash $probe -Algorithm SHA256).Hash -ne '014DCBE8FA10E9C91E7A862BCB82B1CB1B795D6AFB558B60DDD3365CC69B0562') {
+    throw '探针摘要不符'
+}
+python -B -m unittest discover -s qa/workbench -p 'test_app_*.py'
+if ($LASTEXITCODE -ne 0) { throw '检查监督脚本失败' }
+foreach ($mode in 'sample','sample','sample','normal','normal','frame','frame','frame') {
+    $out = "target/qa/m5/$mode-$([guid]::NewGuid())"
+    switch ($mode) {
+        'sample' { python -B qa/workbench/app_runtime.py --host windows --probe $probe --out $out }
+        'normal' { python -B qa/workbench/app_windows_job.py --probe $probe --out $out }
+        'frame'  { python -B qa/workbench/app_windows_job.py --probe $probe --out $out --stop-after-frame }
+    }
+    Write-Output "$out exit=$LASTEXITCODE"
+}
+```
+
+**逐次判读** 有效运行中，监督脚本退出 1 表示失败或证据不完整，目录创建失败时可能没有报告。退出 2 须核对报告中 `observation=complete`、`errors=[]` 和 `qualification=unsupported`。普通监督脚本参数错误也可能退出 2。探针正常退出 0 只说明探针自身成功。
+
+- 无 Job 时核对 `report.json`、`samples.jsonl` 和 `probe/events.jsonl`。分开记录首帧、曲线变化、暂停恢复、三秒卡顿信号至开始停止的时间、监督清理前后残留和内存缺样。采样仅给下界。
+- Job 模式核对 `job.json` 与 `events.jsonl`。组外监督器先将等待进程加入 Job 再放行。正常运行要求 `natural_drain_on_time=true`，兜底终止不能抵消超时。强停要求同一次成员快照包含等待进程、探针和浏览器，保留 `before.png`，核对 `exit_after_stop=123`。两种模式都要检查 `after_stop` 的活动数、分配数与成员列表归零，`drained_on_time`、`drained`、`cleaned` 均为真，记录 `job_peak_bytes` 和 `cleanup_retries`。
+
+按[运行资格和历史结果](../../docs/reference/INTELLIGENT_UI_APPLICATIONS.md#两秒卡顿与进程回收)分别判定。该探针没有启动正式应用能力。原始记录位于本地 `.superpowers/verification/intelligent-ui-macos/m5/`，对照 `deadline-302/summary.json`、`job-303/summary.json` 和 `决策记录.md`。
