@@ -31292,3 +31292,67 @@ test("Research evidence uses only get authorization after an update without a no
   expect(app.shows(secondEvidence)).toBe(false);
   expect(rpcCalls(app, "research.get")).toBe(2);
 });
+
+test("Research evidence recovers a saved source after a sibling refresh fails during update", async () => {
+  const update = deferredReply<void>();
+  let reads = 0;
+  const app = await evidencePanel({
+    "research.get": () => {
+      if (++reads === 2) return new FixtureRefusal("Permission denied");
+      return reads === 1 ? evidenceStudy() : { ...evidenceStudy(), revision: "8", selection_source_ids: ["s1"] };
+    },
+    "research.update": async () => { await update.wait(); return { ...evidenceStudy(), revision: "8" }; },
+  });
+  await app.press("label:Research sections >> Questions");
+  await app.type("label:New question", "Keep this open question");
+  await app.press("label:Research sections >> Sources");
+  await app.type("label:Source location", "file:new");
+  try {
+    await app.press("Add source");
+    await app.waitUntil(() => update.hasStarted());
+    await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "other", revision: "1" } });
+    await app.waitFor("Permission denied");
+    expect(app.shows(secondEvidence)).toBe(false);
+  } finally { update.resolve(); }
+  await app.waitFor("Revision 8");
+  if (!app.shows("label:Filter sources")) await app.press("label:Research sections >> Sources");
+  await app.waitFor("label:Return evidence to chat · 1");
+  expect(app.shows(secondEvidence)).toBe(false);
+  expect(app.value("label:Source location")).toBe("");
+  await app.wait(200);
+  expect(rpcCalls(app, "research.get")).toBe(3);
+  expect(rpcCalls(app, "research.update")).toBe(1);
+  await app.press("Research history");
+  await app.press("Compare runtimes");
+  await app.waitFor("label:Filter sources");
+  expect(app.value("label:Source location")).toBe("");
+  await app.press("label:Research sections >> Questions");
+  expect(app.value("label:New question")).toBe("Keep this open question");
+  expect(app.value("label:Message")).toBe("Keep research");
+  expect(rpcCalls(app, "research.get")).toBe(4);
+});
+
+test("Research evidence discards a pending return after filtering out and remounting its card", async () => {
+  const quote = deferredReply<void>();
+  let reads = 0;
+  const app = await evidencePanel({ "research.get": async () => {
+    if (++reads === 2) await quote.wait();
+    return evidenceStudy();
+  } });
+  try {
+    await app.press(secondEvidence);
+    await app.waitUntil(() => quote.hasStarted());
+    await app.type("label:Filter sources", "file:times");
+    expect(app.shows(secondEvidence)).toBe(false);
+    await app.clear("label:Filter sources");
+    await app.waitFor(secondEvidence);
+  } finally { quote.resolve(); }
+  await app.wait(250);
+  expect(app.shows("Research source 2 · Revision 7")).toBe(false);
+  expect(app.value("label:Message")).toBe("Keep research");
+  expect(rpcCalls(app, "research.get")).toBe(2);
+  await app.press(secondEvidence);
+  await app.waitFor("Research source 2 · Revision 7");
+  expect(rpcCalls(app, "research.get")).toBe(3);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
