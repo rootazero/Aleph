@@ -248,6 +248,7 @@
     "research_pane_lead_only": "Lead only",
     "research_pane_excluded": "Excluded",
     "research_pane_affects": "Affects",
+    "research_pane_return_evidence": "Return evidence to chat",
     "research_pane_restore_source": "Restore source",
     "research_pane_exclude_source": "Exclude source",
     "research_pane_source_location": "Source location",

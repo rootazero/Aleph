@@ -31159,3 +31159,136 @@ for (const scenario of ["range", "gap", "partial", "legacy", "duplicate", "other
     expect(rpcCalls(app, "chat.send")).toBe(0);
   });
 }
+
+function evidenceStudy() {
+  const study = researchSnapshot("7");
+  const row = { ...study.sources[0], private: false, digest: "a".repeat(64) };
+  return { ...study, selection_source_ids: ["s1", "second", "private"], sources: [row,
+    { ...row, id: "second", locator: "https://example.org/second", digest: "b".repeat(64) },
+    { ...row, id: "private", private: true }] };
+}
+
+async function evidencePanel(answers: Answers = {}, paths = workspacePaths, v4 = true) {
+  const handlers = projectedChat(paths, {
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [{ role: "assistant", content: "Earlier answer" }], total: 1 }),
+    "research.list": () => ({ items: [researchSnapshot("7")] }),
+    "research.get": evidenceStudy, ...answers,
+  });
+  const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...handlers["aleph.connection"](), live_events: true, workspace_selection_v4: v4 }) },
+    { width: 1320, reducedMotion: true });
+  await app.type("label:Message", "Keep research");
+  await openChatView(app, "Research");
+  await app.press("Compare runtimes");
+  await app.waitFor("Which is faster?");
+  await app.press("label:Research sections >> Sources");
+  await app.waitFor("label:Filter sources");
+  return app;
+}
+
+const secondEvidence = "label:Return evidence to chat · 2";
+
+test("Research evidence returns the filtered second source and expired recovery cannot send after regrant", async () => {
+  const paths = workspacePaths.slice();
+  let sends = 0;
+  const app = await evidencePanel({ "chat.send": () => ++sends === 1 ? new FixtureRefusal("Workspace selection unavailable or expired", -32602) : { run_id: "sent" } }, paths);
+  expect(app.shows("label:Compare runtimes")).toBe(true);
+  expect(app.shows("label:Return evidence to chat · 1")).toBe(true);
+  expect(app.shows("label:Return evidence to chat · 3")).toBe(false);
+  await app.setViewport(390, 844);
+  await app.type("label:Filter sources", "second");
+  expect(app.shows("label:Return evidence to chat · 1")).toBe(false);
+  await app.press(secondEvidence);
+  await app.waitFor("Research source 2 · Revision 7");
+  expect(app.value("label:Message")).toBe("Keep research");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  await app.press("Send");
+  await app.waitUntil(() => rpcCalls(app, "chat.send") === 1 && app.value("label:Message") === "Keep research");
+  expect(rpcParams(app, "chat.send")[0].message).toEqual({ type: "workspace_feedback", text: "Keep research",
+    selection: { version: 4, items: [{ key: { kind: "research", session: "s-1", id: "study" }, revision: "7",
+      session_instance: "one", component: "evidence", range: { type: "evidence", source_id: "second", run_id: "r-1", digest: "b".repeat(64) } }] } });
+  const [row] = paths.splice(paths.findIndex(row => row[0] === "research"), 1);
+  for (const restore of [false, true]) {
+    if (restore) paths.push(row);
+    await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+    await app.wait(220);
+  }
+  const reads = rpcCalls(app, "research.get");
+  await app.press("Send");
+  await app.wait(200);
+  expect(rpcCalls(app, "chat.send")).toBe(1);
+  expect(rpcCalls(app, "research.get")).toBe(reads);
+  expect(app.shows("This selection is no longer available. Select it again.")).toBe(true);
+  expect(app.value("label:Message")).toBe("Keep research");
+  await app.press("label:Remove This selection is no longer available. Select it again.");
+  await app.press("Send");
+  await app.waitUntil(() => rpcCalls(app, "chat.send") === 2);
+  expect(rpcParams(app, "chat.send")[1].message).toBe("Keep research");
+});
+
+test("Research evidence requires v4 and never uses the study id as a title", async () => {
+  const app = await evidencePanel({}, workspacePaths, false);
+  expect(app.shows(secondEvidence)).toBe(false);
+  expect(app.shows("study")).toBe(false);
+  expect(app.shows("label:Research")).toBe(true);
+});
+
+test("Research evidence refreshes session privacy and discards a delayed return", async () => {
+  const quote = deferredReply<void>(), refresh = deferredReply<void>();
+  let reads = 0;
+  const app = await evidencePanel({ "research.get": async () => {
+    const read = ++reads;
+    if (read === 2) await quote.wait();
+    if (read === 3) await refresh.wait();
+    return read < 3 ? evidenceStudy() : { ...evidenceStudy(), selection_source_ids: [] };
+  } });
+  try {
+    await app.press(secondEvidence);
+    await app.waitUntil(() => quote.hasStarted());
+    await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "other", revision: "1" } });
+    await app.waitUntil(() => refresh.hasStarted());
+    expect(app.shows(secondEvidence)).toBe(false);
+    expect(app.shows("label:Compare runtimes")).toBe(false);
+    expect(app.shows("label:Research")).toBe(true);
+    quote.resolve();
+    await app.wait(100);
+    expect(app.shows("Research source 2 · Revision 7")).toBe(false);
+  } finally { quote.resolve(); refresh.resolve(); }
+  await app.wait(120);
+  expect(app.shows(secondEvidence)).toBe(false);
+  expect(app.shows("label:Filter sources")).toBe(true);
+  expect(app.value("label:Message")).toBe("Keep research");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("Research evidence survives an unmarked update after the same revision notification", async () => {
+  const update = deferredReply<void>();
+  let revision = "7";
+  const app = await evidencePanel({
+    "research.get": () => ({ ...evidenceStudy(), revision }),
+    "research.update": async () => { await update.wait(); return { ...evidenceStudy(), revision, selection_source_ids: undefined }; },
+  });
+  try {
+    await app.press("Pause research");
+    await app.waitUntil(() => update.hasStarted());
+    revision = "8";
+    await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision } });
+    await app.waitFor("Revision 8");
+  } finally { update.resolve(); }
+  await app.waitFor(secondEvidence);
+  await app.press(secondEvidence);
+  await app.waitFor("Research source 2 · Revision 8");
+});
+
+test("Research evidence uses only get authorization after an update without a notification", async () => {
+  let updated = false;
+  const app = await evidencePanel({
+    "research.get": () => updated ? { ...evidenceStudy(), revision: "8", selection_source_ids: ["s1"] } : evidenceStudy(),
+    "research.update": () => { updated = true; return { ...evidenceStudy(), revision: "8" }; },
+  });
+  expect(app.shows(secondEvidence)).toBe(true);
+  await app.press("Pause research");
+  await app.waitFor("Revision 8");
+  await app.waitFor("label:Return evidence to chat · 1");
+  expect(app.shows(secondEvidence)).toBe(false);
+  expect(rpcCalls(app, "research.get")).toBe(2);
+});

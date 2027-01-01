@@ -751,6 +751,7 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
     const view = controller.visible();
     if (!view) return props.t("workbench.panel.choose_workspace");
     if (view === "context") return props.t("chat.panel.context");
+    if (view === "research") return controller.editorTitle()?.() || labels[view][1](props.t);
     const body = controller.loaded()?.sheet?.document()?.body;
     const heading = body?.kind === "document" ? body.blocks.find(block => block.kind === "title") : undefined;
     return controller.editorTitle()?.() || (heading?.kind === "title" && heading.text.trim()) || controller.resource()?.key.id || labels[view][1](props.t);

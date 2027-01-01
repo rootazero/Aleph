@@ -2,6 +2,7 @@ import { MessageError, messageSignal, type Translator } from "../../i18n";
 import { cleanup, effect, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction, panelCard, PanelCheck, PanelEmpty, PanelInput, PanelStatus, PanelTabs } from "../../ui";
+import { researchSelection, type SourceFeedback } from "./workspaceSelection";
 import type { Viewport } from "./Workbench";
 import { saveMemoryExport } from "../MemoryExport";
 import { newIdempotencyKey } from "../chatIdempotency";
@@ -12,6 +13,9 @@ type ResearchPaneProps = {
   sessionKey: string;
   t: Translator;
   run: () => string | null;
+  owner(): string | null;
+  feedback(): SourceFeedback | undefined;
+  setTitle(title: () => string | undefined): void;
   selected: ResearchIdentity | null;
   historyOnly: boolean;
   openHistory(explicit: boolean): void;
@@ -32,6 +36,16 @@ function progress(state: ResearchSnapshot["state"], t: Translator) {
 
 function needsDraftPause(study: ResearchSnapshot) {
   return study.state === "running" || study.state === "preparing";
+}
+
+export function evidenceAction(study: ResearchSnapshot, id: string, t: Translator, current: () => boolean, feedback: SourceFeedback) {
+  const selection = researchSelection(study, id, t);
+  if (!selection) return;
+  const ordinal = study.sources.findIndex(source => source.id === id) + 1;
+  return {
+    label: `${t("chat.panel.research_pane_return_evidence")} · ${ordinal}`,
+    press: () => { if (current()) feedback(selection.ref, selection.summary, current); },
+  };
 }
 
 export function ResearchPane(props: ResearchPaneProps) {
@@ -57,6 +71,19 @@ export function ResearchPane(props: ResearchPaneProps) {
       : { key: "chat.panel.research_pane_research_unavailable", args: undefined };
   cleanup(() => { alive = false; });
 
+  // Only a fresh get can confer evidence access. List and update omit session-wide privacy checks.
+  const verified = signal<{ item: ResearchSnapshot; owner: string } | null>(null);
+  const authorized = () => {
+    const read = verified();
+    return read && current() && !busy() && read.owner === props.owner() && read.item === snapshot() ? read : null;
+  };
+  props.setTitle(() => authorized()?.item.brief?.trim());
+  function evidence(id: string) {
+    const read = authorized(), feedback = read && props.feedback();
+    if (!read || !feedback) return;
+    return evidenceAction(read.item, id, t, () => read === authorized(), feedback);
+  }
+
   function apply(item: ResearchSnapshot) {
     const { session_key, study_id, revision, run_id } = item;
     const identity = { generation: sdk.generation, session_key, study_id, revision, run_id };
@@ -70,7 +97,8 @@ export function ResearchPane(props: ResearchPaneProps) {
   }
 
   async function read() {
-    const id = ++request;
+    const id = ++request, owner = props.owner();
+    verified.set(null);
     loading.set(true);
     error.set("");
     try {
@@ -85,6 +113,7 @@ export function ResearchPane(props: ResearchPaneProps) {
       const item = await sdk.invoke("research.get", { session_key: sessionKey, study_id: selected.study_id }) as ResearchSnapshot;
       if (!current() || id !== request) return;
       if (!apply(item)) throw new MessageError(t, { key: "chat.panel.research_pane_research_changed_refresh_to_review_it", args: undefined });
+      if (owner && owner === props.owner()) verified.set({ item, owner });
     } catch (cause) {
       if (!current() || id !== request) return;
       snapshot.set(null);
@@ -98,8 +127,9 @@ export function ResearchPane(props: ResearchPaneProps) {
   cleanup(sdk.on("research.changed", ({ topic, data }) => {
     const change = data as Pick<ResearchIdentity, "session_key" | "study_id" | "revision"> | null;
     if (topic !== "research.changed" || change?.session_key !== sessionKey) return;
-    if (selected) {
-      if (change.study_id !== selected.study_id || !revisionAtLeast(change.revision, notified ?? selected.revision)) return;
+    if (selected && change.study_id !== selected.study_id && !props.owner()) return;
+    if (selected && change.study_id === selected.study_id) {
+      if (!revisionAtLeast(change.revision, notified ?? selected.revision)) return;
       notified = change.revision;
     }
     void read();
@@ -107,10 +137,13 @@ export function ResearchPane(props: ResearchPaneProps) {
   cleanup(sdk.on("connection.", ({ topic }) => {
     if (topic === "connection.warning" || topic === "connection.stale") void read();
   }));
+  let lastOwner = props.owner();
   effect(() => {
-    const run = props.run();
+    const run = props.run(), owner = props.owner();
+    const changed = owner !== lastOwner;
+    lastOwner = owner;
     if (!manual && selected && run && run !== selected.run_id) props.openHistory(false);
-    else if (request === 0 || (!selected && !manual)) void read();
+    else if (request === 0 || (!selected && !manual) || (changed && owner && selected)) void read();
   });
 
   async function update(action: ResearchAction, draftPause = false) {
@@ -138,6 +171,8 @@ export function ResearchPane(props: ResearchPaneProps) {
       } else if (!apply(response as ResearchSnapshot)) {
         await read();
         return false;
+      } else if (props.owner()) {
+        await read();
       }
       return true;
     } catch (cause) {
@@ -192,12 +227,13 @@ export function ResearchPane(props: ResearchPaneProps) {
           <PanelAction label={item().brief} disabled={busy()} onPress={() => props.openStudy(item())} />
         }</Each>
       </Scroll>
-    }>{study => <Study study={study} t={t} busy={busy} inputBusy={inputBusy} update={update} beginEdit={beginEdit}
+    }>{study => <Study study={study} evidence={evidence} t={t} busy={busy} inputBusy={inputBusy} update={update} beginEdit={beginEdit}
       viewport={props.viewport} interact={props.interact} capture={props.capture} drafts={sdk.researchDrafts(sessionKey)?.fields ?? new Map()} />}</If>
   </View>;
 }
 
 type StudyProps = {
+  evidence(id: string): ReturnType<typeof evidenceAction>;
   viewport: Viewport | null;
   interact?(): void;
   capture(fn: () => Viewport): void;
@@ -407,6 +443,9 @@ function Study(props: StudyProps) {
               <If when={item().excluded}><PanelStatus message={t("chat.panel.research_pane_excluded")} /></If>
               <Text class="text-sm text-foreground">{item().excerpt}</Text>
               <PanelStatus message={item().digest} />
+              <If when={props.evidence(item().id)}>{action =>
+                <PanelAction label={t("chat.panel.research_pane_return_evidence")} accessibilityLabel={action().label} onPress={action().press} />
+              }</If>
               <Each of={study().findings.filter(f => f.dependencies.includes(item().id) || f.counterevidence.includes(item().id))} key={f => f.id}>
                 {finding => <PanelStatus message={`${t("chat.panel.research_pane_affects")} · ${finding().text}`} />}
               </Each>

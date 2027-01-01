@@ -4395,7 +4395,8 @@ export function Chat(props: {
           : workbench.openResource(key)} sheets={workbench.available("sheet") ? () => workbench.directory("sheet") : undefined} sessionKey={sessionKey()!} projectId={activeProjectId()} sdk={sdk}
           files={conversationFiles} pin={trayAvailable() ? (id) => pinFile(sessionKey()!, id) : undefined} />,
         research: () => <ResearchPane sdk={sdk} sessionKey={sessionKey()!} t={props.t} run={researchRun}
-          selected={workbench.loaded()?.research ?? null} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
+          owner={() => sourceOwner("research", chatInstance()?.instance)} feedback={() => sourceFeedback("research", chatInstance()?.instance)}
+          setTitle={workbench.editorTitle.set} selected={workbench.loaded()?.research ?? null} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
           historyOnly={researchHistory} openHistory={explicit => {
             researchHistory = explicit;
             workbench.directory("research");

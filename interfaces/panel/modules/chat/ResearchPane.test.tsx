@@ -1,6 +1,7 @@
+import { evidenceAction } from "./ResearchPane";
 import { createTranslator } from "../../i18n";
 import { expect, test } from "nsh/test";
-import { acceptResearchUpdate, type ResearchIdentity } from "./research";
+import { acceptResearchUpdate, type ResearchIdentity, type ResearchSnapshot } from "./research";
 import { modeLabel } from "./modeCommands";
 
 const active: ResearchIdentity = {
@@ -37,4 +38,22 @@ test("research changes run only at a strictly higher revision of the same study"
   expect(acceptResearchUpdate(active, { ...resumed, run_id: "" })).toBe(false);
   expect(acceptResearchUpdate(active, { ...resumed, study_id: "other" })).toBe(false);
   expect(acceptResearchUpdate(active, { ...resumed, generation: 4 })).toBe(false);
+});
+
+test("Research evidence action binds the original ordinal and refuses a stale button", () => {
+  const source = { id: "first", digest: "a".repeat(64), private: false, excluded: false, lead_only: false,
+    title: "Same", locator: "file:times", excerpt: "Times" };
+  const study: ResearchSnapshot = { ...active, brief: "Example", state: "paused", reason: null, questions: [], findings: [],
+    decisions: [], reports: [], budget: { queries: 0, fetches: 0, experiments: 0 }, selection_source_ids: ["second"],
+    sources: [source, { ...source, id: "second" }] };
+  let current = true;
+  const summaries: string[] = [];
+  const action = (id: string) => evidenceAction(study, id, zh, () => current, (_, summary) => summaries.push(summary));
+  expect(action("first")).toBe(undefined);
+  const second = action("second")!;
+  expect(second.label).toBe("将证据带回对话 · 2");
+  second.press();
+  current = false;
+  second.press();
+  expect(summaries).toEqual(["研究来源 2 · 版本 9007199254740993"]);
 });

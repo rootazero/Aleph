@@ -245,6 +245,7 @@
     "research_pane_lead_only": "仅作线索",
     "research_pane_excluded": "已排除",
     "research_pane_affects": "影响",
+    "research_pane_return_evidence": "将证据带回对话",
     "research_pane_restore_source": "恢复来源",
     "research_pane_exclude_source": "排除来源",
     "research_pane_source_location": "来源地址",

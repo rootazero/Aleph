@@ -1536,6 +1536,7 @@ export type Args = {
   "chat.panel.research_pane_research_unavailable": undefined;
   "chat.panel.research_pane_restore_source": undefined;
   "chat.panel.research_pane_resume_research": undefined;
+  "chat.panel.research_pane_return_evidence": undefined;
   "chat.panel.research_pane_revision": undefined;
   "chat.panel.research_pane_running": undefined;
   "chat.panel.research_pane_save_query": undefined;
@@ -16076,6 +16077,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Resume research";
           case "zh-Hans": return "继续研究";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.research_pane_return_evidence":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Return evidence to chat";
+          case "zh-Hans": return "将证据带回对话";
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.research_pane_revision":
