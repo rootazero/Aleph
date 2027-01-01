@@ -4,7 +4,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{
     dispatch::DispatchPeer,
-    event_admission::{admit_event, EventVerdict, ReviewAdmission},
+    event_admission::{admit_event, DirectoryAdmission, EventVerdict},
     ConnectionContext,
 };
 
@@ -13,7 +13,7 @@ pub(super) struct Writes<T>(mpsc::Sender<Write<T>>);
 enum Pending<T> {
     Ready(T),
     ChatPresentation(T),
-    DesignReview(T, Box<ReviewAdmission>),
+    DirectoryInvalidation(T, Box<DirectoryAdmission>),
     Plan(String),
 }
 
@@ -39,7 +39,7 @@ impl<T> Writes<T> {
                     peer.snapshot().await?;
                     frame
                 }
-                Pending::DesignReview(frame, admission) => {
+                Pending::DirectoryInvalidation(frame, admission) => {
                     peer.snapshot().await?;
                     let admitted = admission.still_admitted(ctx, conn_id).await;
                     // Device revocation during session I/O still closes the peer.
@@ -81,12 +81,12 @@ impl<T> Writes<T> {
         self.push(Pending::ChatPresentation(frame))
     }
 
-    pub(super) fn enqueue_design_review(
+    pub(super) fn enqueue_directory_invalidation(
         &self,
         frame: T,
-        admission: Box<ReviewAdmission>,
+        admission: Box<DirectoryAdmission>,
     ) -> Option<oneshot::Receiver<()>> {
-        self.push(Pending::DesignReview(frame, admission))
+        self.push(Pending::DirectoryInvalidation(frame, admission))
     }
 
     pub(super) fn enqueue_plan(&self, wire: String) -> Option<oneshot::Receiver<()>> {

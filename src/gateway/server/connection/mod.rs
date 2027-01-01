@@ -2789,7 +2789,7 @@ pub async fn handle_connection(
                         )
                         .await
                         {
-                            EventVerdict::Skip | EventVerdict::ChatPresentation(_) | EventVerdict::DesignReview(..) => continue,
+                            EventVerdict::Skip | EventVerdict::ChatPresentation(_) | EventVerdict::DirectoryInvalidation(..) => continue,
                             EventVerdict::Send(wire_json) => {
                                 if let Err(e) = write.send(WsMessage::Text(wire_json.into())).await {
                                     error!("Failed to send event to {}: {}", conn_id, e);

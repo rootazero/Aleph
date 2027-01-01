@@ -26,23 +26,47 @@ use super::{
 };
 
 use crate::gateway::event_bus::{DELETED_SESSION_OWNERSHIP, DELETED_TEAM_OWNERSHIP};
+use crate::gateway::event_emitter::workbench::DirectoryKind;
 use crate::gateway::event_visibility::SessionOwnership;
 use crate::gateway::handlers::chat_presentation::{is_tool_source_topic, project_live_tool};
 
-/// Only a negotiated, bare review invalidation can create this write guard.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct DirectoryGrants {
+    design_review: bool,
+    application: bool,
+}
+
+impl DirectoryGrants {
+    fn new(features: &[Feature]) -> Self {
+        Self {
+            design_review: aleph_protocol::system_hello::admits_design_review(features),
+            application: aleph_protocol::system_hello::admits_workspace_apps(features),
+        }
+    }
+
+    fn allows(self, kind: DirectoryKind) -> bool {
+        match kind {
+            DirectoryKind::DesignReview => self.design_review,
+            DirectoryKind::Application => self.application,
+        }
+    }
+}
+
+/// Only a negotiated, bare directory invalidation can create this write guard.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct ReviewAdmission {
+pub(super) struct DirectoryAdmission {
     source: String,
+    directories: DirectoryGrants,
     desktop_ipc: bool,
     device: Option<String>,
     connection: tokio_util::sync::CancellationToken,
     grant: Option<tokio_util::sync::CancellationToken>,
 }
 
-impl ReviewAdmission {
+impl DirectoryAdmission {
     pub(super) async fn still_admitted(self, ctx: &ConnectionContext, conn_id: &str) -> bool {
         // Replay the original publication, never the JSON-RPC projection. Only
-        // workspace and review negotiation apply to this exact event kind.
+        // workspace and directory negotiation apply to this exact event kind.
         let verdict = admit_with_presentation(
             ctx,
             conn_id,
@@ -53,11 +77,11 @@ impl ReviewAdmission {
             true,
             false,
             false,
-            true,
+            self.directories,
             Default::default(),
         )
         .await;
-        matches!(verdict, EventVerdict::DesignReview(_, current)
+        matches!(verdict, EventVerdict::DirectoryInvalidation(_, current)
             if current.connection == self.connection && current.grant == self.grant)
     }
 }
@@ -71,7 +95,7 @@ pub(super) enum EventVerdict {
     Send(String),
     /// A V1 projection that requires a fresh bound credential at the write edge.
     ChatPresentation(String),
-    DesignReview(String, Box<ReviewAdmission>),
+    DirectoryInvalidation(String, Box<DirectoryAdmission>),
     /// Close the connection; the reason is the WebSocket close reason
     /// (`token_rotated` / `device_revoked`, close code 4001 on `/ws`).
     Close(&'static str),
@@ -99,7 +123,7 @@ pub(super) async fn admit_event(
         false,
         false,
         false,
-        false,
+        DirectoryGrants::default(),
         Default::default(),
     )
     .await
@@ -147,7 +171,7 @@ async fn admit_with_presentation(
     workspace_v1: bool,
     documents: bool,
     trade: bool,
-    design_review: bool,
+    directories: DirectoryGrants,
     catalog: crate::workbench::CatalogAccess,
 ) -> EventVerdict {
     // Shared-token rotation closes remote network sessions. Desktop IPC
@@ -189,18 +213,23 @@ async fn admit_with_presentation(
         Ok(value) => value,
         Err(()) => return EventVerdict::Skip,
     };
-    let review = parsed.as_ref().and_then(|frame| {
+    let directory = parsed.as_ref().and_then(|frame| {
+        use serde::Deserialize;
         let (topic, data) = extract_topic_and_data(frame);
+        if topic != crate::gateway::event_emitter::workbench::TOPIC {
+            return None;
+        }
         let data = data?;
-        (topic == crate::gateway::event_emitter::workbench::TOPIC
-            && data["kind"] == "design_review")
-            .then_some((frame, data))
+        let kind = DirectoryKind::deserialize(&data["kind"]).ok()?;
+        Some((frame, data, kind))
     });
-    let review = if let Some((frame, data)) = review {
-        // Accept only a bare directory invalidation. Wrapped frames and extra
-        // fields must not smuggle review details through the shared topic.
-        if !design_review
+    let directory = if let Some((frame, data, kind)) = directory {
+        // Accept only a bare directory invalidation. The topic extractor also
+        // accepts params.data for other events, so require both top-level keys.
+        if !data["kind"].is_string()
+            || !directories.allows(kind)
             || frame.get("topic").is_none()
+            || frame.get("data").is_none()
             || !frame["timestamp"].is_u64()
             || frame.as_object().map(|o| o.len()) != Some(3)
             || data.as_object().map(|o| o.len()) != Some(3)
@@ -217,7 +246,7 @@ async fn admit_with_presentation(
         let Some(instance) = data["session_instance"].as_str() else {
             return EventVerdict::Skip;
         };
-        Some((key, instance.to_owned()))
+        Some((kind, key, instance.to_owned()))
     } else {
         None
     };
@@ -255,7 +284,7 @@ async fn admit_with_presentation(
         },
         None => None,
     };
-    let mut review_admission = None;
+    let mut directory_admission = None;
     // Try to extract topic from event for filtering
     let (should_forward, projected_payload) = if let Some(event_obj) = parsed.as_ref() {
         let (topic, event_data) = extract_topic_and_data(event_obj);
@@ -303,51 +332,53 @@ async fn admit_with_presentation(
                     && state.device_id.as_deref() == session_device_id
                     && state.verified_user.is_some()
                     && state.verified_user == state.caller_user))
-                && match kind {
-                    Some("design_review") => {
-                        let verified = if desktop_ipc {
-                            Some(crate::gateway::security::store::OWNER_USER_ID)
+                && if let Some((directory_kind, ..)) = &directory {
+                    let verified = if desktop_ipc {
+                        Some(crate::gateway::security::store::OWNER_USER_ID)
+                    } else {
+                        state.verified_user.as_deref()
+                    };
+                    !state.first_message
+                        && !state.disconnected.is_cancelled()
+                        && state.verified_device_token_id.is_none()
+                        && state.device_id.as_deref() == session_device_id
+                        && if desktop_ipc {
+                            state.verified_user.is_none() && session_device_id.is_none()
                         } else {
-                            state.verified_user.as_deref()
-                        };
-                        !state.first_message
-                            && !state.disconnected.is_cancelled()
-                            && state.verified_device_token_id.is_none()
-                            && state.device_id.as_deref() == session_device_id
-                            && if desktop_ipc {
-                                state.verified_user.is_none() && session_device_id.is_none()
+                            session_device_id.is_some()
+                                && DirectoryGrants::new(remote).allows(*directory_kind)
+                                && state
+                                    .remote_workspace
+                                    .lifetime
+                                    .as_ref()
+                                    .is_some_and(|grant| !grant.is_cancelled())
+                        }
+                        && crate::gateway::caller_identity::verified_caller_user(
+                            Some(&state.caller_role),
+                            state.caller_user.as_deref(),
+                            verified,
+                        )
+                        .is_some()
+                } else {
+                    match kind {
+                        Some("surface") => {
+                            let access = if workspace_v1 {
+                                catalog
                             } else {
-                                session_device_id.is_some()
-                                    && aleph_protocol::system_hello::admits_design_review(remote)
-                                    && state
-                                        .remote_workspace
-                                        .lifetime
-                                        .as_ref()
-                                        .is_some_and(|grant| !grant.is_cancelled())
-                            }
-                            && crate::gateway::caller_identity::verified_caller_user(
-                                Some(&state.caller_role),
-                                state.caller_user.as_deref(),
-                                verified,
-                            )
-                            .is_some()
+                                crate::gateway::panel_project_context::catalog_access(remote)
+                            };
+                            catalog_version
+                                .as_ref()
+                                .and_then(Value::as_u64)
+                                .and_then(|v| u32::try_from(v).ok())
+                                .is_some_and(|v| access.allows(v))
+                        }
+                        Some("simulation") => trade || remote.contains(&Feature::WorkspaceTradeV1),
+                        Some("document") => {
+                            documents || remote.contains(&Feature::WorkspaceDocumentV1)
+                        }
+                        _ => true,
                     }
-                    Some("surface") => {
-                        let access = if workspace_v1 {
-                            catalog
-                        } else {
-                            crate::gateway::panel_project_context::catalog_access(remote)
-                        };
-                        catalog_version
-                            .as_ref()
-                            .and_then(Value::as_u64)
-                            .and_then(|v| u32::try_from(v).ok())
-                            .is_some_and(|v| access.allows(v))
-                    }
-                    Some("application") => false,
-                    Some("simulation") => trade || remote.contains(&Feature::WorkspaceTradeV1),
-                    Some("document") => documents || remote.contains(&Feature::WorkspaceDocumentV1),
-                    _ => true,
                 }
         };
         let delegation = topic == "pr.delegation.changed";
@@ -406,12 +437,13 @@ async fn admit_with_presentation(
         // take the lock twice.
         let (wall_ok, scope_allowed, channel_kind, event_caller_user, event_caller_role) = {
             let conns = ctx.connections.read().await;
-            if review.is_some() {
+            if directory.is_some() {
                 let Some(state) = conns.get(conn_id) else {
                     return EventVerdict::Skip;
                 };
-                review_admission = Some(Box::new(ReviewAdmission {
+                directory_admission = Some(Box::new(DirectoryAdmission {
                     source: event_json.clone(),
+                    directories,
                     desktop_ipc,
                     device: session_device_id.map(str::to_owned),
                     connection: state.disconnected.clone(),
@@ -551,7 +583,7 @@ async fn admit_with_presentation(
                 ),
             };
         if admits {
-            if let Some((key, instance)) = &review {
+            if let Some((_, key, instance)) = &directory {
                 let Some(store) = ctx.session_store.as_ref() else {
                     return EventVerdict::Skip;
                 };
@@ -609,7 +641,7 @@ async fn admit_with_presentation(
                 .get(conn_id)
                 .is_some_and(|state| {
                     !state.first_message
-                        && review_admission.as_ref().is_none_or(|original| {
+                        && directory_admission.as_ref().is_none_or(|original| {
                             original.connection == state.disconnected
                                 && original.grant == state.remote_workspace.lifetime
                         })
@@ -765,8 +797,8 @@ async fn admit_with_presentation(
         }
         None => event_json,
     };
-    if let Some(admission) = review_admission {
-        EventVerdict::DesignReview(wire, admission)
+    if let Some(admission) = directory_admission {
+        EventVerdict::DirectoryInvalidation(wire, admission)
     } else {
         EventVerdict::Send(wire)
     }
@@ -781,7 +813,7 @@ pub(super) enum V1Event {
     Plan(String),
     /// Revalidate bound authority immediately before writing this projection.
     ChatPresentation(String),
-    DesignReview(String, Box<ReviewAdmission>),
+    DirectoryInvalidation(String, Box<DirectoryAdmission>),
     /// Write this warning, then end the connection: frames were lost and the
     /// client must resynchronize from a snapshot.
     Lost(String),
@@ -805,7 +837,7 @@ pub(super) struct V1EventFeed {
     workspace: bool,
     documents: bool,
     trade: bool,
-    design_review: bool,
+    directories: DirectoryGrants,
     catalog: crate::workbench::CatalogAccess,
     pub(super) receiver: broadcast::Receiver<String>,
     conn_id: String,
@@ -827,7 +859,7 @@ impl V1EventFeed {
         Self {
             workspace: features.contains(&Feature::WorkspaceV1),
             trade: features.contains(&Feature::WorkspaceTradeV1),
-            design_review: aleph_protocol::system_hello::admits_design_review(features),
+            directories: DirectoryGrants::new(features),
             catalog: crate::gateway::panel_project_context::catalog_access(features),
             documents: features.contains(&Feature::WorkspaceDocumentV1),
             receiver: ctx.event_bus.subscribe(),
@@ -869,24 +901,24 @@ impl V1EventFeed {
             self.workspace,
             self.documents,
             self.trade,
-            self.design_review,
+            self.directories,
             self.catalog,
         )
         .await;
-        let (wire, chat_presentation, review) = match verdict {
+        let (wire, chat_presentation, directory) = match verdict {
             EventVerdict::Skip => return None,
             EventVerdict::Close(reason) => return Some(V1Event::Close(reason)),
             EventVerdict::Send(wire) => (wire, false, None),
             EventVerdict::ChatPresentation(wire) => (wire, true, None),
-            EventVerdict::DesignReview(wire, admission) => (wire, false, Some(admission)),
+            EventVerdict::DirectoryInvalidation(wire, admission) => (wire, false, Some(admission)),
         };
         let wire = v1_event_wire(wire, ctx.session_store.is_some(), &self.conn_id)?;
         // A frame the client cannot accept is one lost frame on a live
         // connection: say so (the client marks its view stale and refetches)
         // and keep serving. Same shape bounds the receiver enforces.
-        // Only review writes retain a second, unprojected publication for replay.
+        // Only directory writes retain a second, unprojected publication for replay.
         let Some(Ok(frame)) = (wire.len() <= self.max_frame_bytes
-            && review
+            && directory
                 .as_ref()
                 .is_none_or(|guard| guard.source.len() <= self.max_frame_bytes))
         .then(|| aleph_client::local_ipc::parse_payload(&wire)) else {
@@ -894,8 +926,8 @@ impl V1EventFeed {
             return Some(V1Event::Send(overflow_warning_frame(1, self.overflow)));
         };
         let (topic, _) = extract_topic_and_data(&frame);
-        Some(if let Some(admission) = review {
-            V1Event::DesignReview(wire, admission)
+        Some(if let Some(admission) = directory {
+            V1Event::DirectoryInvalidation(wire, admission)
         } else if topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC {
             V1Event::Plan(wire)
         } else if chat_presentation {
@@ -1374,7 +1406,7 @@ mod tests {
                 false,
                 false,
                 false,
-                false,
+                Default::default(),
                 Default::default()
             )
             .await,
@@ -1587,13 +1619,33 @@ mod tests {
 
     #[tokio::test]
     async fn design_review_invalidation_requires_live_managed_feed_and_current_instance() {
+        check_directory_invalidation(
+            crate::gateway::event_emitter::workbench::DirectoryKind::DesignReview,
+            "design_review",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn application_invalidation_requires_live_managed_feed_and_current_instance() {
+        check_directory_invalidation(
+            crate::gateway::event_emitter::workbench::DirectoryKind::Application,
+            "application",
+        )
+        .await;
+    }
+
+    async fn check_directory_invalidation(
+        kind: crate::gateway::event_emitter::workbench::DirectoryKind,
+        wire_kind: &str,
+    ) {
         use super::{V1Event, V1EventFeed};
         use crate::gateway::{event_emitter::workbench, security::store::OWNER_USER_ID};
         use aleph_protocol::system_hello::Feature::*;
         for desktop in [false, true] {
             let f = fixture(desktop);
             let owner = if desktop { OWNER_USER_ID } else { "alice" };
-            let key = SessionKey::main("review-admission");
+            let key = SessionKey::main("directory-admission");
             let create = || {
                 crate::scope::with_scope(
                     Some(crate::scope::ScopeAttribution::personal(owner)),
@@ -1602,14 +1654,19 @@ mod tests {
             };
             create().await.unwrap();
             let instance = f.store.workbench_instance(&key).await.unwrap();
-            let features = [
+            let mut features = vec![
                 LiveEvents,
                 WorkspaceV1,
                 WorkspaceCatalogV1,
                 WorkspaceCatalogV2,
-                WorkspaceDesignV1,
-                WorkspaceDesignReviewV1,
             ];
+            let mut other = features.clone();
+            let (apps, reviews) = match kind {
+                workbench::DirectoryKind::DesignReview => (&mut other, &mut features),
+                workbench::DirectoryKind::Application => (&mut features, &mut other),
+            };
+            apps.push(WorkspaceAppsV1);
+            reviews.extend([WorkspaceDesignV1, WorkspaceDesignReviewV1]);
             let device = (!desktop).then(|| "device-alice".to_owned());
             {
                 let mut table = f.ctx.connections.write().await;
@@ -1620,7 +1677,7 @@ mod tests {
                 state.verified_user = (!desktop).then(|| owner.to_owned());
                 state.device_id.clone_from(&device);
                 if !desktop {
-                    state.replace_remote_workspace(features.to_vec());
+                    state.replace_remote_workspace(features.clone());
                 }
             }
             let subscribe = |granted: &[_]| {
@@ -1630,13 +1687,14 @@ mod tests {
                 feed
             };
             let mut feed = subscribe(&features);
-            let event = workbench::design_review_event(&key.to_key_string(), &instance);
+            let event = workbench::directory_event(kind, &key.to_key_string(), &instance);
             f.ctx.event_bus.publish_json(&event).unwrap();
             let raw = feed.receiver.try_recv().unwrap();
             assert_eq!(
                 admit_event(&f.ctx, "alice", device.as_deref(), raw.clone()).await,
                 EventVerdict::Skip
             );
+            assert_eq!(subscribe(&other).admit(&f.ctx, Ok(raw.clone())).await, None);
             for missing in &features {
                 let granted: Vec<_> = features.iter().filter(|f| *f != missing).cloned().collect();
                 assert_eq!(
@@ -1644,9 +1702,10 @@ mod tests {
                     None
                 );
             }
-            let Some(V1Event::DesignReview(wire, _)) = feed.admit(&f.ctx, Ok(raw.clone())).await
+            let Some(V1Event::DirectoryInvalidation(wire, _)) =
+                feed.admit(&f.ctx, Ok(raw.clone())).await
             else {
-                panic!("review invalidation must use the live-peer queue")
+                panic!("directory invalidation must use the live-peer queue")
             };
             let mut bounded = subscribe(&features);
             bounded.max_frame_bytes = wire.len().max(raw.len());
@@ -1657,20 +1716,37 @@ mod tests {
             );
             assert!(matches!(
                 bounded.admit(&f.ctx, Ok(raw.clone())).await,
-                Some(V1Event::DesignReview(_, _))
+                Some(V1Event::DirectoryInvalidation(_, _))
             ));
             let frame: Value = serde_json::from_str(&wire).unwrap();
             assert_eq!(frame["params"]["topic"], "workbench.changed");
             assert_eq!(
                 frame["params"]["data"],
-                json!({"kind":"design_review", "session_key":key.to_key_string(), "session_instance":instance})
+                json!({"kind":wire_kind, "session_key":key.to_key_string(), "session_instance":instance})
             );
             assert_eq!(feed.admit(&f.ctx, Ok(wire.clone())).await, None);
-            let mut extra = serde_json::to_value(&event).unwrap();
-            extra["data"]["review_id"] = json!("private");
-            assert_eq!(feed.admit(&f.ctx, Ok(extra.to_string())).await, None);
-            let task = SessionKey::task("review-admission", "cron", "job");
-            let automated = workbench::design_review_event(&task.to_key_string(), &instance);
+            let bare = serde_json::to_value(&event).unwrap();
+            for field in ["review_id", "id", "revision", "fields"] {
+                let mut extra = bare.clone();
+                extra["data"][field] = json!("private");
+                assert_eq!(feed.admit(&f.ctx, Ok(extra.to_string())).await, None);
+            }
+            let mut missing = bare.clone();
+            missing["data"]
+                .as_object_mut()
+                .unwrap()
+                .remove("session_instance");
+            let mut ordinary = missing.clone();
+            ordinary["data"]["id"] = json!("private");
+            ordinary["data"]["revision"] = json!(1);
+            let mut extra = bare.clone();
+            extra["catalog_version"] = json!(2);
+            let wrapped = json!({"topic":bare["topic"], "timestamp":bare["timestamp"], "params":{"data":bare["data"]}});
+            for invalid in [missing, ordinary, extra, wrapped] {
+                assert_eq!(feed.admit(&f.ctx, Ok(invalid.to_string())).await, None);
+            }
+            let task = SessionKey::task("directory-admission", "cron", "job");
+            let automated = workbench::directory_event(kind, &task.to_key_string(), &instance);
             assert_eq!(
                 feed.admit(&f.ctx, Ok(serde_json::to_string(&automated).unwrap()))
                     .await,
@@ -1702,26 +1778,29 @@ mod tests {
                 "none",
                 "subscription",
                 "managed",
+                "other_grant",
                 "grant",
                 "connection",
                 "device",
-                "during_review",
+                "during_revalidation",
                 "session",
             ] {
-                if desktop && change == "grant" {
+                if desktop && matches!(change, "grant" | "other_grant") {
                     continue;
                 }
-                let Some(V1Event::DesignReview(frame, admission)) =
+                let Some(V1Event::DirectoryInvalidation(frame, admission)) =
                     feed.admit(&f.ctx, Ok(raw.clone())).await
                 else {
-                    panic!("expected live review before {change}");
+                    panic!("expected live directory notification before {change}");
                 };
                 let (writes, mut replies) = Writes::queue(2);
-                let ack = writes.enqueue_design_review(frame, admission).unwrap();
+                let ack = writes
+                    .enqueue_directory_invalidation(frame, admission)
+                    .unwrap();
                 let next = writes.enqueue("next".to_owned()).unwrap();
                 drop(writes);
                 match change {
-                    "during_review" => {
+                    "during_revalidation" => {
                         // Queue a writer behind the initial snapshot and ahead of the
                         // admission read. The second snapshot must catch the change.
                         let lock = connections.write().await;
@@ -1753,7 +1832,8 @@ mod tests {
                         let state = table.get_mut("alice").unwrap();
                         match change {
                             "managed" => state.verified_device_token_id = Some("paired".into()),
-                            "grant" => state.replace_remote_workspace(features.to_vec()),
+                            "other_grant" => state.replace_remote_workspace(other.clone()),
+                            "grant" => state.replace_remote_workspace(features.clone()),
                             "connection" => state.disconnected = Default::default(),
                             "device" => state.device_id = desktop.then(|| "changed".into()),
                             _ => unreachable!(),
@@ -1761,11 +1841,14 @@ mod tests {
                     }
                 }
                 if (!desktop && change == "device")
-                    || matches!(change, "managed" | "session" | "subscription")
+                    || matches!(
+                        change,
+                        "managed" | "session" | "subscription" | "other_grant"
+                    )
                 {
                     assert_eq!(feed.admit(&f.ctx, Ok(raw.clone())).await, None);
                 }
-                if change != "during_review" {
+                if change != "during_revalidation" {
                     let mut written = Vec::new();
                     while let Some((out, sent)) =
                         Writes::next_frame(&mut replies, &f.ctx, "alice", &peer, Some).await
@@ -1781,7 +1864,7 @@ mod tests {
                     assert_eq!(written, expected, "dequeue after {change}");
                 }
                 drop(replies);
-                if matches!(change, "device" | "during_review") {
+                if matches!(change, "device" | "during_revalidation") {
                     assert!(ack.await.is_err());
                     assert!(next.await.is_err());
                     connections
@@ -1794,6 +1877,14 @@ mod tests {
                 } else {
                     ack.await.unwrap();
                     next.await.unwrap();
+                }
+                if change == "other_grant" {
+                    connections
+                        .write()
+                        .await
+                        .get_mut("alice")
+                        .unwrap()
+                        .replace_remote_workspace(features.clone());
                 }
                 if change == "managed" {
                     connections
@@ -1809,18 +1900,21 @@ mod tests {
             }
             assert_ne!(f.store.workbench_instance(&key).await.unwrap(), instance);
             assert_eq!(feed.admit(&f.ctx, Ok(raw)).await, None);
-            let fresh = workbench::design_review_event(
+            let fresh = workbench::directory_event(
+                kind,
                 &key.to_key_string(),
                 &f.store.workbench_instance(&key).await.unwrap(),
             );
             let fresh = serde_json::to_string(&fresh).unwrap();
-            let Some(V1Event::DesignReview(frame, admission)) =
+            let Some(V1Event::DirectoryInvalidation(frame, admission)) =
                 feed.admit(&f.ctx, Ok(fresh.clone())).await
             else {
                 panic!("new session instance must be eligible");
             };
             let (writes, mut replies) = Writes::queue(2);
-            let ack = writes.enqueue_design_review(frame, admission).unwrap();
+            let ack = writes
+                .enqueue_directory_invalidation(frame, admission)
+                .unwrap();
             drop(writes);
             f.ctx
                 .connections

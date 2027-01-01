@@ -29,17 +29,28 @@ pub(crate) fn publish(written: &crate::workbench::Written, run: Option<&str>) {
     }
 }
 
-// Project access can change after commit. Never identify a review or its sources.
-pub(crate) fn design_review_event(session: &str, instance: &str) -> TopicEvent {
+// Access can change after commit. Never identify an object or its sources.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DirectoryKind {
+    DesignReview,
+    Application,
+}
+
+pub(crate) fn directory_event(kind: DirectoryKind, session: &str, instance: &str) -> TopicEvent {
     TopicEvent::new(
         TOPIC,
-        serde_json::json!({"kind":"design_review", "session_key":session, "session_instance":instance}),
+        serde_json::json!({"kind":kind, "session_key":session, "session_instance":instance}),
     )
 }
 
 pub(crate) fn publish_design_review(session: &str, instance: &str) {
     if let Some(bus) = super::gateway_event_bus() {
-        if let Err(error) = bus.publish_json(&design_review_event(session, instance)) {
+        if let Err(error) = bus.publish_json(&directory_event(
+            DirectoryKind::DesignReview,
+            session,
+            instance,
+        )) {
             tracing::warn!(%error, "failed to publish design review invalidation");
         }
     }
