@@ -16,7 +16,7 @@ impl Study {
                 let source = self
                     .sources
                     .iter()
-                    .find(|s| s.id == *key && !s.excluded && !s.superseded && !s.lead_only)
+                    .find(|s| s.id == *key && s.citable())
                     .ok_or("citation unavailable")?;
                 let locator = &source.locator;
                 let allowed = if !source.private {
@@ -71,11 +71,7 @@ impl Study {
                     ("Counterevidence", &f.counterevidence),
                 ] {
                     for key in refs {
-                        if let Some(s) = self
-                            .sources
-                            .iter()
-                            .find(|s| s.id == *key && !s.excluded && !s.lead_only && !s.superseded)
-                        {
+                        if let Some(s) = self.sources.iter().find(|s| s.id == *key && s.citable()) {
                             cited_experiment |=
                                 s.locator == format!("experiment:///{}", self.study_id);
                             let _ = writeln!(

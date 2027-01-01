@@ -8,6 +8,7 @@ mod evidence;
 mod experiment;
 mod report;
 pub(crate) mod runtime;
+pub(crate) mod selection;
 pub(crate) use runtime::{contribute, queue_query};
 mod state;
 mod store;
