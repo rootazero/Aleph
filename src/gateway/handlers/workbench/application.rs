@@ -1,6 +1,6 @@
 use super::*;
 use crate::workbench::{ApplicationView, SummaryQuery};
-use aleph_protocol::workbench::{catalog::valid_id, ResourceKey, ResourceKind, Revision};
+use aleph_protocol::workbench::{catalog::valid_id, ResourceKey, Revision};
 
 pub(super) const METHOD: &str = "workbench.application";
 
@@ -58,15 +58,15 @@ impl Request {
             }
             "summary" | "versions" => {
                 // Serde also accepts structs as arrays and unit variants as maps.
-                if !fields
+                let key = fields
                     .get("key")
-                    .and_then(|key| key.get("kind"))
-                    .is_some_and(Value::is_string)
-                {
+                    .and_then(Value::as_object)
+                    .ok_or(Error::Invalid)?;
+                if key.get("kind").and_then(Value::as_str) != Some("application") {
                     return Err(Error::Invalid);
                 }
                 let key: ResourceKey = take(fields, "key")?;
-                if key.kind != ResourceKind::Application || key.session != session {
+                if key.session != session {
                     return Err(Error::Invalid);
                 }
                 check_id(&key.id)?;
