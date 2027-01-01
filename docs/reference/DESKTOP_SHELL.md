@@ -106,6 +106,8 @@ macOS 选择器通过 `popupSurface` 在弹出层应用玻璃。Windows 和 Linu
 
 [对话成果与证据](FEATURE_LOCATOR.md#对话右栏工作台)由共享 Panel 处理。手动打开沿用工作区切换和未保存编辑检查。输入法组合期间、新结果到达时保留原输入和焦点。网页与受管原型的选区仍要求本机 Desktop IPC。断线后重新核对资源权限和会话实例，模拟交易的下单确认必须重新发起。
 
+[三稿评审和通用选区](INTELLIGENT_UI_WORKSPACE.md#目录与发送边界)由[桌面 IPC](../../desktop/nsh-shell/src/panel_host.rs)与[受管 Web](../../interfaces/panel/web/host.js)按当前连接协商。评审 v1、段落和行情 v3、研究证据 v4 分开核验。IPC 写入与 Web 回读可复核持久版本，仍需在同版原生窗口独立验证组字、绘制、撤权重授和重开。
+
 [关联表格与选区回传](INTELLIGENT_UI_ANSWERS.md#从回答进入表格)由 Desktop IPC 与 Gateway Web 共用。Panel 只在原连接、主体、会话实例和工作区授权仍有效时接收结果。切换项目或撤权后，迟到的快照不能恢复旧布局，旧请求的拒绝也不能撤销新授权。原生端需独立核对焦点、来源定位、两次资源通知和发送回执。[表格选区回传复测](../../qa/workbench/MACOS.md#表格选区回传复测)中的自动场景仅适用于 Web。
 
 [消息内试算](INTELLIGENT_UI_ANSWERS.md)复用共享 Panel。Desktop IPC 和 Gateway Web 分别协商目录。意外断线时，仅合格的前台当前轮可短暂只读。IPC 断因不明时清空，Remote 进入配对时不展示旧值。
