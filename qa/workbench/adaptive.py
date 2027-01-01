@@ -2019,6 +2019,7 @@ class WebPanel(Panel):
                 available.filter(visible=True).first.wait_for(state='visible')
                 self.check()
             deadline = now() + 12000
+            checked_scroll = False
             while True:
                 if sample is not None and can_receive_click(sample):
                     return None
@@ -2036,6 +2037,13 @@ class WebPanel(Panel):
                         return control
                 if now() >= deadline:
                     raise RuntimeError('会话导航目标不可点击')
+                if not checked_scroll and sample is not None and sample.is_visible():
+                    # Let Playwright reveal clipped rows only after checking the menu.
+                    self.check()
+                    sample.scroll_into_view_if_needed(timeout=max(1, deadline - now()))
+                    self.check()
+                    checked_scroll = True
+                    continue
                 self.page.wait_for_timeout(50)
                 self.check()
 

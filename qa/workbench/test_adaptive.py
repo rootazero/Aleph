@@ -158,6 +158,41 @@ class AdaptiveTests(unittest.TestCase):
                     page.evaluate('label => menu.textContent = label', menu)
                     open_sample(panel, False)
                     self.assertEqual(page.evaluate('hits'), ['More', menu, 'sample'])
+            for nested in (False, True):
+                with self.subTest(nested_scroll=nested):
+                    page.set_content('''<style>
+                        #menu {position:fixed; inset:0; z-index:1}
+                        .nested {height:100px; overflow:auto}
+                        </style>
+                        <button onclick="hits.push('More'); this.remove(); list.hidden = menu.hidden = false">More</button>
+                        <button id="menu" hidden onclick="hits.push('More: Chat');
+                                window.beforeChat = [scrollY, list.scrollTop, inner.scrollTop]; this.remove()">More: Chat</button>
+                        <section id="list" hidden><div style="height:300px"></div><div id="inner">
+                            <div style="height:2000px"></div>
+                            <button aria-label="Open chat 工作空间样本"
+                                    onclick="hits.push('sample'); result.hidden = false">Sample</button>
+                            <span id="result" hidden>固定工作空间内容</span>
+                        </div></section>
+                        <script>window.hits = []</script>''')
+                    if nested:
+                        page.evaluate("list.className = inner.className = 'nested'")
+                    open_sample(panel, False)
+                    self.assertEqual(page.evaluate('hits'), ['More', 'More: Chat', 'sample'])
+                    self.assertEqual(page.evaluate('beforeChat'), [0, 0, 0])
+                    self.assertGreater(page.evaluate('inner.scrollTop' if nested else 'scrollY'), 0)
+                    if nested:
+                        self.assertGreater(page.evaluate('list.scrollTop'), 0)
+            with self.subTest(focus_lost_after_scroll=True):
+                page.evaluate('inner.scrollTop = list.scrollTop = 0; hits = []')
+
+                def check_focus():
+                    if page.evaluate('inner.scrollTop > 0'):
+                        raise RuntimeError('focus lost after scroll')
+
+                panel.check.side_effect = check_focus
+                with self.assertRaisesRegex(RuntimeError, 'focus lost after scroll'):
+                    open_sample(panel, False)
+                self.assertEqual(page.evaluate('hits'), [])
             browser.close()
 
     def test_sheet_feedback_scope_tracks_only_the_frozen_callback_and_its_rename(self):
