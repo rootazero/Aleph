@@ -371,6 +371,8 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
             // JobObject membership we're about to assign below). Skip
             // when policy is absent (use_restricted_token=false) — the
             // target runs directly under the host token.
+            let nonce = (self.options.use_app_container && profile.windows_init_policy.is_some())
+                .then(uuid::Uuid::new_v4);
             let mut cmd = match &profile.windows_init_policy {
                 Some(policy_json) => {
                     let aleph_exe = std::env::current_exe()
@@ -381,8 +383,11 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
                             ))
                         })?;
                     let mut c = tokio::process::Command::new(aleph_exe);
-                    c.arg("sandbox-init-windows")
-                        .arg("--policy")
+                    c.arg("sandbox-init-windows");
+                    if let Some(nonce) = nonce {
+                        c.arg("--profile-nonce").arg(nonce.to_string());
+                    }
+                    c.arg("--policy")
                         .arg(policy_json)
                         .arg("--")
                         .arg(program)
@@ -411,19 +416,8 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
                 // guarantee for descendant processes when enabled.
                 .kill_on_drop(true);
 
-            // Cancellation kills the init process too. Keep ownership of the
-            // private drive's parent outside the job so forced exits clean up.
-            let _temp_parent = if self.options.use_app_container
-                && profile.windows_init_policy.is_some()
-                && super::is_pwsh(program)
-            {
-                let parent = tempfile::tempdir().map_err(|e| {
-                    SandboxError::ExecutionFailed(format!(
-                        "cannot prepare private temporary root: {e}"
-                    ))
-                })?;
-                cmd.env("TEMP", parent.path()).env("TMP", parent.path());
-                Some(parent)
+            let _temp_parent = if nonce.is_some() {
+                prepare_app_container_env(&mut cmd, env, super::is_pwsh(program))?
             } else {
                 None
             };
@@ -482,8 +476,11 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
                     unsafe { job.assign_process(handle as _) }
                 };
                 if let Err(e) = assign {
+                    let init = nonce
+                        .and_then(|n| crate::sandbox::windows_init::InitProfile::track(&child, n));
                     let reaped = super::super::common::kill_and_reap(&mut child).await;
                     if reaped.is_ok() {
+                        drop(init);
                         if let Some(control) = lifecycle {
                             control.reaped(false);
                         }
@@ -500,6 +497,8 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
                 }
             }
 
+            let _init =
+                nonce.and_then(|n| crate::sandbox::windows_init::InitProfile::track(&child, n));
             let teardown = job.map_or(ChildTeardown::Direct, ChildTeardown::WindowsJob);
             if let Some(control) = lifecycle {
                 control.ready().await;
@@ -524,6 +523,48 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
             ))
         }
     }
+}
+
+#[cfg(windows)]
+fn prepare_app_container_env(
+    cmd: &mut tokio::process::Command,
+    env: &HashMap<String, String>,
+    pwsh: bool,
+) -> Result<Option<tempfile::TempDir>, SandboxError> {
+    // Windows folds case on write. Override envs() in a stable order: the
+    // lexicographically first nonempty spelling wins (uppercase if present).
+    let explicit = |name: &str| {
+        env.iter()
+            .filter(|(key, value)| key.eq_ignore_ascii_case(name) && !value.is_empty())
+            .min_by_key(|(key, _)| *key)
+            .map(|(_, value)| Path::new(value))
+    };
+    // CreateProcessW needs LOCALAPPDATA even for an empty environment.
+    let local = explicit("LOCALAPPDATA");
+    if let Some(path) = local {
+        cmd.env("LOCALAPPDATA", path);
+        if !pwsh {
+            return Ok(None);
+        }
+    }
+    // Keep the root outside the job so cancellation also cleans up the
+    // nested PowerShell drive.
+    let parent = tempfile::tempdir().map_err(|e| {
+        SandboxError::ExecutionFailed(format!("cannot prepare private temporary root: {e}"))
+    })?;
+    if local.is_none() {
+        cmd.env("LOCALAPPDATA", parent.path());
+    }
+    if pwsh {
+        // Without a profile, pwsh can start in FullLanguage mode.
+        cmd.env("TEMP", parent.path())
+            .env("TMP", parent.path())
+            .env(
+                "USERPROFILE",
+                explicit("USERPROFILE").unwrap_or(parent.path()),
+            );
+    }
+    Ok(Some(parent))
 }
 
 impl Default for WindowsSandboxDriver {
@@ -676,6 +717,47 @@ struct ParsedProfile {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[cfg(windows)]
+    #[test]
+    fn app_container_profile_paths_ignore_case_collision_order() {
+        for (name, alias, pwsh) in [
+            ("LOCALAPPDATA", "LocalAppData", false),
+            ("USERPROFILE", "UserProfile", true),
+        ] {
+            for (upper, mixed, expected) in [
+                ("", "mixed", Some("mixed")),
+                ("upper", "", Some("upper")),
+                ("upper", "mixed", Some("upper")),
+                ("", "", None),
+            ] {
+                let env = HashMap::from([
+                    (name.to_owned(), upper.to_owned()),
+                    (alias.to_owned(), mixed.to_owned()),
+                ]);
+                for entries in [
+                    [(name, upper), (alias, mixed)],
+                    [(alias, mixed), (name, upper)],
+                ] {
+                    // Exercise both possible last writes without relying on HashMap seeds.
+                    let mut cmd = tokio::process::Command::new("unused");
+                    cmd.env_clear().envs(entries);
+                    let root = prepare_app_container_env(&mut cmd, &env, pwsh).unwrap();
+                    let expected = expected
+                        .map(Path::new)
+                        .unwrap_or_else(|| root.as_ref().unwrap().path());
+                    let actual = cmd
+                        .as_std()
+                        .get_envs()
+                        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                        .unwrap()
+                        .1
+                        .unwrap();
+                    assert_eq!(Path::new(actual), expected, "{entries:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn required_windows_isolation_cannot_be_disabled() {

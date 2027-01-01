@@ -58,11 +58,8 @@ def processes():
 
 def shell_command(hold_seconds=5):
     if sys.platform == "win32":
-        # Keep the command alive for process observation using loopback traffic only.
-        ping = Path(os.environ["SystemRoot"]) / "System32" / "PING.EXE"
-        ping_command = subprocess.list2cmdline([str(ping)])
-        return [os.environ["COMSPEC"], "/D", "/C",
-                f"{ping_command} -n {hold_seconds + 1} 127.0.0.1 >nul & echo {MARKER}"]
+        return [r"C:\Program Files\PowerShell\7\pwsh.exe", "-NoProfile", "-NonInteractive", "-Command",
+                f"$ErrorActionPreference = 'Stop'; Start-Sleep -Seconds {hold_seconds}; Write-Output '{MARKER}'"]
     return ["/bin/sh", "-c", f"sleep {hold_seconds}; printf '%s\\n' {MARKER}"]
 
 
@@ -82,6 +79,16 @@ def run_case(server, work, name, enabled, options, *, terminate=None, provider=N
     config = work / f"{name}.toml"
     config.write_text(f"[sandbox]\nenabled = {str(enabled).lower()}\n{sandbox_settings}", encoding="utf-8")
     env = {**os.environ, "ALEPH_HOME": str(work / "aleph")}
+    cwd = work
+    if sys.platform == "win32":
+        cwd = work / "workspace"
+        cwd.mkdir(exist_ok=True)
+        profile = work / "home"
+        env.update(HOME=str(profile), USERPROFILE=str(profile), ALEPH_HOME=str(profile / ".aleph"))
+        for key, leaf in (("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")):
+            directory = profile / "AppData" / leaf
+            directory.mkdir(parents=True, exist_ok=True)
+            env[key] = str(directory)
     command = [str(server), "--config", str(config), "sandbox-debug", *options]
     stdout_path = work / f"{name}.stdout"
     stderr_path = work / f"{name}.stderr"
@@ -91,7 +98,7 @@ def run_case(server, work, name, enabled, options, *, terminate=None, provider=N
     terminated = False
     started = time.monotonic()
     with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-        with subprocess.Popen(command, cwd=work, env=env, stdout=stdout, stderr=stderr) as core:
+        with subprocess.Popen(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr) as core:
             try:
                 while core.poll() is None:
                     sample = processes()
@@ -205,6 +212,8 @@ def validate(receipt, provider):
     if "native" in receipt:
         native = receipt["native"]
         assert native["exit"] == 0 and f"\n{MARKER}\n" in native["stdout"].replace("\r\n", "\n"), native
+        if receipt["platform"] == "win32":
+            assert native["elapsed_seconds_including_observation"] >= 5, native
         children = native["provider_processes"]
         assert len(children) == 1 and not native["remaining_provider_pids"], native
         assert children[0]["image"] and provider.samefile(children[0]["image"]), children
@@ -237,7 +246,10 @@ def validate(receipt, provider):
         assert crash["terminated"] == target and crash["exit"] != 0, crash
         if target == "provider":
             assert MARKER not in crash["stdout"].splitlines(), crash
-            assert "sandbox provider connection closed" in crash["stderr"], crash
+            windows_sigterm = receipt["platform"] == "win32" and crash["stderr"].splitlines() == [
+                "", "=== Error ===", "execution failed: sandbox provider exited with exit code: 15",
+            ]
+            assert "sandbox provider connection closed" in crash["stderr"] or windows_sigterm, crash
         if receipt["platform"] == "win32":
             assert crash["native_launcher_pids"], crash
         children = crash["provider_processes"]

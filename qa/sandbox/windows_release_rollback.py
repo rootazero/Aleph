@@ -17,14 +17,20 @@ import uuid
 
 
 TRIPLE = "x86_64-pc-windows-msvc"
-KINDS = ("terminal", "webhook", "graph", "sandbox")
+# Keep the rollback subset in release checksum order.
+PROTOCOLS = {"terminal": 1, "webhook": 1, "graph": 1, "sandbox": 5, "mcp": 1}
+KINDS = tuple(PROTOCOLS)
+LEGACY = {
+    "26.8.1": ("terminal", "webhook"),
+    "26.8.2": ("terminal", "webhook", "graph"),
+}
 VERSIONS = ("26.9.1", "26.9.2")
 
 
 def stage_assets(root, revision, *, kinds=KINDS, corrupt_sandbox=False):
     release = root / f"v{revision}"
     release.mkdir(exist_ok=True)
-    contents = [revision + " 1" * len(kinds)]
+    contents = [" ".join([revision, *(str(PROTOCOLS[kind]) for kind in kinds)])]
     names = ["aleph-server", *(f"aleph-{kind}-provider" for kind in kinds)]
     for name in names:
         filename = f"{name}-{TRIPLE}.exe"
@@ -47,7 +53,7 @@ def validate_installation(destination, revision, kinds=KINDS):
         manifest = json.loads((executable.parent / "manifest.json").read_text())
         assert manifest == {
             "platform": "windows-x86_64",
-            "protocol": 1,
+            "protocol": PROTOCOLS[kind],
             "revision": revision,
             "sha256": hashlib.sha256(payload).hexdigest(),
         }, manifest
@@ -58,7 +64,10 @@ def validate_installation(destination, revision, kinds=KINDS):
 def install(wrapper, env, destination, revision, error=None):
     result = subprocess.run(
         ["pwsh", "-NoProfile", "-Command", wrapper],
-        env={**env, "ALEPH_INSTALL_DIR": str(destination), "ALEPH_VERSION": f"v{revision}"},
+        env={
+            **env, "ALEPH_INSTALL_DIR": str(destination), "ALEPH_VERSION": f"v{revision}",
+            "ALEPH_QA_LEGACY": "1" if revision in LEGACY else "0",
+        },
         capture_output=True, text=True, timeout=30, check=False,
     )
     if error is None:
@@ -89,15 +98,38 @@ def main():
     args.work_root.mkdir(parents=True, exist_ok=True)
     installer = Path(__file__).resolve().parents[2] / "scripts" / "install.ps1"
     wrapper = """
+        $ErrorActionPreference = 'Stop'
+        $tag = $env:ALEPH_VERSION
+        $repo = $env:ALEPH_REPO
+        $legacy = $env:ALEPH_QA_LEGACY -eq '1'
+        $checks = [Collections.Generic.List[string]]::new()
+        function Invoke-RestMethod {
+            param([string]$Uri, [hashtable]$Headers)
+            if (!$legacy -or $Uri -cne "https://api.github.com/repos/$repo/git/ref/tags/$tag") {
+                throw 'Unexpected test tag request'
+            }
+            $checks.Add('tag')
+            @{ ref = "refs/tags/$tag" }
+        }
         function Invoke-WebRequest {
             param([switch]$UseBasicParsing, [string]$Uri, [string]$OutFile)
-            $parts = ([uri]$Uri).Segments
-            $tag = $parts[-2].TrimEnd('/')
-            if ($tag -ne $env:ALEPH_VERSION) { throw "Unexpected test asset tag: $tag" }
-            $asset = Join-Path (Join-Path $env:ALEPH_QA_ASSETS $tag) $parts[-1]
+            $source = "https://raw.githubusercontent.com/$repo/refs/tags/$tag/crates/aleph-mcp-provider-ipc/src/lib.rs"
+            if ($legacy -and $Uri -ceq $source -and !$OutFile) {
+                $checks.Add('source')
+                $missing = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::NotFound)
+                throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('Missing test source', $missing)
+            }
+            $name = ([uri]$Uri).Segments[-1]
+            if (!$OutFile -or $Uri -cne "https://github.com/$repo/releases/download/$tag/$name") {
+                throw 'Unexpected test asset request'
+            }
+            $asset = Join-Path (Join-Path $env:ALEPH_QA_ASSETS $tag) $name
             Copy-Item -LiteralPath $asset -Destination $OutFile
         }
         & $env:ALEPH_QA_INSTALLER
+        if ($legacy -and ($checks -join ',') -cne 'tag,source') {
+            throw 'Missing legacy tag or MCP source check'
+        }
     """
     with fixture_directory(args.work_root) as root:
         assets = root / "assets"
@@ -109,6 +141,7 @@ def main():
         env = {
             **os.environ,
             "ALEPH_AUTOSTART": "0",
+            "ALEPH_REPO": "rootazero/Aleph",
             "NO_COLOR": "1",
             "ALEPH_QA_ASSETS": str(assets),
             "ALEPH_QA_INSTALLER": str(installer),
@@ -137,8 +170,7 @@ def main():
         validate_installation(destination, first)
         assert all((sandbox / version / "aleph-sandbox-provider.exe").is_file() for version in VERSIONS)
 
-        for index, kinds in enumerate((KINDS[:2], KINDS[:3]), start=1):
-            revision = f"26.8.{index}"
+        for revision, kinds in LEGACY.items():
             stage_assets(assets, revision, kinds=kinds)
             legacy = root / f"legacy-{len(kinds)}-providers"
             install(wrapper, env, legacy, revision)

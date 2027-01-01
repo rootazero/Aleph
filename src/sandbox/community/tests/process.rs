@@ -18,9 +18,91 @@ pub(in crate::sandbox::community) fn peer_binary() -> &'static Path {
     })
 }
 
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+fn windows_qa_peer() -> Fixture {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    fn compile() -> PathBuf {
+        let build = fixture_build_dir();
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("qa/sandbox/community_process_windows.c");
+        // A plain Cargo shell need not have MSVC on PATH. Set up only the child process.
+        let mut command = Command::new("cmd.exe");
+        command.args(["/d", "/c"]);
+        if std::env::var_os("INCLUDE").is_none() || std::env::var_os("LIB").is_none() {
+            let setup = std::env::var_os("ALEPH_QA_VSDEVCMD")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    let vswhere = PathBuf::from(std::env::var_os("ProgramFiles(x86)").unwrap())
+                        .join("Microsoft Visual Studio/Installer/vswhere.exe");
+                    let output = Command::new(vswhere)
+                        .args([
+                            "-latest",
+                            "-products",
+                            "*",
+                            "-requires",
+                            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                            "-property",
+                            "installationPath",
+                            "-utf8",
+                        ])
+                        .output()
+                        .unwrap();
+                    let installation = String::from_utf8(output.stdout).unwrap();
+                    assert!(output.status.success() && !installation.trim().is_empty());
+                    Path::new(installation.trim()).join("Common7/Tools/VsDevCmd.bat")
+                });
+            command
+                .env("QA_VS_SETUP", setup)
+                .raw_arg(r#"call "%QA_VS_SETUP%" -no_logo -arch=x64 &&"#);
+        }
+        let status = command
+            .current_dir(build)
+            .env("QA_PEER_SOURCE", source)
+            .raw_arg(r#"cl.exe /nologo /W4 /WX /O2 /Fopeer.obj /Fepeer.exe "%QA_PEER_SOURCE%""#)
+            .raw_arg("/link /nodefaultlib /entry:mainCRTStartup /subsystem:console")
+            .raw_arg("kernel32.lib libcmt.lib")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        build.join("peer.exe")
+    }
+
+    static PEER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    peer_with_binary("ok", PEER.get_or_init(compile))
+}
+
+#[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn windows_registration_rejects_unverified_pe_import() {
+    let f = windows_qa_peer();
+    let entry = f.package.join("program.exe");
+    let mut bytes = fs::read(&entry).unwrap();
+    super::super::executable::validate(&bytes).unwrap();
+    let name = b"kernel32.dll\0";
+    let offset = bytes
+        .windows(name.len())
+        .position(|s| s.eq_ignore_ascii_case(name))
+        .unwrap();
+    bytes[offset..offset + name.len()].copy_from_slice(b"unknown1.dll\0");
+    fs::write(entry, bytes).unwrap();
+    let error = f
+        .store
+        .register(&f.package.join("adapter.json"))
+        .unwrap_err();
+    assert_eq!(error.to_string(), "unverified PE import");
+    assert!(f.store.status().unwrap().audit.is_empty());
+    assert!(!f._temp.path().join("pid").exists());
+}
+
 fn peer(case: &str) -> Fixture {
+    peer_with_binary(case, peer_binary())
+}
+
+fn peer_with_binary(case: &str, binary: &Path) -> Fixture {
     let f = Fixture::new();
-    fs::copy(peer_binary(), f.package.join("program.exe")).unwrap();
+    fs::copy(binary, f.package.join("program.exe")).unwrap();
     fs::write(
         f.package.join("control"),
         format!("{case}\n{}", f._temp.path().display()),
