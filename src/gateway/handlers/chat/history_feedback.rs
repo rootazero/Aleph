@@ -9,15 +9,18 @@ use std::collections::HashMap;
 // Independent of the transcript limit, which legacy history may omit.
 pub(in crate::gateway::handlers) const MAX_HISTORY_FEEDBACK_BYTES: usize = 256 * 1024;
 
-pub(super) fn history_feedback(
-    events: &[SessionEventRecord],
+// Only the blocking research read needs owned selections. Legacy rows borrow the snapshot.
+pub(in crate::gateway::handlers) type HistoryCandidate<'a> = (usize, &'a serde_json::Value, usize);
+
+pub(super) fn history_feedback<'a>(
+    events: &'a [SessionEventRecord],
     page: &[MessageRecord],
     owner: &str,
     session: &str,
     instance: &str,
     shared: bool,
     admits: impl Fn(&Selection) -> bool,
-) -> Vec<(usize, Selection, usize)> {
+) -> Vec<HistoryCandidate<'a>> {
     let mut rows = HashMap::new();
     for (index, row) in page.iter().enumerate() {
         let Some(seq) = parse_source_seq(&row.id, session) else {
@@ -32,6 +35,9 @@ pub(super) fn history_feedback(
     }
     let mut scratch = Vec::new();
     let mut picks = Vec::new();
+    // Even an unpaginated legacy request may only send one full scrollback page's
+    // worth of raw evidence to the worker. This never limits v1-v3 candidates.
+    let mut research_bytes = super::SCROLLBACK_MAX_ROWS * Store::MAX_SELECTION_BYTES;
     // Removing the row on first use bounds candidates to one size-limited marker per page row.
     for record in events.iter().rev() {
         if rows.is_empty() {
@@ -79,7 +85,8 @@ pub(super) fn history_feedback(
         if serde_json::to_writer(&mut writer, raw).is_err() {
             continue;
         }
-        let bytes = writer.position() as usize + br#","workspace_feedback":"#.len();
+        let size = writer.position() as usize;
+        let bytes = size + br#","workspace_feedback":"#.len();
         let Ok(selection) = Selection::deserialize(raw) else {
             continue;
         };
@@ -91,26 +98,34 @@ pub(super) fn history_feedback(
         {
             continue;
         }
-        picks.push((index, selection, bytes));
+        if selection.version == 4 {
+            let Some(left) = research_bytes.checked_sub(size) else {
+                continue;
+            };
+            research_bytes = left;
+        }
+        picks.push((index, raw, bytes));
     }
     picks
 }
 
 // Keep original positions for research matches. Only authorized rows consume wire bytes.
-pub(in crate::gateway::handlers) fn budgeted_feedback(
-    picks: Vec<(usize, Selection, usize)>,
-    allowed: impl Fn(usize, &Selection) -> bool,
-) -> impl Iterator<Item = (usize, Selection, usize)> {
+pub(in crate::gateway::handlers) fn budgeted_feedback<'a>(
+    picks: Vec<HistoryCandidate<'a>>,
+    allowed: impl Fn(usize, &Selection) -> bool + 'a,
+) -> impl Iterator<Item = (usize, Selection, usize)> + 'a {
     let mut remaining = MAX_HISTORY_FEEDBACK_BYTES;
     picks
         .into_iter()
         .enumerate()
-        .filter_map(move |(position, pick)| {
-            if !allowed(position, &pick.1) {
+        .filter_map(move |(position, (index, raw, bytes))| {
+            let left = remaining.checked_sub(bytes)?;
+            let selection = Selection::deserialize(raw).ok()?;
+            if !allowed(position, &selection) {
                 return None;
             }
-            remaining = remaining.checked_sub(pick.2)?;
-            Some(pick)
+            remaining = left;
+            Some((index, selection, bytes))
         })
 }
 

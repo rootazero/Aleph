@@ -1,8 +1,10 @@
 //! Resolve references only for the current authenticated chat request.
 use super::*;
 use crate::capability::research::ResearchLease;
+use crate::gateway::handlers::chat::HistoryCandidate;
 use crate::research::selection::EvidenceSelection;
 use aleph_protocol::workbench::selection::{Selection, SelectionRange};
+use serde::Deserialize;
 
 impl TurnCatalog {
     pub(in crate::gateway::handlers) fn history_research(&self) -> Option<ResearchLease> {
@@ -36,7 +38,7 @@ impl TurnCatalog {
             crate::session::replay::RecoveryCut,
             Option<ResearchLease>,
         ),
-        feedback: Vec<(usize, Selection, usize)>,
+        feedback: Vec<HistoryCandidate<'_>>,
         disclose: impl FnMut(usize, Selection),
     ) -> bool {
         let Ok(lease) = workbench::acquire() else {
@@ -46,8 +48,9 @@ impl TurnCatalog {
             return false;
         }
         let (events, cut, research) = history;
-        let research = research.filter(|_| feedback.iter().any(|(_, pick, _)| pick.version == 4));
-        let expected = if feedback.iter().any(|(_, pick, _)| pick.version == 2) {
+        let research =
+            research.filter(|_| feedback.iter().any(|(_, pick, _)| pick["version"] == 4));
+        let expected = if feedback.iter().any(|(_, pick, _)| pick["version"] == 2) {
             HistoryPin::Recovery(cut)
         } else {
             HistoryPin::Retirement(cut.retirement_generation)
@@ -91,23 +94,30 @@ impl TurnCatalog {
         };
         let origin = self.origin.clone();
         let owned_key = key.clone();
-        let Ok(Some((page, research, feedback, mut evidence))) =
-            tokio::task::spawn_blocking(move || {
-                let mut evidence = {
-                    page.lease.validate().ok()?;
-                    let _peer = origin.try_effect_guard().ok()?;
-                    let (_pin, _) = page.pin(&origin, &owned_key)?;
-                    research
-                        .with_current(|| current_evidence(&live_access, &feedback))
-                        .unwrap_or_default()
-                };
-                if research.validate().is_err() {
-                    evidence.clear();
-                }
-                page.lease.validate().ok()?;
-                Some((page, research, feedback, evidence))
+        let research_picks: Vec<_> = feedback
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, raw, _))| raw["version"] == 4)
+            .filter_map(|(position, (_, raw, _))| {
+                Some((position, Selection::deserialize(*raw).ok()?))
             })
-            .await
+            .collect();
+        let Ok(Some((page, research, mut evidence))) = tokio::task::spawn_blocking(move || {
+            let mut evidence = {
+                page.lease.validate().ok()?;
+                let _peer = origin.try_effect_guard().ok()?;
+                let (_pin, _) = page.pin(&origin, &owned_key)?;
+                research
+                    .with_current(|| current_evidence(&live_access, &research_picks))
+                    .unwrap_or_default()
+            };
+            if research.validate().is_err() {
+                evidence.clear();
+            }
+            page.lease.validate().ok()?;
+            Some((page, research, evidence))
+        })
+        .await
         else {
             return false;
         };
@@ -156,7 +166,7 @@ impl HistoryPage {
 fn disclose_history(
     origin: &PanelShellOrigin,
     current: HistoryPin,
-    feedback: Vec<(usize, Selection, usize)>,
+    feedback: Vec<HistoryCandidate<'_>>,
     evidence: std::collections::HashSet<usize>,
     mut disclose: impl FnMut(usize, Selection),
 ) -> bool {
@@ -433,15 +443,11 @@ fn evidence_key<'a>(access: &'a Access, selection: &'a Selection) -> Option<Evid
 
 fn current_evidence(
     access: &Access,
-    feedback: &[(usize, Selection, usize)],
+    feedback: &[(usize, Selection)],
 ) -> std::collections::HashSet<usize> {
     let picks = feedback
         .iter()
-        .enumerate()
-        .filter(|(_, (_, selection, _))| selection.version == 4)
-        .filter_map(|(position, (_, selection, _))| {
-            Some((position, evidence_key(access, selection)?))
-        })
+        .filter_map(|(position, selection)| Some((*position, evidence_key(access, selection)?)))
         .collect();
     crate::research::selection::current_on_page(&access.session, picks)
 }
@@ -1091,7 +1097,8 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
         .unwrap()
         .cut
         .unwrap();
-    let single = || vec![(0, pick.clone(), 1)];
+    let raw_pick = json!(pick);
+    let single = || vec![(0, &raw_pick, 1)];
     let event_store: Arc<dyn SessionEventStore> = events.clone();
     let mut absent = meta.clone();
     absent.scope_id = None;
@@ -1156,7 +1163,8 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
             "version":"b".repeat(64),"start":2,"end":2}
     }]}))
     .unwrap();
-    let mixed = || vec![(1, lines.clone(), 1), (2, pick.clone(), 1)];
+    let raw_lines = json!(lines);
+    let mixed = || vec![(1, &raw_lines, 1), (2, &raw_pick, 1)];
     // Pause after blocking I/O has completed but before the response callback runs.
     async fn race_history<T>(
         pending: impl std::future::Future<Output = T>,
@@ -1239,9 +1247,10 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
             |selection: &Selection| json!({"workspace_feedback": selection}).to_string().len() - 1;
         let line_bytes = wire_bytes(&lines);
         let pick_bytes = wire_bytes(&pick);
-        let mut page = vec![(0, old.clone(), wire_bytes(&old))];
-        page.extend((1..=3).map(|index| (index, lines.clone(), line_bytes)));
-        page.extend((4..=2 + limit / pick_bytes).map(|index| (index, pick.clone(), pick_bytes)));
+        let raw_old = json!(old);
+        let mut page = vec![(0, &raw_old, wire_bytes(&old))];
+        page.extend((1..=3).map(|index| (index, &raw_lines, line_bytes)));
+        page.extend((4..=2 + limit / pick_bytes).map(|index| (index, &raw_pick, pick_bytes)));
         let count = 3 + (limit - 3 * line_bytes) / pick_bytes;
         assert!(count < page.len() - 1);
         assert!(
@@ -1309,7 +1318,7 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
                 &key,
                 &access,
                 (event_store.clone(), cut, catalog.history_research()),
-                vec![(1, lines.clone(), 1)],
+                vec![(1, &raw_lines, 1)],
                 |_, _| panic!("stale diff"),
             )
             .await

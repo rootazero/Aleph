@@ -19,9 +19,9 @@ mod history_feedback;
 #[cfg(test)]
 mod tool_history_tests;
 pub(super) use answers::stamped_answer;
-pub(super) use history_feedback::budgeted_feedback;
 #[cfg(test)]
 pub(super) use history_feedback::MAX_HISTORY_FEEDBACK_BYTES;
+pub(super) use history_feedback::{budgeted_feedback, HistoryCandidate};
 
 use std::collections::{HashMap, HashSet};
 
@@ -1657,35 +1657,13 @@ pub async fn handle_history(
             let selection_access = catalog
                 .as_ref()
                 .and_then(|catalog| catalog.history_selection_access(&meta));
+            let feedback_events;
             let mut feedback_page = None;
             let mut without_reply = None;
             session_snapshot.last_run = match events {
                 Some(events_store) => match events_store.load_recovery_events(&session_key).await {
                     Ok(snapshot) => {
                         if let Some(catalog) = &catalog {
-                            if let (Some(access), Some(cut)) =
-                                (selection_access, snapshot.cut.as_ref())
-                            {
-                                let feedback = history_feedback::history_feedback(
-                                    &snapshot.events,
-                                    &page.rows,
-                                    catalog.origin.user_id(),
-                                    &canonical,
-                                    &catalog.instance,
-                                    access.project.is_some(),
-                                    |pick| {
-                                        (pick.version != 4 || research.is_some())
-                                            && catalog.origin.admits_selection_source(pick)
-                                    },
-                                );
-                                if !feedback.is_empty() {
-                                    feedback_page = Some((
-                                        access,
-                                        (events_store.clone(), *cut, research),
-                                        feedback,
-                                    ));
-                                }
-                            }
                             // Read durable row stamps before the direct-command repair below.
                             let stamps = page
                                 .rows
@@ -1727,6 +1705,30 @@ pub async fn handle_history(
                             active_run.as_deref(),
                             &last,
                         );
+                        if let (Some(catalog), Some(access), Some(cut)) =
+                            (&catalog, selection_access, snapshot.cut.as_ref())
+                        {
+                            feedback_events = snapshot.events;
+                            let feedback = history_feedback::history_feedback(
+                                &feedback_events,
+                                &page.rows,
+                                catalog.origin.user_id(),
+                                &canonical,
+                                &catalog.instance,
+                                access.project.is_some(),
+                                |pick| {
+                                    (pick.version != 4 || research.is_some())
+                                        && catalog.origin.admits_selection_source(pick)
+                                },
+                            );
+                            if !feedback.is_empty() {
+                                feedback_page = Some((
+                                    access,
+                                    (events_store.clone(), *cut, research),
+                                    feedback,
+                                ));
+                            }
+                        }
                         Some(last)
                     }
                     Err(crate::session::service::SessionError::UndecodableRecord(u)) => {

@@ -2,14 +2,14 @@ use super::*;
 use crate::session::events::MessageContent;
 use serde_json::{json, Value};
 
-fn history_feedback(
-    events: &[SessionEventRecord],
+fn history_feedback<'a>(
+    events: &'a [SessionEventRecord],
     page: &[MessageRecord],
     owner: &str,
     session: &str,
     instance: &str,
     shared: bool,
-) -> Vec<(usize, Selection, usize)> {
+) -> Vec<HistoryCandidate<'a>> {
     super::history_feedback(events, page, owner, session, instance, shared, |pick| {
         pick.version == 1
     })
@@ -114,6 +114,9 @@ fn history_feedback_rejects_ambiguous_authors_and_markers() {
             "i",
             author.is_some() || stamp.is_some(),
         )
+        .into_iter()
+        .map(|p| p.0)
+        .collect::<Vec<_>>()
     };
     assert_eq!(read(vec![marker()], Some("alice"), Some("alice")).len(), 1);
     for (author, stamp) in [
@@ -225,6 +228,53 @@ fn stale_research_candidates_cannot_spend_the_legacy_page_budget() {
     assert_eq!(visible.len(), MAX_HISTORY_FEEDBACK_BYTES / bytes);
     assert!(visible.len() < page.len());
     assert!(visible.iter().map(|p| p.2).sum::<usize>() <= MAX_HISTORY_FEEDBACK_BYTES);
+}
+
+#[test]
+fn unlimited_legacy_candidates_borrow_large_markers_from_the_event_log() {
+    let large = sized_marker(marker(), 32 * 1024);
+    let events: Vec<_> = (1..=300)
+        .map(|seq| event(seq, vec![large.clone()], None))
+        .collect();
+    let page: Vec<_> = (1..=300).map(|seq| row(seq, None)).collect();
+    let picks = history_feedback(&events, &page, "alice", "s", "i", false);
+    assert_eq!(picks.len(), page.len());
+    for &(index, raw, _) in &picks {
+        let SessionEvent::UserMessage { content, .. } = &events[index].event else {
+            unreachable!()
+        };
+        assert!(std::ptr::eq(raw, &content.blocks[0]["selection"]));
+    }
+    let visible: Vec<_> = budgeted_feedback(picks, |_, _| true).map(|p| p.0).collect();
+    assert_eq!(visible, (292..300).rev().collect::<Vec<_>>());
+}
+
+#[test]
+fn legacy_unlimited_history_bounds_research_without_dropping_older_rows() {
+    let evidence = json!({"type":"workspace_feedback","selection":{"version":4,"items":[{
+        "key":{"session":"s","kind":"research","id":"z".repeat(8192)},"revision":"7",
+        "session_instance":"i","component":"evidence","range":{"type":"evidence",
+        "run_id":"r".repeat(8192),"source_id":"s".repeat(8192),"digest":"b".repeat(64)}
+    }]}});
+    let mut events = vec![event(1, vec![marker()], None)];
+    events.extend((2..=301).map(|seq| event(seq, vec![evidence.clone()], None)));
+    let page: Vec<_> = (1..=301).map(|seq| row(seq, None)).collect();
+    let picks = super::history_feedback(&events, &page, "alice", "s", "i", false, |_| true);
+    assert!(picks.len() < page.len());
+    assert!(picks.len() > 200);
+    let raw_bytes = serde_json::to_vec(&evidence["selection"]).unwrap().len();
+    assert_eq!(
+        picks.len() - 1,
+        200 * Store::MAX_SELECTION_BYTES / raw_bytes
+    );
+    assert_eq!(
+        std::mem::size_of::<HistoryCandidate>(),
+        3 * std::mem::size_of::<usize>()
+    );
+    assert_eq!(picks.last().unwrap().0, 0);
+    let visible: Vec<_> = budgeted_feedback(picks, |_, pick| pick.version != 4).collect();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].0, 0);
 }
 
 fn sized_marker(mut block: Value, bytes: usize) -> Value {
