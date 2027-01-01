@@ -22,3 +22,5 @@ fn application_start_rejects_unverified_runtime() {
         );
     }
 }
+
+mod managed_strategy;
