@@ -144,7 +144,13 @@ pub(super) fn publish<G>(
         crate::workbench::ApplicationChange::Publish(bundle),
         current,
     )?;
-    Ok((serde_json::to_value(commit.receipt)?, commit.written))
+    let receipt = json!({
+        "key": commit.receipt.key,
+        "revision": commit.receipt.revision,
+        "request_id": commit.receipt.request_id,
+        "session_instance": instance,
+    });
+    Ok((receipt, commit.written))
 }
 
 #[cfg(test)]
@@ -226,20 +232,29 @@ mod tests {
             ]
             .into(),
         };
-        let mut attempt = |current: Result<(), Error>| {
-            publish(&mut store, &access, "live", publication("session"), || {
-                current
-            })
-        };
-        assert!(matches!(attempt(Err(Error::Denied)), Err(Error::Denied)));
-        let (receipt, written) = attempt(Ok(())).unwrap();
-        assert!(written);
-        assert_eq!(
-            receipt,
-            json!({"key":{"session":"session","kind":"application","id":"chart"},"revision":"1","request_id":"publish"})
-        );
-        assert!(matches!(attempt(Err(Error::Denied)), Err(Error::Denied)));
-        assert_eq!(attempt(Ok(())).unwrap(), (receipt, false));
+        for instance in ["live", "recreated"] {
+            let mut attempt = |current: Result<(), Error>| {
+                publish(
+                    &mut store,
+                    &access,
+                    instance,
+                    publication("session"),
+                    || current,
+                )
+            };
+            assert!(matches!(attempt(Err(Error::Denied)), Err(Error::Denied)));
+            let (receipt, written) = attempt(Ok(())).unwrap();
+            assert!(written);
+            assert_eq!(
+                receipt,
+                json!({
+                    "key":{"session":"session","kind":"application","id":"chart"},
+                    "revision":"1", "request_id":"publish", "session_instance":instance
+                })
+            );
+            assert!(matches!(attempt(Err(Error::Denied)), Err(Error::Denied)));
+            assert_eq!(attempt(Ok(())).unwrap(), (receipt, false));
+        }
     }
 
     #[test]

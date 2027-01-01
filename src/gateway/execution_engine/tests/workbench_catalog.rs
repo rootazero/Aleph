@@ -786,6 +786,7 @@ async fn workbench_application_publish_requires_the_negotiated_live_turn() {
                     let instance = owners.sessions.workbench_instance(&key).await.unwrap();
                     let receipt = publish().await.unwrap();
                     assert_eq!(receipt["revision"], "1");
+                    assert_eq!(receipt["session_instance"], instance);
                     assert_eq!(publish().await.unwrap(), receipt);
                     let event: Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
                     assert_eq!(event["topic"], "workbench.changed");
