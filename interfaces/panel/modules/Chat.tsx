@@ -4438,7 +4438,7 @@ export function Chat(props: {
       </PanelBleed>} render={{
         context: () => contextPanel(),
         catalog: () => <CatalogPanel applicationSession={() => visibleWorkspace() === "catalog" && workbench.available("catalog") ? applicationSession() : null}
-          navigation={workbench.navigation} initialApplication={workbench.loaded()?.application} applicationLoaded={workbench.applicationLoaded} timeFeedback={instance => sourceFeedback("trade", instance)} feedback={returnSelection} reviewInstance={reviewInstance} splitAt={diff.splitAt} openResult={workbench.openResult} setTitle={workbench.editorTitle.set} interact={workbench.interact} t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.kind === "surface" ? workbench.resource()?.key.id : undefined}
+          navigationRevision={workbench.revision} initialApplication={workbench.loaded()?.application} applicationLoaded={workbench.applicationLoaded} timeFeedback={instance => sourceFeedback("trade", instance)} feedback={returnSelection} reviewInstance={reviewInstance} splitAt={diff.splitAt} openResult={workbench.openResult} setTitle={workbench.editorTitle.set} interact={workbench.interact} t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.kind === "surface" ? workbench.resource()?.key.id : undefined}
           catalog={workbench.catalog()} project={workbench.scope()?.project}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("catalog")}
           modelOverride={selectedModelOverride} agentBinding={() => projectConversation() ? null : binding()}

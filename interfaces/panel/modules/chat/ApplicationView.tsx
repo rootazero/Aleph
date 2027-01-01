@@ -80,7 +80,7 @@ export async function readApplications(sdk: Reader, { session, instance }: Conte
 
 export function ApplicationView(props: {
   initial?: Summary;
-  navigation?(): string;
+  navigationRevision?(): number;
   confirmed?(selection: ApplicationSelection | null): void;
   Action?: typeof PanelAction;
   sdk: Reader; t: Translator; context(): Context | null; update(): number;
@@ -127,9 +127,9 @@ export function ApplicationView(props: {
       }
       const load = async (query: Query) => {
         if (!valid() || pending()) return;
-        const navigation = props.navigation?.();
+        const navigation = props.navigationRevision?.();
         const confirm = (value: ApplicationSelection | null) => {
-          if (navigation === props.navigation?.()) props.confirmed?.(value);
+          if (navigation === props.navigationRevision?.()) props.confirmed?.(value);
         };
         pending.set(true);
         action.set(null);

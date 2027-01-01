@@ -31990,3 +31990,37 @@ for (const legacy of [false, true]) test(`workspace historical result rejects a 
   expect(rpcCalls(app, "workbench.list")).toBe(1);
   expect(rpcCalls(app, "workbench.get")).toBe(legacy ? 1 : 0);
 });
+
+for (const mode of ["stable", "pin", "unpin"]) for (const result of ["empty", "rejected"]) {
+  test(`workspace application clears unavailable revision after ${mode} during ${result} refresh`, async () => {
+    const gate = deferredReply<void>();
+    const key = { session: "s-1", kind: "application", id: "loan" };
+    let expire = false;
+    const app = await openChat(applicationChat(true, {
+      "workbench.list": () => ({ session_instance: "one", keys: [] }),
+      "workbench.application": async params => {
+        if (expire && (params as { revision?: string }).revision) {
+          await gate.wait();
+          if (result === "rejected") throw new Error("unavailable");
+          return { session_instance: "one", items: [] };
+        }
+        return { session_instance: "one", items: [{ key, revision: "1", summary: "Loan simulation", runnable: false, reason: "remote_read_only" }] };
+      },
+    }), { platform: "web", width: 1320, reducedMotion: true });
+    await openChatView(app, "Forms");
+    await app.press("Simulated applications");
+    await app.press("View loan");
+    await app.waitFor("Version history");
+    if (mode === "unpin") await app.press("Pin");
+    expire = true;
+    try {
+      await app.host.send("aleph.event", { topic: "workbench.changed", data: { session_key: "s-1", kind: "application", session_instance: "one" } });
+      await app.waitUntil(gate.hasStarted);
+      if (mode !== "stable") await app.press(mode === "pin" ? "Pin" : "Unpin");
+    } finally { gate.resolve(); }
+    await app.waitFor(result === "empty" ? "This version is no longer available" : "Could not load application summaries");
+    await app.press("id:workspace-title");
+    await app.waitFor("label:Workspace views");
+    expect(app.shows("label:Workspace views >> label:loan · Version 1")).toBe(false);
+  });
+}
