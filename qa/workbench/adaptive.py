@@ -148,6 +148,13 @@ def summarize_run(rows: list[dict], expected: int) -> dict:
 
 # Match the same declaration across revisions without changing the frozen scope.
 _SCOPE_RENAMES = {
+    ('interfaces/panel/modules/Chat.tsx', '<If when={trayAvailable() && !("selection"'):
+        ('<If when={trayAvailable() && !("expiredResearch" in entry()) && !("selection" in entry()) && '
+         '(!("capture" in entry()) || !!draftAttachmentImage(entry()))}>'),
+    ('interfaces/panel/modules/chat/draftAttachments.ts', 'if ("selection" in entry) return 0;'):
+        'if ("selection" in entry || "expiredResearch" in entry) return 0;',
+    ('interfaces/panel/modules/chat/draftAttachments.ts', 'if ("selection" in entry) return null;'):
+        'if ("selection" in entry || "expiredResearch" in entry) return null;',
     ('interfaces/panel/modules/chat/CanvasLibrary.tsx', '            <If when={props.feedbackSession'):
         '            <If when={session || (props.feedbackSession && selectedShape())}>',
     ('interfaces/panel/modules/chat/SheetEditor.tsx',

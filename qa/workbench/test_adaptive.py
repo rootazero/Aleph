@@ -166,6 +166,59 @@ class AdaptiveTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, '范围符号缺失'):
                     count_scope(root, scope)
 
+    def test_chat_tray_scope_tracks_only_the_frozen_condition_and_its_rename(self):
+        from adaptive import HERE, read
+        name = 'interfaces/panel/modules/Chat.tsx'
+        marker = '<If when={trayAvailable() && !("selection"'
+        entry = [name, marker, marker]
+        self.assertIn(entry, read(HERE / 'host_scope.json')['additions'])
+        scope = {'legacy': [], 'new': [entry]}
+        original = ('<If when={trayAvailable() && !("selection" in entry()) && '
+                    '(!("capture" in entry()) || !!draftAttachmentImage(entry()))}>')
+        renamed = original.replace('!("selection"', '!("expiredResearch" in entry()) && !("selection"')
+        with temporary() as tmp:
+            root = Path(tmp)
+            path = root / name
+            path.parent.mkdir(parents=True)
+            for condition in (original, renamed):
+                path.write_text(f'<View>\n                    {condition}\n<PanelAction />\n</If>')
+                self.assertEqual(count_scope(root, scope), {
+                    'files': {name: 1}, 'legacy': 0, 'new': 1, 'total': 1})
+            for source in ('<View />', '<If when={trayAvailable()}>',
+                           renamed.replace('selection', 'other'),
+                           renamed.replace('draftAttachmentImage', 'otherImage')):
+                path.write_text(source)
+                with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                    count_scope(root, scope)
+            (root / 'Other.tsx').write_text(renamed)
+            with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                count_scope(root, {'legacy': [], 'new': [['Other.tsx', marker, marker]]})
+
+    def test_draft_attachments_scope_distinguishes_frozen_selection_returns(self):
+        from adaptive import HERE, read
+        name = 'interfaces/panel/modules/chat/draftAttachments.ts'
+        additions = read(HERE / 'host_scope.json')['additions']
+        with temporary() as tmp:
+            root = Path(tmp)
+            path = root / name
+            path.parent.mkdir(parents=True)
+            for value, other in [('0', 'null'), ('null', '0')]:
+                with self.subTest(value=value):
+                    original = f'if ("selection" in entry) return {value};'
+                    renamed = f'if ("selection" in entry || "expiredResearch" in entry) return {value};'
+                    entry = [name, original, original]
+                    self.assertIn(entry, additions)
+                    scope = {'legacy': [], 'new': [entry]}
+                    for condition in (original, renamed):
+                        path.write_text(f'  {condition}\n  return fallback;')
+                        self.assertEqual(count_scope(root, scope), {
+                            'files': {name: 1}, 'legacy': 0, 'new': 1, 'total': 1})
+                    for source in ('', renamed.replace('expiredResearch', 'other'),
+                                   renamed.replace(f'return {value}', f'return {other}')):
+                        path.write_text(source)
+                        with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                            count_scope(root, scope)
+
     def test_migrated_catalog_and_workspace_reads_remain_in_scope(self):
         from adaptive import HERE, read
         scope = read(HERE / 'host_scope.json')
