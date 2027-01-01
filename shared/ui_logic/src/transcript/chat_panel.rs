@@ -102,6 +102,7 @@ struct PendingSend {
 
 #[derive(Deserialize)]
 struct History {
+    feedback_read_grant: Option<String>,
     session_key: String,
     canonical_session_key: Option<String>,
     #[serde(default, deserialize_with = "answers::optional")]
@@ -800,6 +801,7 @@ impl ChatState {
         {
             return Value::Null;
         }
+        self.reconcile_feedback(&mut history);
         let assistant_runs: HashSet<_> = history
             .messages
             .iter()
@@ -1011,6 +1013,7 @@ impl ChatState {
                 return Value::Null;
             }
         }
+        self.reconcile_feedback(&mut history);
         self.evidence.observe(
             history
                 .canonical_session_key
@@ -1025,13 +1028,7 @@ impl ChatState {
                 .zip(&mut self.committed)
             {
                 self.evidence.restore_overlap(incoming, cached);
-                // An authorized reread may restore a revoked note on the same user message.
-                if cached.workspace_feedback.is_none()
-                    && cached.role == "user"
-                    && incoming.role == cached.role
-                    && incoming.content == cached.content
-                    && incoming.run_id == cached.run_id
-                {
+                if incoming.same_feedback_message(cached) {
                     cached.workspace_feedback = incoming.workspace_feedback.take();
                 }
             }

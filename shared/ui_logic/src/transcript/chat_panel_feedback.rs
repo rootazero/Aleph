@@ -1,11 +1,11 @@
-use super::Message;
+use super::{ChatState, History, Message};
 use aleph_protocol::workbench::{
     selection::{Selection, SelectionRange},
     ResourceKind,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(untagged)]
@@ -20,6 +20,7 @@ pub(super) enum Counts {
     },
 }
 
+#[derive(Clone)]
 pub(super) struct Feedback {
     session: String,
     instance: String,
@@ -56,12 +57,63 @@ pub(super) fn retain_authorized(messages: &mut [Message], previous: &str, curren
     // An opaque legacy grant can only be compared as a whole by the caller.
     let previous = serde_json::from_str::<Grants>(previous).ok();
     let current = serde_json::from_str::<Grants>(current).ok();
+    retain_matching(messages, previous.as_ref(), current.as_ref());
+}
+
+fn retain_matching(messages: &mut [Message], read: Option<&Grants>, current: Option<&Grants>) {
     for message in messages {
         if let Some(note) = &message.workspace_feedback {
-            let old = previous.as_ref().and_then(|g| g.for_counts(note.counts));
-            let new = current.as_ref().and_then(|g| g.for_counts(note.counts));
+            let old = read.and_then(|g| g.for_counts(note.counts));
+            let new = current.and_then(|g| g.for_counts(note.counts));
             if old.is_none() || old != new {
                 message.workspace_feedback = None;
+            }
+        }
+    }
+}
+
+impl ChatState {
+    pub(super) fn reconcile_feedback(&self, history: &mut History) {
+        let Some(read) = history.feedback_read_grant.as_deref() else {
+            return;
+        };
+        let read = serde_json::from_str::<Grants>(read).ok();
+        let current = serde_json::from_str::<Grants>(&self.feedback_grant).ok();
+        retain_matching(&mut history.messages, read.as_ref(), current.as_ref());
+        let (Some(read), Some(current), Some(instance)) =
+            (read, current, self.answer_scope.instance())
+        else {
+            return;
+        };
+        if self.needs_latest
+            || history.session_instance.as_deref() != Some(instance)
+            || history.feedback_read_grant.as_deref() == Some(&self.feedback_grant)
+        {
+            return;
+        }
+        // Only a stale source can turn a filtered absence into an unknown value.
+        let mut retained = HashMap::new();
+        for cached in &self.committed {
+            let Some(counts) = cached.feedback(&self.session, Some(instance)) else {
+                continue;
+            };
+            if current.for_counts(counts).is_some()
+                && current.for_counts(counts) != read.for_counts(counts)
+            {
+                if let Some(id) = cached.message_id.as_deref() {
+                    retained.insert(id, cached);
+                }
+            }
+        }
+        for incoming in &mut history.messages {
+            if let Some(cached) = incoming
+                .message_id
+                .as_deref()
+                .and_then(|id| retained.get(id))
+            {
+                if incoming.workspace_feedback.is_none() && incoming.same_feedback_message(cached) {
+                    incoming.workspace_feedback = cached.workspace_feedback.clone();
+                }
             }
         }
     }
@@ -140,6 +192,18 @@ fn summarize(raw: Value) -> Option<Feedback> {
 }
 
 impl Message {
+    pub(super) fn same_feedback_message(&self, other: &Message) -> bool {
+        self.role == "user"
+            && other.role == self.role
+            && self
+                .message_id
+                .as_ref()
+                .is_some_and(|id| !id.trim().is_empty())
+            && self.message_id == other.message_id
+            && self.content == other.content
+            && self.run_id == other.run_id
+    }
+
     pub(super) fn feedback(&self, session: &str, instance: Option<&str>) -> Option<Counts> {
         let feedback = self.workspace_feedback.as_ref()?;
         (self.role == "user" && feedback.session == session && feedback.instance == instance?)

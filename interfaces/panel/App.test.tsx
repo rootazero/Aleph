@@ -27192,9 +27192,10 @@ for (const view of ["document", "trade", "legacy"]) test(`workspace selection v3
   expect(app.count("id:chat-source-reference")).toBe(0);
 });
 
-for (const scenario of ["document", "trade", "sheet", "late document"]) test(`workspace selection v3 mixed history · ${scenario}`, async () => {
+for (const scenario of ["document", "trade", "sheet", "late document", "late tail"]) test(`workspace selection v3 mixed history · ${scenario}`, async () => {
   const late = scenario === "late document";
-  const view = late ? "document" : scenario;
+  const lateTail = scenario === "late tail";
+  const view = late || lateTail ? "document" : scenario;
   const paths = workspacePaths.slice();
   const messages = [...historySourceMessages(), { role: "user", content: "Sheet", workspace_feedback: historySheetFeedback("s-1") },
     { role: "assistant", content: "Earlier answer" }].map((message, index) => ({ ...message, message_id: String(50 + index) }));
@@ -27204,10 +27205,10 @@ for (const scenario of ["document", "trade", "sheet", "late document"]) test(`wo
     "chat.history": async params => {
       const before = (params as { scrollback?: { before?: string } }).scrollback?.before;
       reads.push(before);
-      if (before === "b") await pending.wait();
+      if (lateTail ? !before && reads.length === 2 : before === "b") await pending.wait();
       return { session_key: "s-1", session_instance: "one",
         messages: before ? [{ message_id: before === "b" ? "42" : "41", role: "user", content: `Page ${before}`,
-          ...(late && { workspace_feedback: historySourceMessages()[0].workspace_feedback }) }]
+          ...(late && { workspace_feedback: historySourceMessages()[0].workspace_feedback }) }, ...(lateTail ? [messages[0]] : [])]
           : [...messages, ...reads.length > 1 ? [{ message_id: "54", role: "assistant", content: "Fresh tail" }] : []],
         scrollback: { requested_before: before ?? null, next_before: !before ? "b" : before === "b" ? "a" : null, status: "ready" } };
     },
@@ -27219,24 +27220,37 @@ for (const scenario of ["document", "trade", "sheet", "late document"]) test(`wo
     app.count("id:chat-sheet-reference") === 1];
   expect(visible()).toEqual([true, true, true]);
   const retained = ["document", "trade", "sheet"].map(source => source !== view);
-  const click = app.press("Load older messages");
+  const click = lateTail ? app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } })
+    : app.press("Load older messages");
   await pending.started;
   const [removed] = paths.splice(paths.findIndex(row => row[0] === view), 1);
   try {
     await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
     await app.wait(220);
-    if (late) {
+    if (late || lateTail) {
+      expect(visible()).toEqual(retained);
       paths.push(removed);
       await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
       await app.wait(220);
       expect(visible()).toEqual(retained);
-      await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
-      await app.waitFor("Fresh tail");
+      if (lateTail) {
+        await app.press("Load older messages");
+        await app.waitFor("Page b");
+      } else {
+        await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+        await app.waitFor("Fresh tail");
+      }
       expect(visible()).toEqual([true, true, true]);
     }
   } finally {
     pending.resolve();
     await click;
+  }
+  if (lateTail) {
+    await app.waitFor("Fresh tail");
+    expect(reads).toEqual([undefined, undefined, "b"]);
+    expect([app.shows("Page b"), ...visible()]).toEqual([true, true, true, true]);
+    return;
   }
   await app.waitFor("Page b");
   if (late) {

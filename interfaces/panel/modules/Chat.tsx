@@ -1036,7 +1036,7 @@ export function Chat(props: {
     const messages = history.messages.map(message => ({ ...message,
       ...(!allowed(message.workspace_feedback) && { workspace_feedback: null }), ...(!evidence && { tool_call: null }),
     }));
-    return { history: { ...history, messages }, sources: active };
+    return { history: { ...history, messages, feedback_read_grant: JSON.stringify([grant, sources]) }, sources: active };
   }
   const readLatestHistory = async (key: string, room: string | null, cursor: string | null) => {
     let reserved = false;

@@ -2202,3 +2202,93 @@ fn workspace_feedback_mixed_prefix_requires_fresh_overlap_after_regrant() {
         .iter()
         .all(|row| row.get("workspace_feedback").is_none()));
 }
+
+#[test]
+fn workspace_feedback_late_page_preserves_only_current_matching_counts() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    let grant = |sheet: &str| json!([sheet,{"document":"d","trade":"t"}]).to_string();
+    let sheet = json!({"version":1,"items":[{"key":{"session":"s-1","kind":"sheet","id":"s"},
+        "session_instance":"one","revision":"7","component":"grid","range":{"type":"cells","rows":["r"],"columns":["c"]}}]});
+    let mut current = paged_history(
+        None,
+        json!([{"message_id":"42","role":"user","run_id":"r","content":"Q","workspace_feedback":sheet},
+        {"message_id":"43","role":"user","content":"D","workspace_feedback":{"version":3,"items":[{
+            "key":{"session":"s-1","kind":"document","id":"d"},"session_instance":"one","revision":"7",
+            "component":"paragraph","range":{"type":"paragraph","block":"p"}}]}}]),
+        None,
+        Some("b"),
+        "ready",
+    );
+    current["session_instance"] = json!("one");
+    current["feedback_read_grant"] = json!(grant("new"));
+    let mut late = current.clone();
+    late["feedback_read_grant"] = json!(grant("old"));
+    for row in late["messages"].as_array_mut().unwrap() {
+        row["workspace_feedback"] = Value::Null;
+    }
+    model.bind_feedback_grant(grant("new"));
+    model.replace_history(current.clone(), Value::Null);
+    let snapshot = model.replace_history(late.clone(), Value::Null);
+    assert_eq!(snapshot["rows"][0]["workspace_feedback"]["cells"], 1);
+    assert!(snapshot["rows"][1].get("workspace_feedback").is_none());
+    for (path, value) in [
+        ("/messages/0/content", json!("edited")),
+        ("/messages/0/run_id", json!("other")),
+        ("/messages/0/message_id", json!("41")),
+        ("/messages/0/role", json!("assistant")),
+        ("/session_instance", json!("two")),
+        ("/feedback_read_grant", json!(grant("new"))),
+        ("/feedback_read_grant", json!("invalid")),
+    ] {
+        model.replace_history(current.clone(), Value::Null);
+        let mut changed = late.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        let snapshot = model.replace_history(changed, Value::Null);
+        assert!(!snapshot.is_null(), "{path}");
+        assert!(
+            snapshot["rows"][0].get("workspace_feedback").is_none(),
+            "{path}"
+        );
+    }
+    model.replace_history(current.clone(), Value::Null);
+    let mut overlap = late.clone();
+    overlap["scrollback"]["requested_before"] = json!("b");
+    overlap["scrollback"]["next_before"] = Value::Null;
+    let snapshot = model.prepend_history(overlap.clone(), "b".into());
+    assert_eq!(snapshot["rows"][0]["workspace_feedback"]["cells"], 1);
+    assert!(snapshot["rows"][1].get("workspace_feedback").is_none());
+    model.replace_history(current.clone(), Value::Null);
+    overlap["feedback_read_grant"] = json!(grant("new"));
+    let snapshot = model.prepend_history(overlap, "b".into());
+    assert!(!snapshot.is_null());
+    assert!(snapshot["rows"][0].get("workspace_feedback").is_none());
+    let mut full = current.clone();
+    full["scrollback"] = Value::Null;
+    model.replace_history(full.clone(), Value::Null);
+    full["feedback_read_grant"] = json!(grant("old"));
+    full["messages"][0]["workspace_feedback"]["items"][0]["range"]["rows"] = json!(["r", "r2"]);
+    let snapshot = model.replace_history(full.clone(), Value::Null);
+    assert_eq!(snapshot["rows"][0]["workspace_feedback"]["cells"], 1);
+    full["messages"][0]["content"] = json!("edited");
+    let snapshot = model.replace_history(full, Value::Null);
+    assert_eq!(snapshot["rows"][0]["text"], "edited");
+    assert!(snapshot["rows"][0].get("workspace_feedback").is_none());
+    for revoked in [
+        grant("next"),
+        String::new(),
+        "invalid".into(),
+        json!([null,{"document":null,"trade":null}]).to_string(),
+    ] {
+        model.bind_feedback_grant(grant("new"));
+        model.replace_history(current.clone(), Value::Null);
+        let global = revoked != grant("next");
+        model.bind_feedback_grant(revoked);
+        let snapshot = model.replace_history(current.clone(), Value::Null);
+        assert_eq!(
+            snapshot["rows"][1].get("workspace_feedback").is_none(),
+            global
+        );
+        assert!(snapshot["rows"][0].get("workspace_feedback").is_none());
+    }
+}
