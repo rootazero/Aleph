@@ -31801,7 +31801,7 @@ test("workspace application keeps an identically named form separate during refr
   expect(rpcParams(app, "workbench.get")).toEqual(Array(2).fill({ key, presentation: "editor" }));
 });
 
-for (const source of ["live", "history", "recreated", "legacy", "disabled", "old history", "revoked"] as const) test(`workspace application receipt from ${source}`, async () => {
+for (const source of ["live", "history", "recreated", "legacy", "disabled", "old history", "revoked", "missing v1"] as const) test(`workspace application receipt from ${source}`, async () => {
   const key = { session: "s-1", kind: "application", id: "internal-loan" };
   const instance = source === "recreated" ? "two" : "one";
   const output = JSON.stringify({ key, revision: "1", request_id: "publish", ...(source === "legacy" ? {} : { session_instance: "one" }) });
@@ -31820,6 +31820,7 @@ for (const source of ["live", "history", "recreated", "legacy", "disabled", "old
     "workbench.application": async params => {
       if (source === "revoked") await gate.wait();
       const revision = (params as { revision?: string }).revision ?? "2";
+      if (source === "missing v1" && revision === "1") return { session_instance: instance, items: [] };
       return { session_instance: instance, items: [{ key, revision, summary: `Loan summary ${revision}`, runnable: true }] };
     },
   });
@@ -31843,6 +31844,19 @@ for (const source of ["live", "history", "recreated", "legacy", "disabled", "old
     expect(app.shows(label)).toBe(false);
   }
   expect(rpcCalls(app, "workbench.application")).toBe(0);
+  if (source === "missing v1") {
+    await openChatView(app, "Forms");
+    await app.press("Simulated applications");
+    await app.press("View internal-loan");
+    await app.waitFor("Version history");
+    await app.press("id:workspace-close");
+    await app.press("View result");
+    await app.waitFor("Cannot open this resource");
+    await app.press("label:Workspace views >> label:internal-loan · Version 2");
+    await app.waitFor("Loan summary 2");
+    expect(rpcParams(app, "workbench.application").map(p => (p as { revision?: string }).revision)).toEqual([undefined, "2", "1", "2"]);
+    return;
+  }
   await app.press(source === "live" ? label : "View result");
   if (source === "revoked") {
     await app.waitUntil(gate.hasStarted);
@@ -31861,4 +31875,51 @@ for (const source of ["live", "history", "recreated", "legacy", "disabled", "old
   }
   expect(rpcCalls(app, "chat.send")).toBe(0);
   expect(rpcCalls(app, "workbench.get")).toBe(0);
+});
+
+for (const outcome of ["ok", "empty", "rejected"]) test(`workspace application yields to a later form after ${outcome}`, async () => {
+  const key = { session: "s-1", kind: "surface", id: "loan" };
+  const body = { kind: "surface", surface_kind: "form", catalog_version: 1, complete: true, references: [], inputs: {},
+    components: [{ type: "text", id: "name", text: "Loan form" }], layout: [{ id: "name" }] };
+  const old = deferredReply<void>(), next = deferredReply<void>();
+  let visits = 0, reads = 0;
+  const app = await openChat(applicationChat(true, {
+    "workbench.list": () => ({ session_instance: "one", keys: [key] }),
+    "workbench.get": async () => {
+      if (++visits === 2) await next.wait();
+      return { session_instance: "one", sources: [], can_edit: true, document: { key, revision: "5", body } };
+    },
+    "workbench.application": async params => {
+      const exact = !!(params as { revision?: string }).revision;
+      if (exact && ++reads === (outcome === "ok" ? 1 : 2)) {
+        await old.wait();
+        if (outcome === "rejected") throw new Error("unavailable");
+        if (outcome === "empty") return { session_instance: "one", items: [] };
+      }
+      return { session_instance: "one", items: [
+        { key: { ...key, kind: "application" }, revision: "1", summary: "Loan simulation", runnable: true }] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Forms");
+  await app.press("loan");
+  await app.waitFor("Loan form");
+  await app.press("Back to catalog");
+  await app.press("Simulated applications");
+  try {
+    await app.press("View loan");
+    if (outcome !== "ok") {
+      await app.waitFor("Version history");
+      await app.host.send("aleph.event", { topic: "workbench.changed", data: { session_key: "s-1", kind: "application", session_instance: "one" } });
+    }
+    await app.waitUntil(old.hasStarted);
+    await app.press("id:workspace-title");
+    await app.press("label:Workspace views >> label:loan · Forms");
+    await app.waitUntil(next.hasStarted);
+    old.resolve();
+    await app.waitFor(outcome === "ok" ? "Version history" : outcome === "empty" ? "This version is no longer available" : "Could not load application summaries");
+  } finally { old.resolve(); next.resolve(); }
+  await app.waitFor("Loan form");
+  expect(visits).toBe(2);
+  expect(app.shows("Loan simulation")).toBe(false);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
 });

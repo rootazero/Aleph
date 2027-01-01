@@ -371,3 +371,30 @@ for (const manual of [false, true]) test(`workspace pending offer after replacem
   expect(app.shows(manual ? "1 reads A" : "0 reads C")).toBe(true);
   expect(app.shows("1 recent two")).toBe(true);
 });
+
+for (const choice of ["Cancel", "Discard", "replacement"]) test(`failed capture before application ${choice}`, async () => {
+  const app = await open("./WorkbenchLeave.fixture.tsx", { platform: "macos", width: 1300, height: 900 });
+  await app.press("Open loan");
+  await app.waitFor("Loan summary");
+  await app.press("Open A");
+  await app.type("label:Draft", "private");
+  await app.press("Select shape");
+  await app.press("Break capture");
+  await app.press("id:workspace-title");
+  await app.press("loan · Version 1");
+  await app.waitFor("Discard");
+  expect(app.shows("Reads 1 writes 0")).toBe(true);
+  if (choice === "replacement") {
+    await app.press("Replace instance");
+    expect(app.shows("Discard")).toBe(false);
+  } else await app.press(choice);
+  if (choice === "Discard") {
+    await app.waitFor("Loan summary");
+    expect(app.shows("Reads 2 writes 0")).toBe(true);
+  } else {
+    expect(app.shows("Reads 1 writes 0")).toBe(true);
+    expect(app.shows("Editor A")).toBe(true);
+    expect(app.value("label:Draft")).toBe("private");
+    expect(app.shows("Selected shape")).toBe(true);
+  }
+});

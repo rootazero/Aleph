@@ -171,6 +171,7 @@ export async function readApplication(sdk: PanelSdk, session: string, instance: 
 type PanelProps = {
   applicationSession(): ApplicationSession | null;
   initialApplication?: ApplicationRead;
+  navigation?(): string;
   applicationLoaded?(instance: string, selection: ApplicationSelection | "unavailable" | null): void;
   timeFeedback?(instance: string): SourceFeedback | undefined;
   feedback?(feedback: SelectionFeedback): void; reviewInstance?(): string | undefined; splitAt(width: number): boolean; openResult(link: ResultLink & { composition: CompositionOrigin }): void; setTitle?(read: () => string): void; interact?(): void; catalog?: CatalogRead; project?: string; t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
@@ -286,7 +287,7 @@ export function CatalogPanel(props: PanelProps) {
     }}</Each>
   </View></Scroll>}>
     <PanelAction label={props.t("chat.panel.catalog_back")} onPress={() => { leaveApplication(); application.set(null); }} />
-    <ApplicationView initial={seed} confirmed={selection => {
+    <ApplicationView navigation={props.navigation} initial={seed} confirmed={selection => {
       const owner = context();
       if (owner) props.applicationLoaded?.(owner.instance, selection ?? "unavailable");
     }} sdk={sdk} t={props.t} context={context} update={update} selection={() => application()?.selection ?? null}

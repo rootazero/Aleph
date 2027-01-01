@@ -80,6 +80,7 @@ export async function readApplications(sdk: Reader, { session, instance }: Conte
 
 export function ApplicationView(props: {
   initial?: Summary;
+  navigation?(): string;
   confirmed?(selection: ApplicationSelection | null): void;
   Action?: typeof PanelAction;
   sdk: Reader; t: Translator; context(): Context | null; update(): number;
@@ -126,6 +127,10 @@ export function ApplicationView(props: {
       }
       const load = async (query: Query) => {
         if (!valid() || pending()) return;
+        const navigation = props.navigation?.();
+        const confirm = (value: ApplicationSelection | null) => {
+          if (navigation === props.navigation?.()) props.confirmed?.(value);
+        };
         pending.set(true);
         action.set(null);
         try {
@@ -135,7 +140,7 @@ export function ApplicationView(props: {
             ? [seed] : await readApplications(sdk, context, query);
           if (!valid()) return;
           const last = page[page.length - 1];
-          if (query.kind === "exact" && !seed) props.confirmed?.(last ? selection : null);
+          if (query.kind === "exact" && !seed) confirm(last ? selection : null);
           if (query.kind === "exact" && last) offer("history", { kind: "versions", id: last.id });
           if (page.length === 16) {
             if (query.kind === "heads") offer("more", { kind: "heads", after: last.id });
@@ -145,7 +150,7 @@ export function ApplicationView(props: {
           rows.update(previous => [...previous, ...page.filter(item => query.kind !== "versions" || item.revision !== selection?.revision)]);
         } catch {
           if (valid()) {
-            if (query.kind === "exact") props.confirmed?.(null);
+            if (query.kind === "exact") confirm(null);
             offer("retry", query);
           }
         } finally {

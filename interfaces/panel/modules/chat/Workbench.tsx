@@ -204,13 +204,13 @@ export function createWorkbench(ctx: Context) {
     return view && selectedTab(view);
   };
   type ResumeLeave = (discard: boolean) => void;
-  type Leave = { resume: ResumeLeave; cancel?: () => void };
+  type Leave = { resume: ResumeLeave; cancel?: () => void; applicationInstance?: string };
   const pendingLeave = signal<Leave | null>(null);
   function replaceLeave(next: Leave | null) {
     pendingLeave()?.cancel?.();
     pendingLeave.set(next);
   }
-  function save(resume?: ResumeLeave, discard = false, cancel?: () => void): boolean {
+  function save(resume?: ResumeLeave, discard = false, options?: Omit<Leave, "resume">): boolean {
     const item = resource();
     if (!scope || !item || !capture) return true;
     try {
@@ -225,7 +225,7 @@ export function createWorkbench(ctx: Context) {
     }
     if (resume) {
       interact();
-      replaceLeave({ resume, cancel });
+      replaceLeave({ resume, ...options });
     }
     return false;
   }
@@ -244,7 +244,7 @@ export function createWorkbench(ctx: Context) {
       const cancel = () => resolve(null);
       const attempt = (discard: boolean) => {
         if (!active()) return cancel();
-        if (!save(attempt, discard, cancel)) return;
+        if (!save(attempt, discard, { cancel })) return;
         const editor = revision, savedAt = interaction;
         resolve(() => active() && revision === editor && interaction === savedAt);
       };
@@ -357,9 +357,11 @@ export function createWorkbench(ctx: Context) {
     remembered = remembered.filter(item => !item.instance || item.instance === identity);
     if (continuity?.workspace && continuity.workspace.instance !== identity) forget();
   }
-  function removeLocation(key: ResourceKey) {
-    remembered = remembered.filter(item => !sameResource(item.key, key));
-    if (sameResource(continuity?.workspace?.key, key)) forget();
+  function removeLocation(key: ResourceKey, exact?: { instance: string; revision: string; grant: string }) {
+    const matches = (item: Pick<Location, "key" | "instance" | "application">) => sameResource(item.key, key) &&
+      (!exact || (item.instance === exact.instance && item.application?.revision === exact.revision && item.application.grant === exact.grant));
+    remembered = remembered.filter(item => !matches(item));
+    if (continuity?.workspace && matches(continuity.workspace)) forget();
   }
   function directory(tab: WorkspaceTab, browser?: { tabs: BrowserWorkspaceTab[]; selectedTab: string }, discard = false) {
     const view = tab === "context" ? "files" : tab;
@@ -409,6 +411,8 @@ export function createWorkbench(ctx: Context) {
   const applicationChanges = signal(0);
   function applicationChanged(instance?: string) {
     if (!validApplicationInstance(instance)) return;
+    const waiting = pendingLeave()?.applicationInstance;
+    if (waiting && waiting !== instance) replaceLeave(null);
     for (const slot of opening.values()) {
       if (slot.scope === scope && slot.applicationInstance && slot.applicationInstance !== instance) slot.changed = true;
     }
@@ -432,9 +436,13 @@ export function createWorkbench(ctx: Context) {
     if (key.kind === "application" && (run !== undefined || !grant || !validApplicationInstance(expected) || !validApplicationRevision(target) ||
         (history !== undefined && history !== expected) || (restore && restore.application?.grant !== grant))) return;
     const manual = run === undefined && !restore;
-    const resume: ResumeLeave = next => void resolve(key, preferred, run, listed, restore, seq, next, minimum, link);
+    const applicationInstance = grant ? expected : undefined;
+    const resume: ResumeLeave = next => {
+      if (grant && grant !== currentGrant()) return;
+      void resolve(key, preferred, run, listed, restore, seq, next, minimum, link);
+    };
     if (manual) ++revision;
-    if (manual && !save(resume, discard)) return;
+    if (manual && !save(resume, discard, { applicationInstance })) return;
     const leavingAt = interaction;
     const choice = intent, version = revision;
     const superseded = () => choice !== intent || version !== revision;
@@ -447,7 +455,7 @@ export function createWorkbench(ctx: Context) {
     }
     const slot: Opening = { scope: origin, minimum };
     const id = openingId(key);
-    if (key.kind === "application") slot.applicationInstance = expected;
+    slot.applicationInstance = applicationInstance;
     if (slot.applicationInstance || key.kind === "surface" || key.kind === "sheet" || key.kind === "document") opening.set(id, slot);
     const evidenceInstance = key.kind === "surface" && catalogMemory(sdk, key.session, origin.project, key.id)?.evidenceInstance;
     const evidenceReplaced = () => evidenceInstance && evidenceInstance !== ctx.reviewInstance?.();
@@ -538,7 +546,7 @@ export function createWorkbench(ctx: Context) {
     if (identity && !blocked && (status === "granted" || status === "replaced")) retainInstance(identity);
     if (blocked && result.effect === "explain") {
       interact();
-      replaceLeave({ resume });
+      replaceLeave({ resume, applicationInstance });
       return;
     }
     if (restore) restoring = undefined;
@@ -548,7 +556,9 @@ export function createWorkbench(ctx: Context) {
         closeUnavailable({ replaced: !!identity && !!visible && visible !== identity });
       }
       if (changed || status === "denied") link?.composition?.unavailable(changed ? String(data?.revision) : undefined);
-      if (status === "denied" || (grant && status === "failed")) removeLocation(key);
+      if (grant && expected && target && (status === "failed" || status === "denied")) {
+        removeLocation(key, { instance: expected, revision: target, grant });
+      } else if (status === "denied") removeLocation(key);
       if (reopening) pick();
       if (!run) {
         error.set({ key: changed ? "chat.panel.catalog_source_changed" : link?.composition && status === "replaced" ? "chat.panel.catalog_replaced" :

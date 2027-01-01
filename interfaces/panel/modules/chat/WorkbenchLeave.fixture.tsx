@@ -15,6 +15,12 @@ function Fixture() {
   const writes = signal(0);
   let release: (() => void) | undefined;
   async function invoke(method: string, params: { canvas_id: string }) {
+    if (method === "workbench.list") {
+      reads.update(n => n + 1);
+      return { session_instance: "one", keys: [] };
+    }
+    if (method === "workbench.application") return { session_instance: "one", items: [
+      { key: { session: "s", kind: "application", id: "loan" }, revision: "1", summary: "Loan", runnable: true }] };
     if (method !== "canvas.get") { writes.update(n => n + 1); throw new Error(method); }
     const id = params.canvas_id;
     if (id !== "A") reads.update(n => n + 1);
@@ -24,12 +30,15 @@ function Fixture() {
   }
   const sdk = {
     active: () => true, chatForeground: foreground, generation: 1, workspaceGeneration: () => 1,
-    connection: () => ({ endpoint: "ipc", subject: "owner", state: "connected" }),
-    workspaceViews: () => enabled() ? [{ id: "canvas", status: "enabled", documentKind: "canvas", accepts: ["canvas"] }] : [],
+    connection: () => ({ endpoint: "ipc", subject: "owner", state: "connected", live_events: true, workspace_v1: true, workspace_apps_v1: true }),
+    catalogGrantGeneration: () => 1,
+    workspaceViews: () => enabled() ? [{ id: "catalog", status: "enabled", documentKind: "surface", accepts: ["surface"] },
+      { id: "canvas", status: "enabled", documentKind: "canvas", accepts: ["canvas"] }] : [],
     invoke, invokeOnConnection: invoke,
   } as unknown as PanelSdk;
   const idle = () => false;
   const controller = createWorkbench({ sdk, t, session, project: () => "p", run: () => "r", ready: () => true,
+    applicationSession: () => ({ key: "s", instance: "one" }),
     fullscreen: idle, fullTranscript: idle, team: idle, hidden: idle, compact: idle, editing: idle, composing: idle, dirty: idle,
     focusComposer() {}, openerVisible: idle, onShow() {}, onReset() {} });
   controller.activate();
@@ -69,6 +78,9 @@ function Fixture() {
     <Text>{`Created ${created()} selected ${selected()}`}</Text>
     <Text>{command()}</Text>
     <Text>{finished() ? "Command finished" : "Command ready"}</Text>
+    <PanelAction label="Open loan" onPress={() => controller.openResult({ instance: "one",
+      ref: { type: "application", key: { session: "s", kind: "application", id: "loan" }, revision: "1" } })} />
+    <PanelAction label="Replace instance" onPress={() => controller.applicationChanged("two")} />
     <PanelAction label="Open A" onPress={() => open("A")} />
     <PanelAction label="Background" onPress={() => foreground.set(false)} />
     <PanelAction label="Foreground" onPress={() => foreground.set(true)} />
@@ -106,6 +118,6 @@ function Fixture() {
     </View>;
   }
   return <Workbench controller={controller} sdk={sdk} t={t} hidden={false} preferredWidth={420} onCommitWidth={() => {}}
-    band={null} main={main} render={{ canvas: () => <Editor /> } as Parameters<typeof Workbench>[0]["render"]} />;
+    band={null} main={main} render={{ canvas: () => <Editor />, catalog: () => <Text>Loan summary</Text> } as Parameters<typeof Workbench>[0]["render"]} />;
 }
 mount(Fixture);
