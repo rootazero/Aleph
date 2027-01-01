@@ -167,10 +167,11 @@ export function createWorkbench(ctx: Context) {
     return result;
   }
   let interaction = 0;
-  let intent = 0;
+  let pinRevision = 0;
   function navigation(begin = false) {
-    if (begin) ++intent;
-    return JSON.stringify([intent, revision, interaction, pinned()]);
+    // A resource choice supersedes older reads even while its key is still being resolved.
+    if (begin) ++revision;
+    return JSON.stringify([pinRevision, revision, interaction, pinned()]);
   }
   function interact() {
     ++interaction;
@@ -178,7 +179,7 @@ export function createWorkbench(ctx: Context) {
   }
   function pin(value: boolean) {
     if (!scope) return;
-    ++intent;
+    ++pinRevision;
     dispatch({ type: "pin", scope, value });
     if (continuity?.workspace) continuity.workspace.pinned = pinned();
   }
@@ -444,8 +445,8 @@ export function createWorkbench(ctx: Context) {
     if (manual) ++revision;
     if (manual && !save(resume, discard, { applicationInstance })) return;
     const leavingAt = interaction;
-    const choice = intent, version = revision;
-    const superseded = () => choice !== intent || version !== revision;
+    const pinAtStart = pinRevision, version = revision;
+    const superseded = () => pinAtStart !== pinRevision || version !== revision;
     const stillRequested = () => !superseded() && leavingAt === interaction && (!link?.current || link.current());
     const begin = dispatch(run === undefined ? { type: "open", scope: origin, key, preferred } : { type: "offer", scope: origin, key, seq });
     if (begin.effect !== "keep" || !begin.request) return;

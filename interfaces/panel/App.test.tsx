@@ -32070,3 +32070,52 @@ for (const stage of ["before history", "after history", "history after eviction"
   expect(rpcParams(app, "trace.tool_output").map(read => read.tool_call_id)).toEqual(["safe"]);
   expect(rpcCalls(app, "workbench.application")).toBe(1);
 });
+
+for (const outcome of ["stable", "expired", "failure"]) test(`workspace application yields to evidence review during ${outcome} refresh`, async () => {
+  const refresh = deferredReply<void>(), review = deferredReply<void>(), turn = reviewTurn();
+  let refreshing = false, create!: ReviewCreate;
+  const key = { session: "s-1", kind: "application", id: "loan" };
+  const host = reviewChat(turn.messages, {
+    "workbench.application": async params => {
+      if (refreshing && (params as { revision?: string }).revision) {
+        await refresh.wait();
+        if (outcome === "failure") throw new Error("unavailable");
+        if (outcome === "expired") return { session_instance: "one", items: [] };
+      }
+      return { session_instance: "one", items: [{ key, revision: "1", summary: "Loan simulation", runnable: false, reason: "remote_read_only" }] };
+    },
+    "workbench.create": async params => {
+      create = params as ReviewCreate;
+      await review.wait();
+      return { request_id: create.request_id, key: create.document.key, revision: "1" };
+    },
+    "workbench.get": () => {
+      const { key, body } = create.document;
+      return { session_instance: "one", can_edit: true,
+        document: { key, revision: "1", body: { ...body, references: body.references.map(ref => ({ ...ref, available: true })) } },
+        sources: [{ ...body.references[0], owner: turn.owner, changes: [turn.change] }] };
+    },
+  });
+  const app = await openChat({ ...host, "aleph.connection": () => ({ ...host["aleph.connection"](), live_events: true, workspace_apps_v1: true }) },
+    { platform: "web", width: 1320, height: 844, reducedMotion: true });
+  await openChatView(app, "Forms");
+  await app.press("Simulated applications");
+  await app.press("View loan");
+  await app.waitFor("Version history");
+  refreshing = true;
+  try {
+    await app.host.send("aleph.event", { topic: "workbench.changed", data: { session_key: "s-1", kind: "application", session_instance: "one" } });
+    await app.waitUntil(refresh.hasStarted);
+    await app.waitFor("Version history", { state: "gone" });
+    await app.press(reviewLabel);
+    await app.waitUntil(review.hasStarted);
+    refresh.resolve();
+    await app.waitFor(outcome === "stable" ? "Version history" : outcome === "expired" ? "This version is no longer available" : "Could not load application summaries");
+    expect(rpcCalls(app, "workbench.create")).toBe(1);
+    expect(rpcCalls(app, "workbench.get")).toBe(0);
+  } finally { refresh.resolve(); review.resolve(); }
+  await app.waitFor("let new = 42;");
+  expect(rpcCalls(app, "workbench.create")).toBe(1);
+  expect(rpcCalls(app, "workbench.get")).toBe(1);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
