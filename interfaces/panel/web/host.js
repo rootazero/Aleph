@@ -117,7 +117,7 @@ export function decodeFrame(bytes, maxPayload) {
 
 /** The first request on every socket. Key order is part of the golden vector. */
 const HELLO_PROTOCOL = { major: 1, minor: 0 };
-const HELLO_FEATURES = ["live_events", "chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_design_review_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_selection_v2", "workspace_selection_v3", "workspace_selection_v4", "workspace_trade_v1", "workspace_trade_time_v1"];
+const HELLO_FEATURES = ["live_events", "chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_design_review_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_selection_v2", "workspace_selection_v3", "workspace_selection_v4", "workspace_apps_v1", "workspace_trade_v1", "workspace_trade_time_v1"];
 
 export function helloPayload(id) {
   return JSON.stringify({
@@ -145,6 +145,7 @@ function validHello(message, chatAnswerGranted, selectionSourceGranted) {
     Number.isSafeInteger(limits.max_message_bytes) && limits.max_message_bytes > 0 &&
     Number.isInteger(limits.max_inflight_requests) && limits.max_inflight_requests > 0 && limits.max_inflight_requests <= 0xffffffff &&
     granted.size === features.length && features.every(feature => HELLO_FEATURES.includes(feature)) &&
+    (!granted.has("workspace_apps_v1") || (granted.has("live_events") && granted.has("workspace_catalog_v2"))) &&
     (!granted.has("workspace_design_review_v1") ||
       (granted.has("live_events") && granted.has("workspace_design_v1") && granted.has("workspace_catalog_v2"))) &&
     (!(granted.has("workspace_selection_v2") || granted.has("workspace_selection_v4")) || chatAnswerGranted) &&
@@ -523,6 +524,7 @@ async function initializeHost(player, env) {
       delete state.workspace_selection_v3_paragraph;
       delete state.workspace_selection_v3_time;
       delete state.workspace_selection_v4;
+      delete state.workspace_apps_v1;
       delete state.workspace_design_review_v1;
       delete state.max_message_bytes;
       delete state.live_events;
@@ -645,6 +647,7 @@ async function initializeHost(player, env) {
       if (!valid) interruptionBlocked = true;
       const workspace_design_review_v1 = valid && features.includes("workspace_design_review_v1");
       const workspace_selection_v2 = valid && features.includes("workspace_selection_v2");
+      const workspace_apps_v1 = valid && features.includes("workspace_apps_v1");
       const workspace_selection_v4 = valid && features.includes("workspace_selection_v4");
       const workspace_selection_v3 = valid && features.includes("workspace_selection_v3");
       const connectionId = message.result.connection_id;
@@ -653,7 +656,7 @@ async function initializeHost(player, env) {
       const workspaceTray = Array.isArray(features) && features.includes("workspace_tray") ? { workspace_tray: true } : {};
       publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, live_events, ...voiceBinding, ...workspaceTray, max_message_bytes: maxPayload, workspace_v1: features.includes("workspace_v1"), workspace_selection_v2,
         workspace_selection_v3, workspace_selection_v3_paragraph: workspace_selection_v3 && paragraph,
-        workspace_selection_v3_time: workspace_selection_v3 && time, workspace_selection_v4, workspace_design_review_v1, can_disconnect: true });
+        workspace_selection_v3_time: workspace_selection_v3 && time, workspace_selection_v4, workspace_apps_v1, workspace_design_review_v1, can_disconnect: true });
       pump();
       return;
     }

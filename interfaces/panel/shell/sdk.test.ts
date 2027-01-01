@@ -1100,6 +1100,18 @@ test("selection v4 tracks only an explicit current workspace grant", () => {
   }
 });
 
+test("workspace app summaries change independently of selection grants", () => {
+  const raw = { ...CONNECTED, live_events: true, workspace_v1: true, workspace_selection_v4: true };
+  const granted = readConnection({ ...raw, workspace_apps_v1: true })!;
+  expect(granted.workspace_apps_v1).toBe(true);
+  for (const workspace_apps_v1 of [false, "true", undefined]) {
+    const revoked = readConnection({ ...raw, workspace_apps_v1 })!;
+    expect(revoked.workspace_apps_v1).toBe(undefined);
+    expect(revoked.workspace_selection_v4).toBe(true);
+    expect(connectionChanged(granted, revoked)).toBe(true);
+  }
+});
+
 test("selection v3 tracks each current source independently", () => {
   const raw = { ...CONNECTED, live_events: true, workspace_v1: true, workspace_selection_v3: true,
     workspace_selection_v3_paragraph: true, workspace_selection_v3_time: true };

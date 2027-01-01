@@ -754,6 +754,8 @@ impl Shared {
                         .or_else(|| matches!(self.target, Target::Remote(_)).then_some(false))
                     {
                         state["workspace_v1"] = json!(granted);
+                        state["workspace_apps_v1"] =
+                            json!(link.live_events && granted && client.hello_workspace_apps_v1());
                         if self.target.uses_desktop_ipc() {
                             state["workspace_design_review_v1"] = json!(
                                 link.live_events
@@ -1251,6 +1253,7 @@ pub(crate) fn hello() -> HelloParams {
             Feature::WorkspaceSelectionV2,
             Feature::WorkspaceSelectionV3,
             Feature::WorkspaceSelectionV4,
+            Feature::WorkspaceAppsV1,
             Feature::WorkspaceTradeV1,
             Feature::WorkspaceTradeTimeV1,
         ],
@@ -1346,13 +1349,16 @@ mod tests {
     }
 
     #[test]
-    fn selection_v4_full_hello_fits_wire_budget() {
+    fn workspace_apps_full_hello_fits_wire_budget() {
         use aleph_protocol::{system_hello::negotiate_features, JsonRpcRequest, JsonRpcResponse};
         let params = hello();
         let id = json!("a".repeat(36));
         let request = JsonRpcRequest::with_id("system.hello", Some(json!(params)), id.clone());
         let features = negotiate_features(&params.features, &params.features);
         assert!(features.contains(&Feature::WorkspaceSelectionV4));
+        assert!(aleph_protocol::system_hello::admits_workspace_apps(
+            &features
+        ));
         let response = JsonRpcResponse::success(
             id,
             json!({

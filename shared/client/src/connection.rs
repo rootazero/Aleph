@@ -65,6 +65,8 @@ fn valid_feature_grant(requested: &[Feature], granted: &[Feature]) -> bool {
             || aleph_protocol::system_hello::admits_design_review(granted))
         && (!granted.contains(&Feature::WorkspaceSelectionV4)
             || aleph_protocol::system_hello::admits_selection_v4(granted))
+        && (!granted.contains(&Feature::WorkspaceAppsV1)
+            || aleph_protocol::system_hello::admits_workspace_apps(granted))
         && (!granted.contains(&Feature::WorkspaceSelectionV3)
             || WorkspaceSelectionV3::from_features(granted).granted())
         && (!granted.contains(&Feature::WorkspaceSelectionV2)
@@ -158,6 +160,7 @@ struct Socket {
     hello_workspace_v1: std::sync::OnceLock<bool>,
     hello_workspace_selection_v2: std::sync::OnceLock<bool>,
     hello_workspace_selection_v4: std::sync::OnceLock<bool>,
+    hello_workspace_apps_v1: std::sync::OnceLock<bool>,
     hello_workspace_selection_v3: std::sync::OnceLock<WorkspaceSelectionV3>,
     hello_workspace_design_review_v1: std::sync::OnceLock<bool>,
     hello_chat_answer: std::sync::OnceLock<bool>,
@@ -199,6 +202,7 @@ impl Socket {
             hello_workspace_v1: std::sync::OnceLock::new(),
             hello_workspace_selection_v2: std::sync::OnceLock::new(),
             hello_workspace_selection_v4: std::sync::OnceLock::new(),
+            hello_workspace_apps_v1: std::sync::OnceLock::new(),
             hello_workspace_selection_v3: std::sync::OnceLock::new(),
             hello_workspace_design_review_v1: std::sync::OnceLock::new(),
             hello_chat_answer: std::sync::OnceLock::new(),
@@ -794,6 +798,7 @@ impl AlephClient {
                         | Feature::WorkspaceSelectionV2
                         | Feature::WorkspaceSelectionV3
                         | Feature::WorkspaceSelectionV4
+                        | Feature::WorkspaceAppsV1
                         | Feature::WorkspaceTradeV1
                         | Feature::WorkspaceTradeTimeV1
                 )
@@ -821,6 +826,9 @@ impl AlephClient {
             .set(result.features.contains(&Feature::WorkspaceSelectionV2));
         let _ = socket.hello_workspace_selection_v4.set(
             aleph_protocol::system_hello::admits_selection_v4(&result.features),
+        );
+        let _ = socket.hello_workspace_apps_v1.set(
+            aleph_protocol::system_hello::admits_workspace_apps(&result.features),
         );
         let _ = socket
             .hello_workspace_selection_v3
@@ -1480,6 +1488,9 @@ impl AlephClient {
                     let _ = socket.hello_workspace_selection_v4.set(
                         aleph_protocol::system_hello::admits_selection_v4(&hello.features),
                     );
+                    let _ = socket.hello_workspace_apps_v1.set(
+                        aleph_protocol::system_hello::admits_workspace_apps(&hello.features),
+                    );
                     let _ = socket
                         .hello_workspace_selection_v3
                         .set(WorkspaceSelectionV3::from_features(&hello.features));
@@ -1563,6 +1574,15 @@ impl AlephClient {
         socket
             .requests
             .with_ready(|| socket.hello_workspace_selection_v4.get().copied())
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    pub fn hello_workspace_apps_v1(&self) -> bool {
+        let socket = self.socket();
+        socket
+            .requests
+            .with_ready(|| socket.hello_workspace_apps_v1.get().copied())
             .flatten()
             .unwrap_or_default()
     }
@@ -1751,6 +1771,28 @@ mod tests {
     }
 
     #[test]
+    fn workspace_apps_grant_requires_explicit_request_and_catalogs() {
+        use aleph_protocol::system_hello::Feature::*;
+        let features = [
+            WorkspaceV1,
+            WorkspaceCatalogV1,
+            WorkspaceCatalogV2,
+            LiveEvents,
+            WorkspaceAppsV1,
+        ];
+        assert!(valid_feature_grant(&features, &features));
+        assert!(valid_feature_grant(&features, &features[..4]));
+        assert!(!valid_feature_grant(&features[..4], &features));
+        let duplicate = [features.as_slice(), &features[4..]].concat();
+        assert!(!valid_feature_grant(&features, &duplicate));
+        for i in 0..4 {
+            let mut incomplete = features.to_vec();
+            incomplete.remove(i);
+            assert!(!valid_feature_grant(&features, &incomplete));
+        }
+    }
+
+    #[test]
     fn selection_v4_grant_requires_explicit_request_and_history() {
         use aleph_protocol::system_hello::Feature::*;
         let features = [
@@ -1816,7 +1858,7 @@ mod tests {
             "client": {"name": "test", "version": "1", "platform": "test", "ui_runtime": "nsh"},
             "features": ["workspace_v1", "workspace_catalog_v1", "workspace_catalog_v2",
                          "live_events", "chat_transcript", "workspace_selection_v2",
-                         "workspace_selection_v3", "workspace_document_v1", "workspace_trade_v1", "workspace_trade_time_v1", "workspace_selection_v4"]
+                         "workspace_selection_v3", "workspace_document_v1", "workspace_trade_v1", "workspace_trade_time_v1", "workspace_selection_v4", "workspace_apps_v1"]
         });
         let mut desktop = hello.clone();
         desktop["features"]
@@ -1825,7 +1867,7 @@ mod tests {
             .push(json!("workspace_design_review_v1"));
         let request = serde_json::from_value(desktop).unwrap();
         let server = tokio::spawn(async move {
-            for attempt in 0..13 {
+            for attempt in 0..14 {
                 let (stream, _) = listener.accept().await.unwrap();
                 let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
                 let frame = ws.next().await.unwrap().unwrap();
@@ -1876,6 +1918,15 @@ mod tests {
                         .unwrap()
                         .truncate(7),
                     11 => result["workspace_hello"]["server"]["name"] = json!(" "),
+                    13 => {
+                        result["workspace_hello"]["features"] = json!([
+                            "workspace_v1",
+                            "workspace_catalog_v1",
+                            "workspace_catalog_v2",
+                            "live_events",
+                            "workspace_apps_v1"
+                        ])
+                    }
                     12 => result["workspace_hello"]["limits"]["max_inflight_requests"] = json!(0),
                     _ => {}
                 }
@@ -1901,14 +1952,17 @@ mod tests {
         let selection = client.hello_workspace_selection_v3();
         assert!(selection.paragraph && selection.time);
         assert!(client.hello_workspace_selection_v4());
-        for attempt in 1..13 {
+        assert!(client.hello_workspace_apps_v1());
+        for attempt in 1..14 {
             client.close().await.unwrap();
             assert_eq!(client.hello_workspace_selection_v3(), Default::default());
             assert!(!client.hello_workspace_selection_v4());
+            assert!(!client.hello_workspace_apps_v1());
             client.reconnect(&config).await.unwrap();
             assert_eq!(client.hello_workspace_selection_v4(), attempt == 8);
+            assert_eq!(client.hello_workspace_apps_v1(), matches!(attempt, 8 | 13));
             let legacy = matches!(attempt, 7..=9 | 11 | 12);
-            assert_eq!(client.hello_workspace_v1(), Some(legacy));
+            assert_eq!(client.hello_workspace_v1(), Some(legacy || attempt == 13));
             assert_eq!(client.hello_workspace_selection_v2(), legacy);
             let selection = client.hello_workspace_selection_v3();
             assert_eq!(selection.paragraph, attempt == 7);
