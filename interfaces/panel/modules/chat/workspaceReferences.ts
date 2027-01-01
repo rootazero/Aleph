@@ -140,14 +140,29 @@ export function createHistoryResults(sdk: PanelSdk, session: () => string | null
   const address = (run: string, call: string) => JSON.stringify([run, call]);
   const blocked = new Set<string>();
   // Only confirmed conflicts need to bridge a late history delivery beyond the live cache.
-  const pending = new Set<string>();
+  const pending = new Map<string, string>();
+  const blockedRuns = new Set<string>();
+  let saturated = false;
+  const rejected = (run: string, call: string) => saturated || blockedRuns.has(run) || blocked.has(address(run, call));
+  // Losing an exact address must widen the rejection, never reopen a conflicting call.
+  function retireOldestRun(limit: number) {
+    const oldest = pending.values().next().value!;
+    if (blockedRuns.size >= limit) {
+      saturated = true;
+      pending.clear();
+    } else {
+      blockedRuns.add(oldest);
+      for (const [id, run] of pending) if (run === oldest) pending.delete(id);
+    }
+    records.set(new Map(records()));
+  }
   function block(run: string, call: string, pendingLimit = 0) {
     const id = address(run, call);
-    if (blocked.has(id)) return;
+    if (rejected(run, call)) return;
     if (!forRun(run).some(row => row.call_id === call)) {
       if (pendingLimit > 0 && !pending.has(id)) {
-        if (pending.size >= pendingLimit) pending.delete(pending.values().next().value!);
-        pending.add(id);
+        if (pending.size >= pendingLimit) retireOldestRun(pendingLimit);
+        if (!rejected(run, call)) pending.set(id, run);
       }
       return;
     }
@@ -161,7 +176,7 @@ export function createHistoryResults(sdk: PanelSdk, session: () => string | null
       // Keep other tools for collision detection, but never offer them as workspace actions.
       if (!message_id || !tool_call?.call_id || !tool_call.run_id) continue;
       const id = address(tool_call.run_id, tool_call.call_id);
-      if (pending.delete(id) || blockedLive(tool_call.run_id, tool_call.call_id)) blocked.add(id);
+      if (!rejected(tool_call.run_id, tool_call.call_id) && (pending.delete(id) || blockedLive(tool_call.run_id, tool_call.call_id))) blocked.add(id);
       const previous = next.get(message_id);
       if (!previous || previous.observed_through < tool_call.observed_through) next.set(message_id, tool_call);
     }
@@ -176,7 +191,7 @@ export function createHistoryResults(sdk: PanelSdk, session: () => string | null
     const record = matches()[0];
     const unique = () => {
       const rows = matches();
-      return !blocked.has(address(run, call)) && rows.includes(record) && rows.every(row => row.name === record.name && row.status === record.status &&
+      return !rejected(run, call) && rows.includes(record) && rows.every(row => row.name === record.name && row.status === record.status &&
         row.delivery_missing === record.delivery_missing && row.observed_through === record.observed_through);
     };
     if (!key || !origin || !record || !supported(record) || !unique() || record.status !== "succeeded" || record.delivery_missing !== false) return missing();
@@ -210,6 +225,14 @@ export function createHistoryResults(sdk: PanelSdk, session: () => string | null
       open({ ref, instance: directory?.session_instance });
     } catch { if (current()) missing(); }
   }
-  return { add, block, restore, clear: () => { ++request; pending.clear(); blocked.clear(); records.set(new Map()); },
-    calls: (run: string) => [...new Set(forRun(run).filter(row => supported(row) && !blocked.has(address(run, row.call_id))).map(row => row.call_id))] };
+  function clear() {
+    ++request;
+    pending.clear();
+    blocked.clear();
+    blockedRuns.clear();
+    saturated = false;
+    records.set(new Map());
+  }
+  return { add, block, restore, clear,
+    calls: (run: string) => [...new Set(forRun(run).filter(row => supported(row) && !rejected(run, row.call_id)).map(row => row.call_id))] };
 }

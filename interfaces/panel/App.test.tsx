@@ -32025,12 +32025,13 @@ for (const mode of ["stable", "pin", "unpin"]) for (const result of ["empty", "r
   });
 }
 
-for (const stage of ["before history", "after history", "history after eviction"]) test(`workspace application history retains a live conflict ${stage}`, async () => {
+for (const stage of ["before history", "after history", "history after eviction", "history after conflict overflow"]) test(`workspace application history retains a live conflict ${stage}`, async () => {
   const key = { session: "s-1", kind: "application", id: "loan" };
   const call = { run_id: "r-1", call_id: "publish", name: "workspace_document", status: "succeeded", delivery_missing: false, observed_through: 9 };
   const receipt = { key, request_id: "publish", revision: "1", session_instance: "one" };
   const output = JSON.stringify({ ...receipt, request_id: "safe" });
-  let active = "r-1", delayed = stage === "history after eviction";
+  const overflow = stage === "history after conflict overflow";
+  let active = "r-1", delayed = overflow || stage === "history after eviction";
   const app = await openChat(applicationChat(true, {
     "chat.history": () => ({ session_key: key.session, session_instance: "one", active_run: active, messages: [
       { role: "assistant", content: "Earlier answer", message_id: "intro", timestamp: "t0" },
@@ -32040,6 +32041,7 @@ for (const stage of ["before history", "after history", "history after eviction"
       ]),
       ...(active === "r-2" ? [{ role: "assistant", message_id: "answer", content: "Published", run_id: "r-1", timestamp: "t2" }] : []),
       ...(active === "r-2" ? [{ role: "user", content: "Next turn", message_id: "next", timestamp: "t3" }] : []),
+      ...(overflow && !delayed ? [{ role: "user", content: "Delivered", message_id: "late", timestamp: "t4" }] : []),
     ] }),
     "trace.tool_output": () => ({ tool_call_id: "safe", source: "inline", text: output, total_bytes: output.length, truncated: false, offset: 0 }),
     "workbench.application": () => ({ session_instance: "one", items: [{ key, revision: "1", summary: "Safe summary", runnable: true }] }),
@@ -32058,10 +32060,19 @@ for (const stage of ["before history", "after history", "history after eviction"
   await app.waitFor("Next turn");
   await app.waitFor("Published");
   if (!delayed) await app.waitFor("View result");
-  for (let seq = 1; seq <= 200; seq++) await emit(seq, `other-${seq}`, "shell", "done");
+  for (let seq = 1; seq <= 200; seq++) {
+    await emit(seq * 2, `other-${seq}`, "shell", "done");
+    if (overflow) await emit(seq * 2 + 1, `other-${seq}`, "workspace_document", receipt);
+  }
   if (delayed) {
     delayed = false;
     await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: key.session } });
+  }
+  if (overflow) {
+    await app.waitFor("Delivered");
+    expect(app.texts().filter(text => text.startsWith("View result"))).toEqual([]);
+    expect(rpcCalls(app, "trace.tool_output")).toBe(0);
+    return;
   }
   await app.waitFor("View result");
   expect(app.shows("View result 2")).toBe(false);

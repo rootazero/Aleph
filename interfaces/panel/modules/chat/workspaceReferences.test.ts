@@ -159,7 +159,7 @@ test("history cannot replace a missing legacy directory after reading output", a
   expect(reads).toBe(1);
 });
 
-for (const stage of ["output", "summary"]) test(`history conflict invalidates a selection during ${stage} until clear`, async () => {
+for (const stage of ["output", "summary"]) for (const cause of ["call", "overflow"]) test(`history conflict invalidates a selection during ${stage} until clear · ${cause}`, async () => {
   const output = JSON.stringify({ key: { session: "s", kind: "application", id: "loan" }, request_id: "publish", revision: "1", session_instance: "one" });
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -182,7 +182,13 @@ for (const stage of ["output", "summary"]) test(`history conflict invalidates a 
     await pending;
     expect(opened[0]?.current?.()).toBe(true);
   }
-  history.block("run", "publish");
+  if (cause === "call") history.block("run", "publish");
+  else {
+    history.block("run", "unmatched", 200);
+    for (let i = 0; i < 199; i++) history.block("other", `conflict-${i}`, 200);
+    expect(history.calls("run")).toEqual(["publish"]);
+    history.block("other", "last", 200);
+  }
   release();
   await pending;
   expect(opened.length).toBe(stage === "output" ? 0 : 1);
@@ -203,4 +209,34 @@ test("duplicate pending conflict cannot evict another address before history arr
     run_id: "run", call_id, name: "workspace_document", status: "succeeded", delivery_missing: false, observed_through: 4,
   } })));
   expect(history.calls("run")).toEqual(["safe"]);
+});
+
+for (const overflow of ["address", "run"]) test(`history conflict ${overflow} overflow fails closed until window reset`, async () => {
+  const scope = {};
+  let reads = 0;
+  const sdk = { active: () => true, invoke: async () => { reads++; } } as unknown as PanelSdk;
+  const history = createHistoryResults(sdk, () => "s", () => scope, () => {}, () => {}, () => 1);
+  const message = (run_id: string, call_id: string) => ({ message_id: `${run_id}-${call_id}`, tool_call: {
+    run_id, call_id, name: "canvas", status: "succeeded", delivery_missing: false, observed_through: 4,
+  } });
+  const messages = [message("old", "publish"), message("old", "safe"), message("other", "safe")];
+  history.add([message("other", "safe")]);
+  history.block("old", "publish", 200);
+  for (let i = 0; i < 200; i++) history.block(`run-${i}`, "publish", 200);
+  expect(history.calls("other")).toEqual(["safe"]);
+  if (overflow === "run") {
+    for (let i = 200; i < 399; i++) history.block(`run-${i}`, "publish", 200);
+    expect(history.calls("other")).toEqual(["safe"]);
+    history.block("last", "publish", 200);
+    expect(history.calls("other")).toEqual([]);
+  }
+  history.add(messages);
+  expect(history.calls("old")).toEqual([]);
+  await history.restore("old", "publish");
+  expect(reads).toBe(0);
+  expect(history.calls("other")).toEqual(overflow === "run" ? [] : ["safe"]);
+  history.clear();
+  history.add(messages);
+  expect(history.calls("old")).toEqual(["publish", "safe"]);
+  expect(history.calls("other")).toEqual(["safe"]);
 });
