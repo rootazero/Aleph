@@ -16,6 +16,32 @@ from nsh_s2_shell import run as shell
 
 
 @contextmanager
+def launch_gateway(server, root, env, port, endpoint, log, identity, extra_features=()):
+    mac = sys.platform == 'darwin'
+    features = ['live_events', 'chat_transcript', 'workspace_v1', 'workspace_sheet_v1', *extra_features]
+    gateway = subprocess.Popen([server, '--config', str(root / 'profile/config.toml'), '--bundled-content-only',
+                                '--desktop-ipc', endpoint, '--bind', '127.0.0.1', '--port', str(port),
+                                '--desktop-shutdown-stdin', 'start'], cwd=root, env=env, stdin=subprocess.PIPE,
+                               stdout=log, stderr=subprocess.STDOUT, creationflags=0 if mac else subprocess.CREATE_NO_WINDOW)
+    try:
+        if mac:
+            adaptive.mac.process(gateway.pid, server)
+            deadline = time.monotonic() + 120
+            while not Path(endpoint).is_socket() or not (root / 'profile/data/tls/cert.pem').is_file():
+                if gateway.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError('隔离 Gateway 未就绪')
+                time.sleep(.05)
+        with shell.desktop_rpc(endpoint, child=gateway, expected=identity['server_sha256'],
+                               features=features) as rpc:
+            yield gateway, rpc
+    finally:
+        try:
+            gateway.communicate(input=b'\n', timeout=60)
+        finally:
+            shell.stop(gateway)
+
+
+@contextmanager
 def panel_fixture(web, core, folder, *, run=None, args=None, sends=None):
     mac = sys.platform == 'darwin'
     if mac and (not web.is_relative_to(adaptive.ROOT / 'target/qa') or not (web / 'source').is_dir()
@@ -49,28 +75,8 @@ def panel_fixture(web, core, folder, *, run=None, args=None, sends=None):
                 raise ValueError('隔离语言配置不符')
             config.write_text(text.replace('[general]\nlanguage = "en"', f'[general]\nlanguage = "{args.locale}"'))
 
-        @contextmanager
         def launch(endpoint=pipe):
-            gateway = subprocess.Popen([server, '--config', str(root / 'profile/config.toml'), '--bundled-content-only',
-                                        '--desktop-ipc', endpoint, '--bind', '127.0.0.1', '--port', str(port),
-                                        '--desktop-shutdown-stdin', 'start'], cwd=root, env=env, stdin=subprocess.PIPE,
-                                       stdout=log, stderr=subprocess.STDOUT, creationflags=0 if mac else subprocess.CREATE_NO_WINDOW)
-            try:
-                if mac:
-                    adaptive.mac.process(gateway.pid, server)
-                    deadline = time.monotonic() + 120
-                    while not Path(endpoint).is_socket() or not (root / 'profile/data/tls/cert.pem').is_file():
-                        if gateway.poll() is not None or time.monotonic() >= deadline:
-                            raise RuntimeError('隔离 Gateway 未就绪')
-                        time.sleep(.05)
-                with shell.desktop_rpc(endpoint, child=gateway, expected=identity['server_sha256'],
-                                       features=['live_events', 'chat_transcript', 'workspace_v1', 'workspace_sheet_v1']) as rpc:
-                    yield gateway, rpc
-            finally:
-                try:
-                    gateway.communicate(input=b'\n', timeout=60)
-                finally:
-                    shell.stop(gateway)
+            return launch_gateway(server, root, env, port, endpoint, log, identity)
 
         def browser(gateway, **extra):
             return adaptive.web_client(gateway, server, root, env, port, folder, run, 'composition', **options, **extra)

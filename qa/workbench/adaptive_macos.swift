@@ -174,10 +174,11 @@ import Vision
                     var owner: pid_t = 0
                     guard AXUIElementGetPid(current, &owner) == .success, owner == pid,
                           let role = attribute(current, "AXRole") as? String else { return false }
-                    if role == "AXButton" {
+                    if role == "AXButton" || role == "AXRadioButton" {
                         guard let row = axRow(current), let name = expected["name"] as? String,
                               let bounds = expected["bounds"] as? [Int] else { return false }
-                        return expected["role"] as? String == "Button" && row["role"] as? String == "Button"
+                        let exact = role == "AXButton" ? "Button" : "AXRadioButton"
+                        return expected["role"] as? String == exact && row["role"] as? String == exact
                             && row["name"] as? String == name && row["bounds"] as? [Int] == bounds
                     }
                     guard role != "AXWindow", let parent = attribute(current, "AXParent") else { return false }

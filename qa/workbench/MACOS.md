@@ -402,6 +402,18 @@ done
 
 另测移除或取消不发送、预检中移除再恢复、换主体或会话实例、撤权、旧响应迟到、版本变化和未知回执。检查原请求不会重复入队。旧服务明确拒绝时草稿应保留，提供方反馈请求为零。上述负例不能由一次成功发送替代。
 
+## 原生研究选区回传复测
+
+在已配置辅助功能和屏幕录制权限的测试桌面运行。下例使用已有生产归档，复测新版本时将 `archive` 指向 `target/qa` 下配有 `archive.commit` 和 `mac-release.json` 的对应归档。两轮分别使用独立配置，运行中保持测试窗口聚焦且无遮挡。
+
+```bash
+archive=target/qa/m1/production-4c554efe5322
+python3 qa/workbench/study_native.py --archive "$archive" --locale en-US &&
+python3 qa/workbench/study_native.py --archive "$archive" --locale zh-Hans
+```
+
+每轮在 `target/qa/m5/native-study-*` 保存实际窗口尺寸、截图、辅助功能树与 `result.json`。检查两条同名来源中第二条回到草稿后未发送，主动发送一次后界面引用计数为 1，历史回执精确对应第二条，模型只收到该摘录且研究不变。`passed` 仅代表这项诊断。
+
 ## 模拟应用发布与只读降级复测
 
 在仓库根目录使用上面的 Python 环境，保留断言。准备与检出版本一致的 `aleph-server`，下面以本地 release 路径为例。使用新的输出目录，另记二进制来源和摘要。`result.json` 的 `commit` 记录脚本所在检出的 HEAD。
