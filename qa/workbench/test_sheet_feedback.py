@@ -231,6 +231,19 @@ class SheetFeedbackTest(unittest.TestCase):
         with self.assertRaisesRegex(feedback.CheckFailed, '额外表格行'):
             feedback.check_extra_data('"history: [1, "C", 90]"')
 
+    def test_extra_data_keeps_open_delimiters_in_adjacent_strings(self):
+        for text in ('"history: {" "edited"' * 130, '"history: [""edited"' * 130,
+                     '"history: {" ": edited"' * 130, '"history: [" ",edited"' * 130,
+                     '"history: {" ",edited"' * 130, '"history: [" ": edited"' * 130,
+                     '"history: {" "edited"' * 130 + ' {"description":"edited"}'):
+            with self.subTest(length=len(text)):
+                feedback.check_extra_data(text)
+        with self.assertRaisesRegex(feedback.CheckFailed, '字段重复'):
+            feedback.check_extra_data('"history: {" "edited"' * 130 + '"history: {"x":1,"x":2}"')
+
+        with self.assertRaisesRegex(feedback.CheckFailed, '字段重复'):
+            feedback.check_extra_data(r'"history: {"a\"b" :1,"a\"b":2}"')
+
     def test_extra_data_counts_error_prefix_work_without_charging_valid_strings(self):
         feedback.check_extra_data('"edited""history: data"' * 2048)
         feedback.check_extra_data('"history: {draft}" "edited"' * 1024)

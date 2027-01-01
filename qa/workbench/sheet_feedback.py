@@ -97,6 +97,28 @@ def verify_frames(frames, changes, message, source):
                 for f in frames[frames.index(writes[-1]) + 1:]), '发送后未观察到 Panel 重读会话')
 
 
+def may_start_container_string(text, stop, decoded, last_close):
+    # The closing quote of prose can double as the opening quote of a JSON key
+    # or array element. A complete token must be followed by a JSON delimiter.
+    prefix = decoded.rstrip()
+    if not prefix or last_close.get(prefix[-1], -1) < stop:
+        return False
+    quote = text.find('"', stop)
+    if quote == -1:
+        return False
+    if text[quote - 1] == '\\':
+        # Leave escaped quotes to the JSON decoder.
+        return True
+    after = quote + 1
+    while after < len(text) and text[after] in ' \t\r\n':
+        after += 1
+    if after == len(text):
+        return False
+    if prefix.endswith('{'):
+        return text[after] == ':'
+    return text[after] in ',]}'
+
+
 def check_extra_data(node):
     # Keep only fixture cells, so nested wrappers and object keys cannot split a row.
     cells = set()
@@ -123,6 +145,9 @@ def check_extra_data(node):
                 cells.add(value)
             end = 0
             string_end = 0
+            # Rule out incomplete raw containers without searching the suffix per quote.
+            obj_end, array_end = value.rfind('}'), value.rfind(']')
+            last_close = {'{': obj_end, '[': array_end, ',': array_end, ':': obj_end}
             failed_work = 0
             for token in re.finditer(r'["\[{]', value):
                 start = token.start()
@@ -143,7 +168,7 @@ def check_extra_data(node):
                     raise CheckFailed('额外数据嵌套过深') from None
                 # A closing quote in prose may also start a raw JSON key or value.
                 # Keep container starts visible when the preceding delimiter allows it.
-                if isinstance(data, str) and stop < len(value) and data.rstrip().endswith(('{', '[', ',', ':')):
+                if isinstance(data, str) and may_start_container_string(value, stop, data, last_close):
                     string_end = stop
                 else:
                     end = stop
