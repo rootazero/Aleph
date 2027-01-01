@@ -148,6 +148,10 @@ def summarize_run(rows: list[dict], expected: int) -> dict:
 
 # Match the same declaration across revisions without changing the frozen scope.
 _SCOPE_RENAMES = {
+    ('interfaces/panel/modules/Chat.tsx', 'import { createHistoryResults'):
+        ('import { applicationReceipt, createHistoryResults, type HistoryResult, appendFeedback, evidenceRow, '
+         'sameResource, toolObjects, type EvidenceRef, type ResultActions, type ResultLink, '
+         'type SelectionFeedback } from "./chat/workspaceReferences";'),
     ('interfaces/panel/modules/Chat.tsx', '<If when={trayAvailable() && !("selection"'):
         ('<If when={trayAvailable() && !("expiredResearch" in entry()) && !("selection" in entry()) && '
          '(!("capture" in entry()) || !!draftAttachmentImage(entry()))}>'),

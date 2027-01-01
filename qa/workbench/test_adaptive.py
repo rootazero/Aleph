@@ -277,6 +277,34 @@ class AdaptiveTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, '范围符号缺失'):
                     count_scope(root, scope)
 
+    def test_chat_history_scope_tracks_only_the_frozen_import_and_its_rename(self):
+        from adaptive import HERE, read
+        name = 'interfaces/panel/modules/Chat.tsx'
+        marker = 'import { createHistoryResults'
+        entry = [name, marker, marker]
+        self.assertIn(entry, read(HERE / 'host_scope.json')['additions'])
+        scope = {'legacy': [], 'new': [entry]}
+        original = ('import { createHistoryResults, type HistoryResult, appendFeedback, evidenceRow, '
+                    'sameResource, toolObjects, type EvidenceRef, type ResultActions, type ResultLink, '
+                    'type SelectionFeedback } from "./chat/workspaceReferences";')
+        renamed = original.replace('import { ', 'import { applicationReceipt, ')
+        with temporary() as tmp:
+            root = Path(tmp)
+            path = root / name
+            path.parent.mkdir(parents=True)
+            for declaration in (original, renamed):
+                path.write_text(f'import {{ other }} from "./other";\n{declaration}\ncreateHistoryResults();')
+                self.assertEqual(count_scope(root, scope), {
+                    'files': {name: 1}, 'legacy': 0, 'new': 1, 'total': 1})
+            for source in ('', 'createHistoryResults();', renamed.replace('createHistoryResults', 'other'),
+                           renamed.replace('workspaceReferences', 'other'), '// ' + renamed):
+                path.write_text(source)
+                with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                    count_scope(root, scope)
+            (root / 'Other.tsx').write_text(renamed)
+            with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                count_scope(root, {'legacy': [], 'new': [['Other.tsx', marker, marker]]})
+
     def test_chat_tray_scope_tracks_only_the_frozen_condition_and_its_rename(self):
         from adaptive import HERE, read
         name = 'interfaces/panel/modules/Chat.tsx'
