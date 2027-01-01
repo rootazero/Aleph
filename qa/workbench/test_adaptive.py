@@ -120,7 +120,12 @@ class AdaptiveTests(unittest.TestCase):
                             if (!name) { document.body.innerHTML = '<span>固定工作空间内容</span>'; return; }
                             const button = document.createElement('button');
                             button.innerText = name === 'sample' ? sample : name;
-                            button.onclick = () => { hits.push(name); button.remove(); setTimeout(show, 60); };
+                            button.onclick = () => {
+                                hits.push(name);
+                                button.remove();
+                                if (route.length) setTimeout(show, 60);
+                                else show();
+                            };
                             document.body.append(button);
                             if (name === 'sample' && compete) {
                                 for (const label of ['Back to sessions', 'More: Chat', 'Open sessions']) {
@@ -138,6 +143,21 @@ class AdaptiveTests(unittest.TestCase):
                     else:
                         panel.open_sessions()
                     self.assertEqual(page.evaluate('hits'), route)
+            for menu in ['More: Chat', 'More: Sessions']:
+                with self.subTest(overlay=menu):
+                    page.set_content('''<style>
+                        #sample, #menu {position:absolute; left:20px; top:50px; width:200px; height:40px}
+                        #menu {z-index:1}
+                        </style>
+                        <button onclick="hits.push('More'); sample.hidden = menu.hidden = false">More</button>
+                        <button id="sample" hidden aria-label="Open chat 工作空间样本"
+                                onclick="hits.push('sample'); result.hidden = false">Sample</button>
+                        <button id="menu" hidden onclick="hits.push(this.textContent); this.remove()"></button>
+                        <span id="result" hidden>固定工作空间内容</span>
+                        <script>window.hits = []</script>''')
+                    page.evaluate('label => menu.textContent = label', menu)
+                    open_sample(panel, False)
+                    self.assertEqual(page.evaluate('hits'), ['More', menu, 'sample'])
             browser.close()
 
     def test_sheet_feedback_scope_tracks_only_the_frozen_callback_and_its_rename(self):

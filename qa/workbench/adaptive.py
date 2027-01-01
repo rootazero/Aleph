@@ -2001,6 +2001,13 @@ class WebPanel(Panel):
         def button(pattern):
             return self.page.get_by_role('button', name=re.compile(pattern))
 
+        def can_receive_click(target):
+            return target.is_visible() and target.evaluate("""node => {
+                const {x, y, width, height} = node.getBoundingClientRect();
+                return node.contains(document.elementFromPoint(x + width/2, y + height/2)) &&
+                    !node.matches(':disabled,[aria-disabled=true]');
+            }""")
+
         def click_visible_control(*controls, wait=True):
             # DOM order can put an outgoing menu ahead of the session list.
             if wait:
@@ -2011,20 +2018,26 @@ class WebPanel(Panel):
                     available = available.or_(sample)
                 available.filter(visible=True).first.wait_for(state='visible')
                 self.check()
-            if sample is not None and sample.is_visible():
-                return None
-            for control in controls:
-                if control.first.is_visible():
-                    self.click_locator(control.first)
-                    return control
-            if wait:
+            deadline = now() + 12000
+            while True:
+                if sample is not None and can_receive_click(sample):
+                    return None
+                for control in controls:
+                    if can_receive_click(control.first):
+                        self.click_locator(control.first)
+                        return control
+                if not wait:
+                    return None
                 # During layout changes a hidden duplicate may precede the visible button.
                 for control in controls:
                     target = control.filter(visible=True).first
-                    if target.is_visible():
+                    if can_receive_click(target):
                         self.click_locator(target)
                         return control
-                raise RuntimeError('会话导航目标已变化')
+                if now() >= deadline:
+                    raise RuntimeError('会话导航目标不可点击')
+                self.page.wait_for_timeout(50)
+                self.check()
 
         row = button(r'^(Open sessions|会话)$')
         switcher = button(r'^(Chat tools and pages|聊天工具与页面)$')
