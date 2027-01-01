@@ -109,15 +109,29 @@ class WorkbenchDocs(unittest.TestCase):
         self.assertIn(f']({link})', guide)
         self.check_link(link)
         section = (ROOT / 'qa/workbench/MACOS.md').read_text().split('## 受管应用探针复测')[1].split('\n## ')[0]
-        commands = [line for block in re.findall(r'```(?:bash|powershell)\n(.*?)```', section, re.S)
-                    for line in block.splitlines() if re.search(r'app_(runtime|windows_job)\.py ', line)]
-        self.assertCountEqual([re.search(r'--host (\w+)', line)[1] for line in commands if 'app_runtime.py' in line],
-                              ['macos', 'windows'])
-        self.assertCountEqual(['--stop-after-frame' in line for line in commands if 'app_windows_job.py' in line],
-                              [False, True])
-        for line in commands:
-            self.assertIn('--probe ', line)
-            self.assertIn('--out ', line)
+        bash = '\n'.join(re.findall(r'```bash\n(.*?)```', section, re.S))
+        powershell = '\n'.join(re.findall(r'```powershell\n(.*?)```', section, re.S))
+        for script, host, args in ((bash, 'macos', '--probe "$probe" --out "$out"'),
+                                   (powershell, 'windows', '--probe $probe --out $out')):
+            commands = re.findall(r'app_runtime\.py ([^|}\n]+)', script)
+            self.assertEqual([cmd.strip() for cmd in commands], [f'--host {host} {args}'])
+        jobs = re.findall(r'app_windows_job\.py ([^}\n]+)', powershell)
+        self.assertCountEqual([cmd.strip() for cmd in jobs],
+                              ['--probe $probe --out $out', '--probe $probe --out $out --stop-after-frame'])
+        self.assertIn('$(uuidgen)', bash)
+        self.assertIn('[guid]::NewGuid()', powershell)
+        verdict = next((p for p in section.split('\n\n') if '监督脚本退出' in p), '')
+        for token in ('退出 1', '退出 2', 'observation=complete', 'errors=[]', 'qualification=unsupported',
+                      '探针正常退出 0'):
+            self.assertIn(token, verdict)
+        preflight, offline, _ = powershell.partition('python -B -m unittest discover')
+        self.assertTrue(offline)
+        self.assertIn('TemporaryDirectory', preflight)
+        self.assertEqual(preflight.count('symlink_to('), 2)
+        self.assertIn('target_is_directory=True', preflight)
+        self.assertIn('WinError 1314', section)
+        self.assertIn('$linkExit = $LASTEXITCODE', preflight)
+        self.assertIn('$offlineExit = $LASTEXITCODE', powershell)
 
     def test_workbench_entry(self):
         locator = (REFERENCE / 'FEATURE_LOCATOR.md').read_text()

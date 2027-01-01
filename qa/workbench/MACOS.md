@@ -429,10 +429,11 @@ done
 )
 ```
 
-**64 位 Windows PowerShell** 使用已有的 Python 环境和 Chromium。`app_windows_job.py` 必须传 `--probe`，可选 `--stop-after-frame`。先测无 Job，再测两次正常退出和三次首帧强停。
+**64 位 Windows PowerShell** 在独立会话使用已有的 64 位 Python 环境和 Chromium。原生命令按退出码逐项判读。`app_windows_job.py` 必须传 `--probe`，可选 `--stop-after-frame`。先测无 Job，再测两次正常退出和三次首帧强停。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
 $env:PYTHONPATH = (Resolve-Path 'target/qa/m0/python').Path
 $env:TEMP = $env:TMP = (Resolve-Path 'target/qa/m5').Path
 $env:RUST_MIN_STACK = '33554432'
@@ -441,8 +442,30 @@ $probe = (Resolve-Path 'target/qa/m5/aleph_browser_provider-302abc.exe').Path
 if ((Get-FileHash $probe -Algorithm SHA256).Hash -ne '014DCBE8FA10E9C91E7A862BCB82B1CB1B795D6AFB558B60DDD3365CC69B0562') {
     throw '探针摘要不符'
 }
+```
+
+离线套件要求测试账号能在 `target/qa/m5` 创建文件和目录符号链接。以下预检只在独立临时目录内创建链接，退出时自动清理。遇到 `WinError 1314` 记录权限阻塞，不改系统设置。预检失败也要运行完整套件，分别保留两次退出码和错误输出。套件会启动、采样和终止自有 Python 子进程，避免并发负载。仅 POSIX 僵尸进程用例按源码中的既有条件在 win32 上不适用。
+
+```powershell
+@'
+from pathlib import Path
+from tempfile import TemporaryDirectory
+with TemporaryDirectory(dir='target/qa/m5') as temp:
+    root = Path(temp).resolve()
+    (root / 'file').touch()
+    (root / 'dir').mkdir()
+    (root / 'file-link').symlink_to(root / 'file')
+    (root / 'dir-link').symlink_to(root / 'dir', target_is_directory=True)
+'@ | python -B -
+$linkExit = $LASTEXITCODE
 python -B -m unittest discover -s qa/workbench -p 'test_app_*.py'
-if ($LASTEXITCODE -ne 0) { throw '检查监督脚本失败' }
+$offlineExit = $LASTEXITCODE
+Write-Output "links=$linkExit offline=$offlineExit"
+```
+
+在同一会话单独执行下列实机实验。离线失败仍须记录和排查。若仅缺创建链接权限，固定探针实验可独立进行。若目录归属、探针可信性或进程回收安全无法确认，停止受影响的实验。
+
+```powershell
 foreach ($mode in 'sample','sample','sample','normal','normal','frame','frame','frame') {
     $out = "target/qa/m5/$mode-$([guid]::NewGuid())"
     switch ($mode) {
