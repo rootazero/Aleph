@@ -31356,3 +31356,127 @@ test("Research evidence discards a pending return after filtering out and remoun
   expect(rpcCalls(app, "research.get")).toBe(3);
   expect(rpcCalls(app, "chat.send")).toBe(0);
 });
+
+function applicationChat(enabled: boolean, answers: Answers = {}, paths = workspacePaths) {
+  const host = projectedChat(paths, {
+    "workbench.list": () => ({ session_instance: "one", keys: [{ session: "s-1", kind: "surface", id: "existing-form" }] }),
+    ...answers,
+  });
+  return { ...host, "aleph.connection": () => ({ ...host["aleph.connection"](), live_events: true, workspace_apps_v1: enabled }) };
+}
+
+for (const width of [390, 1320]) test(`catalog application exact history and return at ${width}`, async () => {
+  const key = { session: "s-1", kind: "application", id: "loan" };
+  const row = (revision: string) => ({ key, revision, summary: `Loan summary ${revision}`, runnable: false, reason: "remote_read_only" });
+  const app = await openChat(applicationChat(true, {
+    "workbench.application": params => {
+      const { action, revision } = params as { action: string; revision?: string };
+      return { session_instance: "one", items: action === "versions" ? [row("2"), row("1")] : [row(revision ?? "2")] };
+    },
+  }), { platform: "web", width, reducedMotion: true });
+  const reads = () => rpcParams(app, "workbench.application");
+  await openChatView(app, "Forms");
+  await app.waitFor("existing-form");
+  expect(reads()).toEqual([]);
+  await app.press("Simulated applications");
+  await app.waitFor("Read-only on remote connections");
+  await app.press("View loan");
+  await app.press("Version history");
+  await app.press("View version 1");
+  await app.waitFor("Loan summary 1");
+  expect(app.shows("Loan summary 2")).toBe(false);
+  const change = (kind: string, session_instance: string) => app.host.send("aleph.event", { topic: "workbench.changed", data: { kind, session_key: "s-1", session_instance } });
+  await change("design_review", "one");
+  await change("application", "other");
+  expect(reads()).toHaveLength(4);
+  await change("application", "one");
+  await app.waitFor("Loan summary 1");
+  expect(reads().slice(3)).toEqual(Array(2).fill({ session: "s-1", instance: "one", action: "summary", key, revision: "1" }));
+  await app.press("Back");
+  await app.waitFor("View loan");
+  await app.press("Back to catalog");
+  await app.waitFor("existing-form");
+  expect(rpcParams(app, "workbench.list")).toHaveLength(1);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("模拟应用");
+  await app.press("模拟应用");
+  await app.waitFor("Loan summary 2");
+});
+
+test("catalog application stays absent on old connections", async () => {
+  const app = await openChat(applicationChat(false), { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Forms");
+  await app.waitFor("existing-form");
+  expect(app.shows("Simulated applications")).toBe(false);
+  expect(rpcParams(app, "workbench.application")).toEqual([]);
+});
+
+for (const leave of ["connection", "close", "catalog"]) test(`catalog application rejects delayed reads after ${leave}`, async () => {
+  const gate = deferredReply<void>();
+  const key = { session: "s-1", kind: "application", id: "loan" };
+  let reads = 0;
+  const host = applicationChat(true, {
+    "workbench.application": async () => {
+      const count = ++reads;
+      if (count === 2) await gate.wait();
+      return { session_instance: "one", items: [{ key, revision: "2", summary: `private ${count}`, runnable: false, reason: "runtime_unavailable" }] };
+    },
+  });
+  const app = await openChat(host, { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Forms");
+  await app.press("Simulated applications");
+  await app.waitFor("private 1");
+  await app.waitFor("Read-only · Runtime unavailable");
+  const change = () => app.host.send("aleph.event", { topic: "workbench.changed", data: { kind: "application", session_key: "s-1", session_instance: "one" } });
+  await change();
+  await app.waitUntil(gate.hasStarted);
+  expect(app.shows("private 1")).toBe(false);
+  if (leave === "connection") await app.host.send("aleph.connection", { ...host["aleph.connection"](), workspace_apps_v1: false });
+  else await app.press(leave === "close" ? "id:workspace-close" : "Back to catalog");
+  gate.resolve();
+  await change();
+  expect(app.shows("private 2")).toBe(false);
+  expect(reads).toBe(2);
+  if (leave === "catalog") {
+    await app.press("Simulated applications");
+    await app.waitFor("private 3");
+  } else expect(app.shows("Simulated applications")).toBe(false);
+});
+
+test("catalog application accepts history instance only when list agrees or omits it", async () => {
+  let mismatch = true;
+  const app = await openChat(applicationChat(true, {
+    "chat.history": () => ({ session_key: "s-1", session_instance: "new", messages: [{ role: "assistant", content: "Earlier answer" }], total: 1 }),
+    "workbench.list": () => ({ keys: [], session_instance: mismatch ? "old" : undefined }),
+    "workbench.application": () => ({ session_instance: "new", items: [] }),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Forms");
+  await app.waitFor("Refresh catalog");
+  expect(app.shows("Simulated applications")).toBe(false);
+  mismatch = false;
+  await app.press("Refresh catalog");
+  await app.press("Simulated applications");
+  await app.waitFor("No applications available");
+  expect(rpcParams(app, "workbench.application")).toEqual([{ action: "summary", session: "s-1", instance: "new" }]);
+});
+
+test("catalog application loses access when Forms is revoked", async () => {
+  const paths = [...workspacePaths];
+  const host = applicationChat(true, {
+    "workbench.application": () => ({ session_instance: "one", items: [{ key: { session: "s-1", kind: "application", id: "a" },
+      revision: "1", summary: "protected summary", runnable: true }] }),
+  }, paths);
+  const { app, arm, change, release } = await openSheetGrantChat(host);
+  await openChatView(app, "Forms");
+  await app.press("Simulated applications");
+  await app.waitFor("protected summary");
+  await app.waitFor("Read-only summary");
+  paths.splice(paths.findIndex(([id]) => id === "catalog"), 1);
+  arm();
+  const changed = change();
+  await release(0, true);
+  await changed;
+  await app.waitFor("protected summary", { state: "gone" });
+  expect(app.shows("Simulated applications")).toBe(false);
+  expect(rpcParams(app, "workbench.application")).toHaveLength(1);
+});

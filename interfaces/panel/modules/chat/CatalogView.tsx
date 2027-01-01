@@ -4,7 +4,8 @@ import type { ResultLink, SelectionFeedback, LineRange } from "./workspaceRefere
 import { trendValues, type ReadCells, type Trend } from "./GridTrend";
 import { readSheet, sheetAvailable } from "./workbenchDraft";
 import { resolveMessage, type MessageRef, type Translator } from "../../i18n";
-import { batch, cleanup, Clipboard, effect, Scroll, signal, Text, View } from "nsh";
+import { ApplicationView, applicationsAvailable, validApplicationInstance, type ApplicationSelection } from "./ApplicationView";
+import { batch, cleanup, Clipboard, computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { covers, createReadQueue, isRevision, type Change } from "./workspaceReads";
 import { PanelAction } from "../../ui";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
@@ -151,7 +152,9 @@ export function catalogMemory(sdk: PanelSdk, session: string, project: string | 
 }
 
 export type CompositionOrigin = { key: Key; unavailable(revision?: string): void };
-type PanelProps = { timeFeedback?(instance: string): SourceFeedback | undefined;
+type PanelProps = {
+  applicationSession(): { key: string; instance?: string } | null;
+  timeFeedback?(instance: string): SourceFeedback | undefined;
   feedback?(feedback: SelectionFeedback): void; reviewInstance?(): string | undefined; splitAt(width: number): boolean; openResult(link: ResultLink & { composition: CompositionOrigin }): void; setTitle?(read: () => string): void; interact?(): void; catalog?: CatalogRead; project?: string; t: Translator; sdk: PanelSdk; session: string; id?: string; open(key: Key): void; directory(): void;
   modelOverride(): CatalogSend["model_override"];
   agentBinding?(): CatalogSend["binding"];
@@ -160,20 +163,67 @@ export function CatalogPanel(props: PanelProps) {
   const { sdk, session } = props;
   const keys = signal<Key[]>([]);
   const message = signal<MessageRef | string>({ key: "chat.panel.catalog_loading", args: undefined });
-  let closed = false;
-  cleanup(() => { closed = true; });
-  async function list() {
+  const connection = sdk.connectionScope();
+  const application = signal<{ selection: ApplicationSelection | null } | null>(null);
+  const browsing = computed(() => application() !== null);
+  const directory = signal<{ grant: string; instance: string } | null>(null);
+  const update = signal(0);
+  const grant = computed(() => {
+    if (props.id || connection !== sdk.connectionScope() || !applicationsAvailable(sdk)) return null;
+    const chat = props.applicationSession();
+    if (!chat || chat.key !== session) return null;
+    const { subject, endpoint } = sdk.connection();
+    return JSON.stringify([endpoint, subject, props.project, sdk.workspaceGeneration(), sdk.catalogGrantGeneration(), session, chat.instance]);
+  });
+  const context = () => {
+    const entry = directory();
+    return entry && entry.grant === grant() ? { session, instance: entry.instance } : null;
+  };
+  let request = 0;
+  cleanup(() => { ++request; });
+  async function list(owner = grant()) {
+    const read = ++request;
+    directory.set(null);
     try {
-      const result = await sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }) as { keys: Key[] };
-      if (closed) return;
+      const result = await sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }) as { keys: Key[]; session_instance?: string };
+      if (read !== request || grant() !== owner) return;
       keys.set(result.keys.filter(k => k.kind === "surface" && k.session === session));
       message.set(keys().length ? { key: "chat.panel.catalog_open", args: undefined } : { key: "chat.panel.catalog_start", args: undefined });
-    } catch { keys.set([]); message.set({ key: "chat.panel.catalog_unavailable", args: undefined }); }
+      if (!owner) return;
+      const history = props.applicationSession()?.instance;
+      const instance = result.session_instance === undefined ? history : result.session_instance;
+      if (validApplicationInstance(instance) && (history === undefined || history === instance)) {
+        directory.set({ grant: owner, instance });
+      }
+    } catch {
+      if (read !== request) return;
+      keys.set([]);
+      message.set({ key: "chat.panel.catalog_unavailable", args: undefined });
+    }
   }
-  effect(() => { if (!props.id) void list(); });
-  return <Scroll scrollbar class="flex-1 min-h-0" onScroll={({ offset }) => { if (offset.y) props.interact?.(); }}><View class="gap-2 p-2">
+  effect(() => {
+    const owner = grant(), id = props.id;
+    untracked(() => {
+      application.set(null);
+      if (!id && sdk.active() && connection === sdk.connectionScope()) void list(owner);
+      else ++request;
+    });
+  });
+  effect(() => {
+    const owner = context();
+    if (!browsing() || !owner) return;
+    return sdk.on("workbench.changed", ({ topic, data }) => {
+      const event = data as { kind?: string; session_key?: string; session_instance?: string };
+      if (topic === "workbench.changed" && event?.kind === "application" && event.session_key === session &&
+          event.session_instance === owner.instance) update.update(value => value + 1);
+    });
+  });
+  return <If when={browsing() && context()} else={<Scroll scrollbar class="flex-1 min-h-0" onScroll={({ offset }) => { if (offset.y) props.interact?.(); }}><View class="gap-2 p-2">
     <If when={!props.id}><Text class="text-foreground">{resolveMessage(props.t, message())}</Text>
       <PanelAction label={props.t("chat.panel.catalog_refresh")} onPress={() => void list()} />
+      <If when={context()}><PanelAction label={props.t("workbench.application.title")} onPress={() => {
+        if (context()) { props.interact?.(); application.set({ selection: null }); }
+      }} /></If>
       <Each of={keys()} key={key => key.id}>{key => <PanelAction label={key().id} onPress={() => props.open(key())} />}</Each>
     </If>
     <Each of={props.id ? [props.id] : []} key={id => id}>{id => {
@@ -185,7 +235,11 @@ export function CatalogPanel(props: PanelProps) {
         <Text class="text-foreground">{props.t("chat.panel.evidence_missing")}</Text>
       </View>}><CatalogEditor panel={props} id={id()} evidenceInstance={instance} authorized={authorized} /></If>;
     }}</Each>
-  </View></Scroll>;
+  </View></Scroll>}>
+    <PanelAction label={props.t("chat.panel.catalog_back")} onPress={() => application.set(null)} />
+    <ApplicationView sdk={sdk} t={props.t} context={context} update={update} selection={() => application()?.selection ?? null}
+      select={selection => application.set({ selection })} />
+  </If>;
 }
 
 function CatalogEditor(props: { panel: PanelProps; id: string; evidenceInstance?: string; authorized(): boolean }) {

@@ -23,7 +23,10 @@ const validId = (id: string) => typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$
 const revision = (value: unknown): value is string => typeof value === "string" && value !== "0" && covers("18446744073709551615", value);
 const record = (value: unknown, keys: string[]): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every(key => keys.includes(key));
-function available(sdk: Reader) {
+export function validApplicationInstance(instance: unknown): instance is string {
+  return typeof instance === "string" && nonblank(instance) && new TextEncoder().encode(instance).length <= 256;
+}
+export function applicationsAvailable(sdk: Reader) {
   const state = sdk.connection();
   return sdk.active() && state.state === "connected" && !!state.subject?.trim() && !!state.endpoint.trim() &&
     state.live_events === true && state.workspace_v1 === true && state.workspace_apps_v1 === true;
@@ -32,7 +35,7 @@ function available(sdk: Reader) {
 export async function readApplications(sdk: Reader, { session, instance }: Context, request: Query): Promise<Summary[]> {
   const query = { ...request };
   const invalid = () => new Error("Invalid application summary");
-  if (!available(sdk) || !nonblank(session) || !nonblank(instance) || new TextEncoder().encode(instance).length > 256) throw invalid();
+  if (!applicationsAvailable(sdk) || !nonblank(session) || !validApplicationInstance(instance)) throw invalid();
   const params: Record<string, unknown> = { session, instance, action: query.kind === "versions" ? "versions" : "summary" };
   if (query.kind === "heads") {
     if (query.after !== undefined) {
@@ -51,7 +54,7 @@ export async function readApplications(sdk: Reader, { session, instance }: Conte
     }
   }
   const page = await sdk.invokeOnConnection("workbench.application", params);
-  if (!available(sdk) || !record(page, ["session_instance", "items"]) || page.session_instance !== instance ||
+  if (!applicationsAvailable(sdk) || !record(page, ["session_instance", "items"]) || page.session_instance !== instance ||
       !Array.isArray(page.items) || page.items.length > (query.kind === "exact" ? 1 : 16)) throw invalid();
   let after = query.kind === "heads" ? query.after : undefined;
   let before = query.kind === "versions" ? query.before : undefined;
@@ -93,7 +96,7 @@ export function ApplicationView(props: {
     const selection = props.selection();
     const update = props.update();
     const generation = sdk.workspaceGeneration();
-    const enabled = available(sdk);
+    const enabled = applicationsAvailable(sdk);
     untracked(() => {
       current = undefined;
       rows.set([]);
@@ -103,7 +106,7 @@ export function ApplicationView(props: {
       history.set(false);
       if (!context || !enabled) return;
       const valid = (): boolean => {
-        if (current !== valid || !available(sdk) || generation !== sdk.workspaceGeneration() || update !== props.update()) return false;
+        if (current !== valid || !applicationsAvailable(sdk) || generation !== sdk.workspaceGeneration() || update !== props.update()) return false;
         const owner = props.context();
         const target = props.selection();
         return context.session === owner?.session && context.instance === owner.instance &&
@@ -147,7 +150,7 @@ export function ApplicationView(props: {
   }
   return <Scroll scrollbar class="flex-1 min-h-0"><View class="gap-2 p-2">
     <Text class="text-foreground font-semibold">{t("workbench.application.title")}</Text>
-    <If when={props.context() && available(sdk)} else={<PanelStatus message={t("workbench.application.missing")} />}>
+    <If when={props.context() && applicationsAvailable(sdk)} else={<PanelStatus message={t("workbench.application.missing")} />}>
       <If when={props.selection()}><Action label={t("workbench.panel.back")} onPress={back()} /></If>
       <Each of={rows()} key={row => `${row.id}:${row.revision}`}>{row => <View class="gap-2 p-2 rounded-md bg-muted">
         <Text class="text-foreground font-semibold">{t("workbench.application.name", { id: row().id })}</Text>
