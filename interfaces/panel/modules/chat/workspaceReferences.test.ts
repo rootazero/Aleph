@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import type { PanelSdk } from "../../shell/sdk";
-import { applicationReceipt, createHistoryResults, appendFeedback, evidenceRow, referenceState, toolObjects, type EvidenceRef, type ResultRef } from "./workspaceReferences";
+import { applicationReceipt, createHistoryResults, appendFeedback, evidenceRow, referenceState, toolObjects, type EvidenceRef, type ResultLink, type ResultRef } from "./workspaceReferences";
 
 const key = { session: "s", kind: "sheet" as const, id: "original" };
 test("historical result keeps provenance", () => {
@@ -157,4 +157,50 @@ test("history cannot replace a missing legacy directory after reading output", a
   await history.restore("run", "write");
   expect(opened).toEqual(["missing"]);
   expect(reads).toBe(1);
+});
+
+for (const stage of ["output", "summary"]) test(`history conflict invalidates a selection during ${stage} until clear`, async () => {
+  const output = JSON.stringify({ key: { session: "s", kind: "application", id: "loan" }, request_id: "publish", revision: "1", session_instance: "one" });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let reads = 0;
+  const sdk = { active: () => true, invoke: async () => {
+    reads++;
+    await gate;
+    return { tool_call_id: "publish", offset: 0, text: output, total_bytes: output.length, source: "inline", truncated: false };
+  } } as unknown as PanelSdk;
+  const scope = {};
+  const opened: ResultLink[] = [];
+  const history = createHistoryResults(sdk, () => "s", () => scope, link => opened.push(link), () => {}, () => 1,
+    () => ({ grant: "grant", instance: "one" }));
+  const call = { run_id: "run", call_id: "publish", name: "workspace_document", status: "succeeded", delivery_missing: false, observed_through: 4 };
+  const messages = [{ message_id: "message", tool_call: call }];
+  history.add(messages);
+  const pending = history.restore("run", "publish");
+  if (stage === "summary") {
+    release();
+    await pending;
+    expect(opened[0]?.current?.()).toBe(true);
+  }
+  history.block("run", "publish");
+  release();
+  await pending;
+  expect(opened.length).toBe(stage === "output" ? 0 : 1);
+  if (stage === "summary") expect(opened[0]?.current?.()).toBe(false);
+  history.add([{ message_id: "message", tool_call: { ...call, observed_through: 5 } }]);
+  expect(history.calls("run")).toEqual([]);
+  await history.restore("run", "publish");
+  expect(reads).toBe(1);
+  history.clear();
+  history.add(messages);
+  expect(history.calls("run")).toEqual(["publish"]);
+});
+
+test("duplicate pending conflict cannot evict another address before history arrives", () => {
+  const history = createHistoryResults({} as PanelSdk, () => "s", () => null, () => {}, () => {}, () => 1);
+  for (const call of ["first", "second", "second"]) history.block("run", call, 2);
+  history.add(["first", "second", "safe"].map(call_id => ({ message_id: call_id, tool_call: {
+    run_id: "run", call_id, name: "workspace_document", status: "succeeded", delivery_missing: false, observed_through: 4,
+  } })));
+  expect(history.calls("run")).toEqual(["safe"]);
 });

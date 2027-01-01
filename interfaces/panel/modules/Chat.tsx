@@ -777,7 +777,8 @@ export function Chat(props: {
   }
   const historyResults = createHistoryResults(sdk, sessionKey, () => workbench.scope(),
     link => workbench.openResult(link), () => workbench.error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined }), workbench.revision, applicationAccess,
-    () => chatInstance()?.key === sessionKey() ? chatInstance()?.instance : undefined);
+    () => chatInstance()?.key === sessionKey() ? chatInstance()?.instance : undefined,
+    (run, call) => completion(resultOwner(), run, call)?.identity === null);
   const resetWindowRequests = () => {
     historyResults.clear();
     ++historyEpoch;
@@ -1386,7 +1387,6 @@ export function Chat(props: {
     if (!owner || !session || recovering() || !historyReady()) return;
     const callId = typeof call === "string" ? call : undefined;
     const prior = callId ? completion(owner, run, callId) : undefined;
-    if (prior?.identity === null) return;
     const output = success?.output;
     const application = tool === "workspace_document" && applicationReceipt(session, tool, run, call, output, applicationAccess(), applicationAccess);
     const objects = application ? [] : toolObjects(session, tool, output);
@@ -1397,6 +1397,8 @@ export function Chat(props: {
         objects.length ? JSON.stringify([tool, objects.slice(-HISTORY_LIMIT).map(ref => [ref.key.kind, ref.key.id, ref.revision])]) : null;
       if (prior) {
         if (prior.identity !== identity) {
+          historyResults.block(run, callId, HISTORY_LIMIT);
+          if (prior.identity === null) return;
           completions.update(items => items.map(item => item === prior ? { ...item, identity: null } : item));
           resultLinks.update(items => items.filter(item => item.owner !== owner || item.run !== run || item.call !== callId));
         }
@@ -1409,6 +1411,7 @@ export function Chat(props: {
         if (previousRun === -1) return;
         retained.splice(previousRun, 1);
       }
+      if (identity === null) historyResults.block(run, callId);
       pending = { owner, run, call: callId, identity };
       completions.set([...retained, pending]);
     }
@@ -3958,7 +3961,7 @@ export function Chat(props: {
   const results: ResultActions = {
     review: reviewEntry,
     answerSheets,
-    history: run => historyResults.calls(run).filter(call => completion(resultOwner(), run, call)?.identity !== null && !results.links(run, call).length),
+    history: run => historyResults.calls(run).filter(call => !results.links(run, call).length),
     restore: historyResults.restore,
     links(run, call) {
       const owner = resultOwner();

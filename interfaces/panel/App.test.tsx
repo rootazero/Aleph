@@ -32024,3 +32024,49 @@ for (const mode of ["stable", "pin", "unpin"]) for (const result of ["empty", "r
     expect(app.shows("label:Workspace views >> label:loan · Version 1")).toBe(false);
   });
 }
+
+for (const stage of ["before history", "after history", "history after eviction"]) test(`workspace application history retains a live conflict ${stage}`, async () => {
+  const key = { session: "s-1", kind: "application", id: "loan" };
+  const call = { run_id: "r-1", call_id: "publish", name: "workspace_document", status: "succeeded", delivery_missing: false, observed_through: 9 };
+  const receipt = { key, request_id: "publish", revision: "1", session_instance: "one" };
+  const output = JSON.stringify({ ...receipt, request_id: "safe" });
+  let active = "r-1", delayed = stage === "history after eviction";
+  const app = await openChat(applicationChat(true, {
+    "chat.history": () => ({ session_key: key.session, session_instance: "one", active_run: active, messages: [
+      { role: "assistant", content: "Earlier answer", message_id: "intro", timestamp: "t0" },
+      ...(delayed || (stage === "before history" && active === "r-1") ? [] : [
+        { role: "tool", message_id: "delivery", run_id: "r-1", tool_call: call, timestamp: "t1", content: "{}" },
+        { role: "tool", message_id: "safe", run_id: "r-1", tool_call: { ...call, call_id: "safe" }, timestamp: "t1", content: "{}" },
+      ]),
+      ...(active === "r-2" ? [{ role: "assistant", message_id: "answer", content: "Published", run_id: "r-1", timestamp: "t2" }] : []),
+      ...(active === "r-2" ? [{ role: "user", content: "Next turn", message_id: "next", timestamp: "t3" }] : []),
+    ] }),
+    "trace.tool_output": () => ({ tool_call_id: "safe", source: "inline", text: output, total_bytes: output.length, truncated: false, offset: 0 }),
+    "workbench.application": () => ({ session_instance: "one", items: [{ key, revision: "1", summary: "Safe summary", runnable: true }] }),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  const emit = (seq: number, tool_id: string, tool_name: string, output: unknown) => app.host.send("aleph.event", { topic: "stream.agent_trace",
+    data: { session_key: key.session, run_id: active, seq, event: { kind: "tool_call_completed", call: { tool_name, tool_id }, result: { Success: { output } } } } });
+  if (delayed) {
+    await emit(1, "publish", "shell", "conflict");
+    await emit(2, "publish", "workspace_document", receipt);
+  } else {
+    await emit(1, "publish", "workspace_document", receipt);
+    await emit(2, "publish", "shell", "conflict");
+  }
+  active = "r-2";
+  await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: key.session } });
+  await app.waitFor("Next turn");
+  await app.waitFor("Published");
+  if (!delayed) await app.waitFor("View result");
+  for (let seq = 1; seq <= 200; seq++) await emit(seq, `other-${seq}`, "shell", "done");
+  if (delayed) {
+    delayed = false;
+    await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: key.session } });
+  }
+  await app.waitFor("View result");
+  expect(app.shows("View result 2")).toBe(false);
+  await app.press("View result");
+  await app.waitFor("Safe summary");
+  expect(rpcParams(app, "trace.tool_output").map(read => read.tool_call_id)).toEqual(["safe"]);
+  expect(rpcCalls(app, "workbench.application")).toBe(1);
+});

@@ -132,15 +132,36 @@ export type HistoryResult = {
 // History contains addresses, not outputs. Read one complete, authorized page only on an explicit click.
 export function createHistoryResults(sdk: PanelSdk, session: () => string | null, scope: () => object | null,
   open: (value: ResultLink) => void, missing: () => void, navigation: () => number,
-  applicationAccess: () => ApplicationAccess | null = () => null, historyInstance: () => string | undefined = () => undefined) {
+  applicationAccess: () => ApplicationAccess | null = () => null, historyInstance: () => string | undefined = () => undefined,
+  blockedLive: (run: string, call: string) => boolean = () => false) {
   type Record = NonNullable<HistoryResult["tool_call"]>;
   const records = signal(new Map<string, Record>());
+  // Keep a rejection for exactly as long as its history window, independent of live cache eviction.
+  const address = (run: string, call: string) => JSON.stringify([run, call]);
+  const blocked = new Set<string>();
+  // Only confirmed conflicts need to bridge a late history delivery beyond the live cache.
+  const pending = new Set<string>();
+  function block(run: string, call: string, pendingLimit = 0) {
+    const id = address(run, call);
+    if (blocked.has(id)) return;
+    if (!forRun(run).some(row => row.call_id === call)) {
+      if (pendingLimit > 0 && !pending.has(id)) {
+        if (pending.size >= pendingLimit) pending.delete(pending.values().next().value!);
+        pending.add(id);
+      }
+      return;
+    }
+    blocked.add(id);
+    records.set(new Map(records()));
+  }
   let request = 0;
   function add(messages: HistoryResult[]) {
     const next = new Map(records());
     for (const { message_id, tool_call } of messages) {
       // Keep other tools for collision detection, but never offer them as workspace actions.
       if (!message_id || !tool_call?.call_id || !tool_call.run_id) continue;
+      const id = address(tool_call.run_id, tool_call.call_id);
+      if (pending.delete(id) || blockedLive(tool_call.run_id, tool_call.call_id)) blocked.add(id);
       const previous = next.get(message_id);
       if (!previous || previous.observed_through < tool_call.observed_through) next.set(message_id, tool_call);
     }
@@ -155,7 +176,7 @@ export function createHistoryResults(sdk: PanelSdk, session: () => string | null
     const record = matches()[0];
     const unique = () => {
       const rows = matches();
-      return rows.includes(record) && rows.every(row => row.name === record.name && row.status === record.status &&
+      return !blocked.has(address(run, call)) && rows.includes(record) && rows.every(row => row.name === record.name && row.status === record.status &&
         row.delivery_missing === record.delivery_missing && row.observed_through === record.observed_through);
     };
     if (!key || !origin || !record || !supported(record) || !unique() || record.status !== "succeeded" || record.delivery_missing !== false) return missing();
@@ -189,6 +210,6 @@ export function createHistoryResults(sdk: PanelSdk, session: () => string | null
       open({ ref, instance: directory?.session_instance });
     } catch { if (current()) missing(); }
   }
-  return { add, restore, clear: () => { ++request; records.set(new Map()); },
-    calls: (run: string) => [...new Set(forRun(run).filter(supported).map(row => row.call_id))] };
+  return { add, block, restore, clear: () => { ++request; pending.clear(); blocked.clear(); records.set(new Map()); },
+    calls: (run: string) => [...new Set(forRun(run).filter(row => supported(row) && !blocked.has(address(run, row.call_id))).map(row => row.call_id))] };
 }
