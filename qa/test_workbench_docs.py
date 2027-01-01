@@ -10,6 +10,24 @@ CHAT = (ROOT / 'interfaces/panel/modules/Chat.tsx').read_text()
 LEGACY = 'files canvas research browser design tray activity approvals'.split()
 
 
+def markdown_headings(text):
+    closing = None
+    for line in text.splitlines():
+        if closing is not None:
+            if closing.fullmatch(line):
+                closing = None
+            continue
+        opening = re.match(r' {0,3}(`{3,}|~{3,})(.*)', line)
+        if opening:
+            fence, info = opening.groups()
+            if fence[0] == '~' or '`' not in info:
+                closing = re.compile(r' {0,3}' + fence + fence[0] + r'*[ \t]*')
+            continue
+        heading = re.fullmatch(r' {0,3}#{1,6}[ \t]+(.+?)[ \t]*', line)
+        if heading:
+            yield heading[1]
+
+
 class WorkbenchDocs(unittest.TestCase):
     def check_renderers(self, chat):
         protocol = (ROOT / 'shared/protocol/src/workbench.rs').read_text().split('impl ViewId {', 1)[1]
@@ -43,8 +61,7 @@ class WorkbenchDocs(unittest.TestCase):
             self.assertTrue(fragment, link)
             self.assertEqual(target.suffix, '.md', link)
             # The locator links directly to plain Chinese ATX headings.
-            headings = re.findall(r'^#{1,6}[ \t]+(.+?)[ \t]*$', target.read_text(), re.M)
-            self.assertIn(fragment, headings, link)
+            self.assertIn(fragment, list(markdown_headings(target.read_text())), link)
 
     def test_workbench_links(self):
         with TemporaryDirectory() as directory:
@@ -56,6 +73,24 @@ class WorkbenchDocs(unittest.TestCase):
                          f'{guide}#', f'{guide}#仅有正文'):
                 with self.subTest(link=link), self.assertRaises(AssertionError):
                     self.check_link(link)
+
+    def test_workbench_fenced_headings(self):
+        with TemporaryDirectory() as directory:
+            guide = Path(directory) / 'guide.md'
+            for opening, closing in [('```md', '```'), ('   ~~~~md', '  ~~~~~ \t')]:
+                with self.subTest(opening=opening):
+                    guide.write_text(f'{opening}\n## 三稿评审\n{closing}\n## 真实标题\n')
+                    with self.assertRaises(AssertionError):
+                        self.check_link(f'{guide}#三稿评审')
+                    self.check_link(f'{guide}#真实标题')
+            for invalid in ('~~~~', '```', '    ````', '````md'):
+                with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
+                    guide.write_text(f'````md\n{invalid}\n## 三稿评审\n')
+                    self.check_link(f'{guide}#三稿评审')
+            for ordinary in ('``', '    ~~~', '```a`b'):
+                with self.subTest(ordinary=ordinary):
+                    guide.write_text(f'{ordinary}\n## 三稿评审\n')
+                    self.check_link(f'{guide}#三稿评审')
 
     def test_workbench_entry(self):
         locator = (REFERENCE / 'FEATURE_LOCATOR.md').read_text()
