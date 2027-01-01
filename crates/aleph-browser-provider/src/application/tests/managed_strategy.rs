@@ -3,9 +3,12 @@ use crate::browser::engine::chromium::{ChromiumChild, ChromiumLaunchSpec};
 use crate::runtime::paths::AlephHomeEnvGuard;
 use aleph_cdp::{CdpConnection, ConnectOptions, SessionId};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use futures::FutureExt;
 use serde_json::{json, Value};
 use std::fs::{self, File};
+use std::future::Future;
 use std::io::Write;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::process::Child;
 use std::time::{Duration, Instant};
@@ -92,28 +95,76 @@ impl Probe {
             .to_vec(),
         };
         let startup = Duration::from_millis(RuntimeLimits::default().startup_ms);
-        let browser = timeout(startup, ChromiumChild::spawn(&spec, "strategy-qa", startup))
-            .await
-            .unwrap()
-            .unwrap();
+        // An external process must supervise synchronous PendingChromium::drop during startup.
+        self.record(
+            "launch",
+            json!({"test_pid":std::process::id(),"startup_budget_ms":startup.as_millis()}),
+        );
+        let launched = timeout(startup, ChromiumChild::spawn(&spec, "strategy-qa", startup)).await;
+        let browser = match launched {
+            Ok(Ok(browser)) => browser,
+            failure => {
+                let reason = if failure.is_err() {
+                    "startup_timeout"
+                } else {
+                    "launch_failed"
+                };
+                self.record("force_stop", json!({"executed":false,"reason":reason}));
+                self.record("requests", json!({"complete":false,"denied":null}));
+                self.record(
+                    "cleanup",
+                    json!({"workspace_removed":workspace.close().is_ok(),"reaped":null}),
+                );
+                panic!("{reason}");
+            }
+        };
         let endpoint = browser.endpoint().ws_url.clone();
         let mut owner = Owner(Some(browser.into_child_handle()));
         self.record("browser", json!({"pid":owner.0.as_ref().unwrap().id()}));
+        let mut denied = 0;
         let result = timeout(
             Duration::from_secs(15),
-            self.exercise(&endpoint, &mut owner),
+            AssertUnwindSafe(self.exercise(&endpoint, &mut denied)).catch_unwind(),
         )
         .await;
-        let forced = owner.stop().unwrap();
-        workspace.close().unwrap();
+        let (progress, stalled, reason) = match &result {
+            Ok(Ok((progress, true))) => (*progress, true, None),
+            Ok(Ok((progress, false))) => (*progress, false, Some("response_before_deadline")),
+            Ok(Err(_)) => (false, false, Some("scenario_panicked")),
+            Err(_) => (false, false, Some("scenario_timeout")),
+        };
+        let stop_us = self.started.elapsed().as_micros();
+        let forced = owner.stop();
+        let repeat = owner.stop();
+        let stopped = matches!(forced, Ok(true)) && matches!(repeat, Ok(false));
+        self.record(
+            "force_stop",
+            json!({"executed":stalled,"reason":reason,"stop_us":stop_us,
+            "reaped":forced.ok(),"repeat":repeat.ok()}),
+        );
+        self.record(
+            "requests",
+            json!({"complete":matches!(result,Ok(Ok(_))),"denied":denied}),
+        );
+        drop(owner);
+        let removed = workspace.close();
         self.record(
             "cleanup",
-            json!({"forced_on_timeout":forced,"workspace_removed":true}),
+            json!({"workspace_removed":removed.is_ok(),"stop_verified":stopped}),
         );
-        result.expect("managed strategy probe timed out");
+        if let Ok(Err(panic)) = result {
+            std::panic::resume_unwind(panic);
+        }
+        removed.unwrap();
+        assert!(stalled && stopped, "controlled stop failed: {reason:?}");
+        assert_eq!(denied, 0);
+        assert!(
+            progress,
+            "pause or resume did not meet the counter criteria"
+        );
     }
 
-    async fn exercise(&mut self, endpoint: &str, owner: &mut Owner) {
+    async fn exercise(&mut self, endpoint: &str, denied: &mut usize) -> (bool, bool) {
         let cdp = CdpConnection::connect(endpoint, ConnectOptions::default())
             .await
             .unwrap();
@@ -151,48 +202,60 @@ impl Probe {
         .await;
         page.call("Fetch.enable", json!({"patterns":[{"urlPattern":"*"}]}))
             .await;
-        let mut denied = 0;
+        let (signal, received) = tokio::sync::oneshot::channel();
         let monitor = async {
+            let mut signal = Some(signal);
             loop {
-                let event = events.next().await.expect("CDP closed before stall signal");
+                let event = events.next().await.expect("CDP closed during experiment");
                 assert_eq!(events.lagged(), 0);
                 if event.session.as_ref() != Some(&page.session) {
                     continue;
                 }
                 match event.method.as_str() {
                     "Fetch.requestPaused" => {
-                        denied += 1;
+                        *denied += 1;
                         page.call("Fetch.failRequest",json!({"requestId":event.params["requestId"],"errorReason":"BlockedByClient"})).await;
                     }
                     "Runtime.consoleAPICalled" if event.params["args"][0]["value"] == "qa-busy" => {
-                        break
+                        signal
+                            .take()
+                            .unwrap()
+                            .send(tokio::time::Instant::now())
+                            .unwrap();
                     }
                     _ => {}
                 }
             }
         };
         let scenario = async {
-            self.interact(&page).await;
+            let progress = self.interact(&page).await;
+            let reply = cdp.start_call(Some(&page.session), "Runtime.evaluate",json!({
+                "expression":"console.log('qa-busy'); {const end=performance.now()+500; while(performance.now()<end){} }"
+            })).unwrap();
             self.record("stall_requested", json!({"max_ms":500}));
-            let busy = page.eval(
-                "console.log('qa-busy'); {const end=performance.now()+500; while(performance.now()<end){} }",
-            );
-            assert!(timeout(Duration::from_millis(100), busy).await.is_err());
+            let signal = async {
+                let at = received.await.unwrap();
+                self.record(
+                    "stall_signal",
+                    json!({"received_us":at.into_std().duration_since(self.started).as_micros()}),
+                );
+                at
+            };
+            let missed = missed_response(signal, async {
+                reply.await.expect("lost CDP response during stall");
+            })
+            .await;
+            self.record("stall_deadline", json!({"missed":missed,"deadline_ms":100}));
+            (progress, missed)
         };
-        // Require both the renderer's start signal and a missed response deadline.
-        tokio::join!(monitor, scenario);
-        let forced = owner.stop().unwrap();
-        let repeat = owner.stop().unwrap();
-        self.record(
-            "force_stop",
-            json!({"stall_signal":true,"missed_deadline_ms":100,"reaped":forced,"repeat":repeat}),
-        );
-        self.record("requests", json!({"denied":denied}));
-        assert!(forced && !repeat);
-        assert_eq!(denied, 0);
+        tokio::select! {
+            biased;
+            () = monitor => unreachable!(),
+            outcome = scenario => outcome,
+        }
     }
 
-    async fn interact(&mut self, page: &Page<'_>) {
+    async fn interact(&mut self, page: &Page<'_>) -> bool {
         let tree = page.call("Page.getFrameTree", json!({})).await;
         let head = format!(
             r#"<head>
@@ -221,12 +284,28 @@ impl Probe {
         sleep(Duration::from_millis(400)).await;
         let paused = page.ticks().await;
         self.record("pause", json!({"begin":frozen,"end":paused}));
-        assert!(frozen > 0 && frozen == paused);
         page.lifecycle("active").await;
-        sleep(Duration::from_millis(400)).await;
-        let resumed = page.ticks().await;
-        self.record("resume", json!({"ticks":resumed}));
-        assert!(resumed > paused);
+        let active = Instant::now();
+        let budget = Duration::from_secs(3);
+        let mut visibility = Value::Null;
+        let mut last_ticks = None;
+        let observed = timeout(budget, async {
+            page.call("Page.bringToFront", json!({})).await;
+            visibility = page.eval("document.visibilityState").await;
+            poll_progress(paused, || page.ticks(), &mut last_ticks).await;
+        })
+        .await;
+        let elapsed = active.elapsed();
+        let progressed = observed.is_ok() && elapsed <= budget;
+        self.record(
+            "resume",
+            json!({
+                "ticks":last_ticks,"visibility":visibility,"timed_out":!progressed,
+                "first_progress_us":progressed.then_some(elapsed.as_micros()),
+                "elapsed_us":elapsed.as_micros(),"budget_ms":budget.as_millis()
+            }),
+        );
+        frozen > 0 && frozen == paused && progressed
     }
 
     async fn capture(&mut self, page: &Page<'_>, name: &str, period: u64, mean: &str) -> Vec<u8> {
@@ -313,4 +392,77 @@ impl Drop for Owner {
             eprintln!("managed probe cleanup failed: {error}");
         }
     }
+}
+
+async fn poll_progress<F: Future<Output = u64>>(
+    paused: u64,
+    mut sample: impl FnMut() -> F,
+    last: &mut Option<u64>,
+) {
+    loop {
+        let ticks = sample().await;
+        *last = Some(ticks);
+        if ticks > paused {
+            return;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn missed_response(
+    signal: impl Future<Output = tokio::time::Instant>,
+    reply: impl Future<Output = ()>,
+) -> bool {
+    tokio::pin!(reply);
+    let start = tokio::select! {
+        biased;
+        at = signal => at,
+        () = &mut reply => return false,
+    };
+    tokio::time::timeout_at(start + Duration::from_millis(100), reply)
+        .await
+        .is_err()
+}
+
+#[tokio::test]
+async fn application_resume_requires_progress_and_retries_unchanged_ticks() {
+    let mut samples = [10, 10, 11].into_iter();
+    let mut last = None;
+    timeout(
+        Duration::from_secs(2),
+        poll_progress(
+            10,
+            || std::future::ready(samples.next().unwrap()),
+            &mut last,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(last, Some(11));
+    let stalled = timeout(
+        Duration::from_millis(20),
+        poll_progress(10, || std::future::ready(10), &mut last),
+    )
+    .await;
+    assert!(stalled.is_err());
+    assert_eq!(last, Some(10));
+}
+
+#[tokio::test]
+async fn application_stall_deadline_excludes_time_waiting_for_signal() {
+    let signal = async {
+        sleep(Duration::from_millis(120)).await;
+        tokio::time::Instant::now()
+    };
+    let replied = async {
+        sleep(Duration::from_millis(150)).await;
+    };
+    assert!(!missed_response(signal, replied).await);
+    assert!(
+        missed_response(
+            async { tokio::time::Instant::now() },
+            std::future::pending()
+        )
+        .await
+    );
 }
