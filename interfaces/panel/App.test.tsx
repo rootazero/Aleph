@@ -31387,7 +31387,7 @@ for (const width of [390, 1320]) test(`catalog application exact history and ret
   expect(app.shows("Loan summary 2")).toBe(false);
   const change = (kind: string, session_instance: string) => app.host.send("aleph.event", { topic: "workbench.changed", data: { kind, session_key: "s-1", session_instance } });
   await change("design_review", "one");
-  await change("application", "other");
+  await change("application", "");
   expect(reads()).toHaveLength(4);
   await change("application", "one");
   await app.waitFor("Loan summary 1");
@@ -31447,14 +31447,16 @@ test("catalog application accepts history instance only when list agrees or omit
   let mismatch = true;
   const app = await openChat(applicationChat(true, {
     "chat.history": () => ({ session_key: "s-1", session_instance: "new", messages: [{ role: "assistant", content: "Earlier answer" }], total: 1 }),
-    "workbench.list": () => ({ keys: [], session_instance: mismatch ? "old" : undefined }),
+    "workbench.list": () => ({ keys: [{ session: "s-1", kind: "surface", id: mismatch ? "old-form" : "new-form" }], session_instance: mismatch ? "old" : undefined }),
     "workbench.application": () => ({ session_instance: "new", items: [] }),
   }), { platform: "web", width: 1320, reducedMotion: true });
   await openChatView(app, "Forms");
   await app.waitFor("Refresh catalog");
   expect(app.shows("Simulated applications")).toBe(false);
+  expect(app.shows("old-form")).toBe(false);
   mismatch = false;
   await app.press("Refresh catalog");
+  await app.waitFor("new-form");
   await app.press("Simulated applications");
   await app.waitFor("No applications available");
   expect(rpcParams(app, "workbench.application")).toEqual([{ action: "summary", session: "s-1", instance: "new" }]);
@@ -31479,4 +31481,137 @@ test("catalog application loses access when Forms is revoked", async () => {
   await app.waitFor("protected summary", { state: "gone" });
   expect(app.shows("Simulated applications")).toBe(false);
   expect(rpcParams(app, "workbench.application")).toHaveLength(1);
+});
+
+async function applicationRace() {
+  const history = deferredReply<void>(), directory = deferredReply<void>(), summary = deferredReply<void>();
+  let instance = "one", reads = 0, pendingHistory = false, pendingDirectory = false;
+  const app = await openChat(applicationChat(true, {
+    "chat.history": async () => {
+      if (pendingHistory) await history.wait();
+      return { session_key: "s-1", session_instance: instance, messages: [{ role: "assistant", content: "Earlier answer" }], total: 1 };
+    },
+    "workbench.list": async () => {
+      if (pendingDirectory) await directory.wait();
+      return { session_instance: instance, keys: [{ session: "s-1", kind: "surface", id: `form-${instance}` }] };
+    },
+    "workbench.application": async params => {
+      const count = ++reads, owner = (params as { instance: string }).instance;
+      if (count === 2) await summary.wait();
+      return { session_instance: owner, items: [{ key: { session: "s-1", kind: "application", id: "loan" },
+        revision: "1", summary: `summary-${owner}-${count}`, runnable: true }] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  const change = (session_instance = instance) => app.host.send("aleph.event", { topic: "workbench.changed",
+    data: { kind: "application", session_key: "s-1", session_instance } });
+  const rebuild = () => {
+    instance = "two";
+    pendingHistory = pendingDirectory = true;
+    return app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+  };
+  await openChatView(app, "Forms");
+  await app.waitFor("form-one");
+  return { app, history, directory, summary, change, rebuild, reads: () => reads };
+}
+
+for (const scenario of ["rebuild", "background", "overlap"]) test(`catalog application pending summary during ${scenario}`, async () => {
+  const { app, history, directory, summary, change, rebuild, reads } = await applicationRace();
+  await app.press("Simulated applications");
+  await app.waitFor("summary-one-1");
+  await change();
+  await app.waitUntil(summary.hasStarted);
+  if (scenario === "rebuild") {
+    await rebuild();
+    await app.waitUntil(history.hasStarted);
+    await change();
+    summary.resolve();
+    await app.waitFor("Refresh catalog");
+    expect(app.shows("summary-one-2")).toBe(false);
+    expect(app.shows("form-one")).toBe(false);
+    history.resolve();
+    await app.waitUntil(directory.hasStarted);
+    directory.resolve();
+    await app.waitFor("form-two");
+    expect(reads()).toBe(2);
+    await app.press("Simulated applications");
+    await app.waitFor("summary-two-3");
+  } else {
+    if (scenario === "background") {
+      await app.host.send("aleph.chat.foreground", false);
+      await app.host.send("aleph.chat.foreground", true);
+      await app.waitFor("form-one");
+      await app.press("Simulated applications");
+    } else await change();
+    await app.waitFor("summary-one-3");
+    summary.resolve();
+    await app.waitFor("summary-one-3");
+    expect(app.shows("summary-one-2")).toBe(false);
+  }
+  expect(reads()).toBe(3);
+  await change();
+  await app.waitFor(`summary-${scenario === "rebuild" ? "two" : "one"}-4`);
+  expect(reads()).toBe(4);
+});
+
+test("catalog application different instance invalidates visible summary without trusting event", async () => {
+  const { app, change, reads } = await applicationRace();
+  await app.press("Simulated applications");
+  await app.waitFor("summary-one-1");
+  await change("two");
+  await app.waitFor("Refresh catalog");
+  await app.waitFor("Catalog unavailable. Check your connection and permissions.");
+  expect(app.shows("summary-one-1")).toBe(false);
+  expect(app.shows("form-one")).toBe(false);
+  expect(app.shows("Simulated applications")).toBe(false);
+  expect(reads()).toBe(1);
+  expect(rpcParams(app, "workbench.list")).toHaveLength(2);
+});
+
+test("catalog application removes form buttons while rechecking replacement", async () => {
+  const { app, history, directory, rebuild } = await applicationRace();
+  await rebuild();
+  await app.waitUntil(history.hasStarted);
+  history.resolve();
+  await app.waitUntil(directory.hasStarted);
+  expect(app.shows("form-one")).toBe(false);
+  directory.resolve();
+  await app.waitFor("form-two");
+});
+
+test("catalog application keeps legacy forms usable without instance during manual refresh", async () => {
+  const gate = deferredReply<void>();
+  let calls = 0;
+  const app = await openChat(applicationChat(false, {
+    "workbench.list": async () => {
+      if (++calls === 2) await gate.wait();
+      return { keys: [{ session: "s-1", kind: "surface", id: "legacy-form" }] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Forms");
+  await app.waitFor("legacy-form");
+  await app.press("Refresh catalog");
+  await app.waitUntil(gate.hasStarted);
+  expect(app.shows("legacy-form")).toBe(true);
+  gate.resolve();
+  await app.press("legacy-form");
+  await app.waitUntil(() => rpcParams(app, "workbench.get").length === 1);
+  expect(rpcParams(app, "workbench.application")).toEqual([]);
+});
+
+test("catalog application replacement with no history instance uses fresh directory only", async () => {
+  let instance = "one";
+  const app = await openChat(applicationChat(true, {
+    "workbench.list": () => ({ session_instance: instance, keys: [{ session: "s-1", kind: "surface", id: `form-${instance}` }] }),
+    "workbench.application": () => ({ session_instance: instance, items: [] }),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Forms");
+  await app.press("Simulated applications");
+  await app.waitFor("No applications available");
+  instance = "three";
+  await app.host.send("aleph.event", { topic: "workbench.changed", data: { kind: "application", session_key: "s-1", session_instance: "two" } });
+  await app.waitFor("form-three");
+  expect(rpcParams(app, "workbench.application")).toHaveLength(1);
+  await app.press("Simulated applications");
+  await app.waitFor("No applications available");
+  expect(rpcParams(app, "workbench.application").map(p => p.instance)).toEqual(["one", "three"]);
 });

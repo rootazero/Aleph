@@ -1003,6 +1003,7 @@ export function Chat(props: {
 
   // A child read starts while the workbench still belongs to its parent.
   const chatInstance = signal<{ key: string; instance?: string; sheetInstance?: string; grant: string | null } | null>(null);
+  const applicationHistoryStale = signal(false);
   function retainSheetInstance(sheetInstance: string) {
     const chat = chatInstance();
     if (!chat || chat.key !== sessionKey() || chat.instance !== undefined) return;
@@ -1163,7 +1164,7 @@ export function Chat(props: {
         sheetInstance: read.history.session_instance === undefined && historyReady() && !recovering() &&
           previousChat?.key === key && read.grant && previousChat.grant === read.grant ? previousChat.sheetInstance : undefined };
       if (chat.instance) discardOtherInstances(chat.instance);
-      chatInstance.set(chat);
+      batch(() => { chatInstance.set(chat); applicationHistoryStale.set(false); });
       reviewHistory.set(read.reviewGrant && read.history.session_instance && read.reviewGrant === reviewGrant(key)
         ? { grant: read.reviewGrant, instance: read.history.session_instance } : null);
       latestHistoryRead = optionRequest;
@@ -1530,6 +1531,7 @@ export function Chat(props: {
   sdk.on("sessions.changed", ({ topic, data }) => {
     if (topic === "sessions.changed" && (data as { session_key?: string } | null)?.session_key === sessionKey()) {
       workflowRevision.update(n => n + 1);
+      if (sdk.connection().workspace_apps_v1) applicationHistoryStale.set(true);
       void load();
     }
   });
@@ -4382,7 +4384,7 @@ export function Chat(props: {
         context: () => contextPanel(),
         catalog: () => <CatalogPanel applicationSession={() => {
           const chat = chatInstance();
-          return sessionReady() && !historyFailed() && !recovering() && visibleWorkspace() === "catalog" &&
+          return sessionReady() && !applicationHistoryStale() && !historyFailed() && !recovering() && visibleWorkspace() === "catalog" &&
             workbench.available("catalog") && chat?.key === sessionKey() ? chat : null;
         }} timeFeedback={instance => sourceFeedback("trade", instance)} feedback={returnSelection} reviewInstance={reviewInstance} splitAt={diff.splitAt} openResult={workbench.openResult} setTitle={workbench.editorTitle.set} interact={workbench.interact} t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
           catalog={workbench.catalog()} project={workbench.scope()?.project}

@@ -168,10 +168,11 @@ export function CatalogPanel(props: PanelProps) {
   const browsing = computed(() => application() !== null);
   const directory = signal<{ grant: string; instance: string } | null>(null);
   const update = signal(0);
+  // null keeps legacy forms available. undefined waits for authoritative chat history.
   const grant = computed(() => {
     if (props.id || connection !== sdk.connectionScope() || !applicationsAvailable(sdk)) return null;
     const chat = props.applicationSession();
-    if (!chat || chat.key !== session) return null;
+    if (!chat || chat.key !== session) return undefined;
     const { subject, endpoint } = sdk.connection();
     return JSON.stringify([endpoint, subject, props.project, sdk.workspaceGeneration(), sdk.catalogGrantGeneration(), session, chat.instance]);
   });
@@ -180,19 +181,26 @@ export function CatalogPanel(props: PanelProps) {
     return entry && entry.grant === grant() ? { session, instance: entry.instance } : null;
   };
   let request = 0;
+  let revokedInstance: string | undefined;
   cleanup(() => { ++request; });
   async function list(owner = grant()) {
     const read = ++request;
     directory.set(null);
+    if (owner === undefined) return;
     try {
       const result = await sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }) as { keys: Key[]; session_instance?: string };
       if (read !== request || grant() !== owner) return;
-      keys.set(result.keys.filter(k => k.kind === "surface" && k.session === session));
-      message.set(keys().length ? { key: "chat.panel.catalog_open", args: undefined } : { key: "chat.panel.catalog_start", args: undefined });
-      if (!owner) return;
       const history = props.applicationSession()?.instance;
       const instance = result.session_instance === undefined ? history : result.session_instance;
-      if (validApplicationInstance(instance) && (history === undefined || history === instance)) {
+      if ((validApplicationInstance(history) && validApplicationInstance(result.session_instance) && history !== result.session_instance) ||
+          (revokedInstance && instance === revokedInstance)) {
+        keys.set([]);
+        message.set({ key: "chat.panel.catalog_unavailable", args: undefined });
+        return;
+      }
+      keys.set(result.keys.filter(k => k.kind === "surface" && k.session === session));
+      message.set(keys().length ? { key: "chat.panel.catalog_open", args: undefined } : { key: "chat.panel.catalog_start", args: undefined });
+      if (owner && validApplicationInstance(instance) && (history === undefined || history === instance)) {
         directory.set({ grant: owner, instance });
       }
     } catch {
@@ -201,21 +209,31 @@ export function CatalogPanel(props: PanelProps) {
       message.set({ key: "chat.panel.catalog_unavailable", args: undefined });
     }
   }
+  function resetDirectory(owner: ReturnType<typeof grant>, id = props.id) {
+    application.set(null);
+    keys.set([]);
+    message.set({ key: "chat.panel.catalog_loading", args: undefined });
+    if (!id && sdk.active() && connection === sdk.connectionScope()) void list(owner);
+    else ++request;
+  }
   effect(() => {
     const owner = grant(), id = props.id;
-    untracked(() => {
-      application.set(null);
-      if (!id && sdk.active() && connection === sdk.connectionScope()) void list(owner);
-      else ++request;
-    });
+    untracked(() => resetDirectory(owner, id));
   });
   effect(() => {
     const owner = context();
     if (!browsing() || !owner) return;
     return sdk.on("workbench.changed", ({ topic, data }) => {
       const event = data as { kind?: string; session_key?: string; session_instance?: string };
-      if (topic === "workbench.changed" && event?.kind === "application" && event.session_key === session &&
-          event.session_instance === owner.instance) update.update(value => value + 1);
+      if (topic !== "workbench.changed" || event?.kind !== "application" || event.session_key !== session ||
+          !validApplicationInstance(event.session_instance) || context()?.instance !== owner.instance) return;
+      if (event.session_instance === owner.instance) {
+        update.update(value => value + 1);
+        return;
+      }
+      // A replacement notification revokes the old instance. Only a fresh directory can authorize the next one.
+      revokedInstance = owner.instance;
+      resetDirectory(grant());
     });
   });
   return <If when={browsing() && context()} else={<Scroll scrollbar class="flex-1 min-h-0" onScroll={({ offset }) => { if (offset.y) props.interact?.(); }}><View class="gap-2 p-2">
