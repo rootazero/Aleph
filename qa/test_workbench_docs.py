@@ -1,4 +1,5 @@
 """Check Core's workspace projection against actual Panel renderers and reference links."""
+import json
 import re
 import unittest
 from pathlib import Path
@@ -91,6 +92,16 @@ class WorkbenchDocs(unittest.TestCase):
                 with self.subTest(ordinary=ordinary):
                     guide.write_text(f'{ordinary}\n## 三稿评审\n')
                     self.check_link(f'{guide}#三稿评审')
+
+    def test_application_directory_request(self):
+        guide = (REFERENCE / 'INTELLIGENT_UI_APPLICATIONS.md').read_text()
+        paragraph = next((p for p in guide.split('\n\n') if '`workbench.list`' in p), '')
+        example = re.search(r'`workbench\.list`[^。]*?`(\{[^`]+\})`', paragraph)
+        self.assertIsNotNone(example, 'Missing workbench.list directory request example')
+        params = json.loads(example[1])
+        self.assertTrue(params['session'].strip())
+        self.assertEqual(params['presentation'], 'editor')
+        self.assertRegex(paragraph, r'`session_instance`.*workbench\.application.*`instance`')
 
     def test_workbench_entry(self):
         locator = (REFERENCE / 'FEATURE_LOCATOR.md').read_text()

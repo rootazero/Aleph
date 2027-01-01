@@ -18,7 +18,8 @@
 - 请助手在获准的实时主轮次发布。模型通过 [workspace_document](../../src/builtin_tools/workbench.rs) 使用 `publish_application`，提交 `key`（`session`、`kind: "application"`、`id`）、`request_id`、十进制字符串 `base_revision` 和 [bundle](../../shared/protocol/src/workbench/application.rs)。入口为 `index.html`，只收声明的 HTML、CSS、JavaScript 文本，最多 64 个文件，解码后合计至多 2 MiB。摘要至多 2048 字节，输入至多 32 项，来源至多 8 个，限显式选列的 `simulation` 只读快照。
 - [Core](../../src/gateway/handlers/workbench.rs) 从原轮次取得项目、会话实例和有效连接的目录授权，核对会话控制权和来源，在提交事务内复核。切换模式无法授予权限。[存储](../../src/workbench/store/application.rs)按项目、会话、实例、应用分开追加不可变版本。新建以 `"0"` 为基版，更新必须匹配实际头版本，过期则冲突。相同请求重放仍要授权，只返回原 `key`、`revision`、`request_id` 和 `session_instance`。
 - 新写入才发 `workbench.changed`，仅带 `kind: "application"`、`session_key`、`session_instance`。入队和写出复核资格，收到提示后重新查询。通知不带应用标识、版本、摘要或包，也不能为新实例授权。
-- 从 `workbench.list` 获取 `session_instance`。[workbench.application](../../src/gateway/handlers/workbench/application.rs) 每次按 `session` 和 `instance` 重新核权，只有两个读取动作。`summary` 不带键时按标识升序列实际头，续页传 `after`。带 `key` 和 `revision` 时精确读一版。`versions` 带 `key` 按修订倒序读取，续页传 `before`。每页最多 16 条可见摘要。若实际头的来源失效，目录不把仍可访问的旧版提升为头。
+- 调用 `workbench.list` 时传入 `{"session":"s-1","presentation":"editor"}`，其中 `s-1` 替换为当前会话标识。普通列表只返回键数组。请从编辑器目录响应中读取 `session_instance`，将其作为 [workbench.application](../../src/gateway/handlers/workbench/application.rs) 的 `instance` 传入，并沿用同一 `session`。
+- `workbench.application` 每次按 `session` 和 `instance` 重新核权，只有两个读取动作。`summary` 不带键时按标识升序列实际头，续页传 `after`。带 `key` 和 `revision` 时精确读一版。`versions` 带 `key` 按修订倒序读取，续页传 `before`。每页最多 16 条可见摘要。若实际头的来源失效，目录不把仍可访问的旧版提升为头。
 
 ## 连接与内容边界
 
