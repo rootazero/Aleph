@@ -203,21 +203,28 @@ impl Store {
                 visit(key, revision)?;
             }
             SummaryQuery::Heads(after) => {
-                if let Some(id) = after {
-                    check_id(id)?;
-                }
+                // A synthetic first-page bound could hide malformed keys before validation.
                 // Choose the actual head before checking visibility. Never promote an older row.
-                let mut stmt = tx.prepare(
-                    "SELECT app_id,MAX(revision) FROM application_versions
-                    WHERE session=? AND scope=? AND instance=? AND app_id>?
-                    GROUP BY app_id ORDER BY app_id",
-                )?;
-                let mut rows = stmt.query(params![
-                    access.session,
-                    scope,
-                    instance,
-                    after.unwrap_or("")
-                ])?;
+                let mut stmt;
+                let mut rows = match after {
+                    Some(id) => {
+                        check_id(id)?;
+                        stmt = tx.prepare(
+                            "SELECT app_id,MAX(revision) FROM application_versions
+                             WHERE session=? AND scope=? AND instance=? AND app_id>?
+                             GROUP BY app_id ORDER BY app_id",
+                        )?;
+                        stmt.query(params![access.session, scope, instance, id])?
+                    }
+                    None => {
+                        stmt = tx.prepare(
+                            "SELECT app_id,MAX(revision) FROM application_versions
+                             WHERE session=? AND scope=? AND instance=?
+                             GROUP BY app_id ORDER BY app_id",
+                        )?;
+                        stmt.query(params![access.session, scope, instance])?
+                    }
+                };
                 while let Some(row) = rows.next()? {
                     let key = ResourceKey {
                         session: access.session.clone(),
@@ -231,18 +238,27 @@ impl Store {
                 }
             }
             SummaryQuery::Versions(key, before) => {
-                let ceiling = match before {
+                let mut stmt;
+                let mut rows = match before {
                     Some(Revision(0)) => return Err(WorkbenchError::Invalid),
-                    Some(at) => number(at)? - 1,
-                    None => i64::MAX,
+                    Some(at) => {
+                        let cursor = number(at)?;
+                        stmt = tx.prepare(
+                            "SELECT revision FROM application_versions
+                             WHERE session=? AND scope=? AND instance=? AND app_id=? AND revision<?
+                             ORDER BY revision DESC",
+                        )?;
+                        stmt.query(params![access.session, scope, instance, key.id, cursor])?
+                    }
+                    None => {
+                        stmt = tx.prepare(
+                            "SELECT revision FROM application_versions
+                             WHERE session=? AND scope=? AND instance=? AND app_id=?
+                             ORDER BY revision DESC",
+                        )?;
+                        stmt.query(params![access.session, scope, instance, key.id])?
+                    }
                 };
-                let mut stmt = tx.prepare(
-                    "SELECT revision FROM application_versions
-                    WHERE session=? AND scope=? AND instance=? AND app_id=? AND revision<=?
-                    ORDER BY revision DESC",
-                )?;
-                let mut rows =
-                    stmt.query(params![access.session, scope, instance, key.id, ceiling])?;
                 while let Some(row) = rows.next()? {
                     if !visit(key, Revision(row.get::<_, i64>(0)? as u64))? {
                         break;

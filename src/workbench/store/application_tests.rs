@@ -857,3 +857,37 @@ fn application_summary_rechecks_sources_before_paging() {
     store.db.execute_batch("DELETE FROM documents").unwrap();
     hidden(&store);
 }
+
+#[test]
+fn application_summary_first_page_rejects_empty_app_id() {
+    let mut store = Store::open(":memory:").unwrap();
+    commit(&mut store, 0, "first", ApplicationChange::Publish(bundle())).unwrap();
+    store
+        .db
+        .execute("UPDATE application_versions SET app_id=''", [])
+        .unwrap();
+    let result = store.app_summaries(&access(), "live", remote(), Heads(None), || Ok(()));
+    assert!(matches!(result, Err(WorkbenchError::Invalid)), "{result:?}");
+}
+
+#[test]
+fn application_summary_first_page_rejects_text_revision() {
+    let mut store = Store::open(":memory:").unwrap();
+    commit(&mut store, 0, "first", ApplicationChange::Publish(bundle())).unwrap();
+    store
+        .db
+        .execute("UPDATE application_versions SET revision='broken'", [])
+        .unwrap();
+    let result = store.app_summaries(&access(), "live", remote(), Versions(&key(), None), || {
+        Ok(())
+    });
+    assert!(
+        matches!(
+            result,
+            Err(WorkbenchError::Database(
+                rusqlite::Error::InvalidColumnType(..)
+            ))
+        ),
+        "{result:?}"
+    );
+}
