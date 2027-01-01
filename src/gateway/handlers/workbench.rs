@@ -1777,6 +1777,11 @@ async fn execute(
         Vec::new()
     };
     let access_project = access.project.clone();
+    // Task locals do not propagate into the blocking store transaction.
+    #[cfg(all(test, any(unix, windows)))]
+    let before_application_pin = application::BEFORE_APPLICATION_PIN
+        .try_with(Clone::clone)
+        .ok();
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
         lease
@@ -1800,6 +1805,8 @@ async fn execute(
                 };
                 let current = || {
                     // Wait only for authority on this blocking worker, never replay a document call.
+                    #[cfg(all(test, any(unix, windows)))]
+                    let mut before_application_pin = before_application_pin.as_ref();
                     let mut backoff_ms = EFFECT_BACKOFF_MS.into_iter();
                     loop {
                         lease.validate().map_err(unavailable)?;
@@ -1821,6 +1828,14 @@ async fn execute(
                                 std::slice::from_ref(&expected.origin)
                             }
                         };
+                        // Retire only after selecting the live origin, before either pin.
+                        #[cfg(all(test, any(unix, windows)))]
+                        if let Some(arrived) = before_application_pin.take() {
+                            let (resume, wait) = std::sync::mpsc::channel();
+                            arrived.send(resume).expect("application test stopped early");
+                            wait.recv_timeout(std::time::Duration::from_secs(10))
+                                .expect("application test did not release the worker");
+                        }
                         let mut busy = false;
                         for candidate in candidates {
                             match candidate.try_effect_guard() {

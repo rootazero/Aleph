@@ -479,9 +479,212 @@ async fn application_handler_requires_live_instance_grant_and_session_control() 
         read(peer.clone(), true, mixed).await.error.unwrap().code,
         INVALID_PARAMS
     );
+    let bus = Arc::new(crate::gateway::event_bus::GatewayEventBus::new());
+    crate::gateway::event_emitter::team_fanout::set_team_event_bus(bus.clone());
+    // Retire the first turn on a fresh write, then the second on a receipt replay.
+    for seed in [false, true] {
+        Box::pin(final_pin::publish_turn(
+            &dir,
+            sessions.clone(),
+            &key,
+            peer.clone(),
+            &instance,
+            &bus,
+            seed,
+        ))
+        .await;
+        let result = final_pin::race(read(peer.clone(), true, params.clone()), || {})
+            .await
+            .result
+            .unwrap();
+        if !seed {
+            assert_eq!(result, json!({"session_instance":instance,"items":[]}));
+            continue;
+        }
+        assert_eq!(result["items"].as_array().unwrap().len(), 1);
+        assert_eq!(result["items"][0]["summary"], "Private chart");
+        assert_eq!(result["items"][0]["revision"], "1");
+        let stale = workbench_test_origin_with_features("stale", features.clone()).await;
+        assert_eq!(
+            final_pin::race(read(stale.clone(), true, params.clone()), || {})
+                .await
+                .result
+                .as_ref(),
+            Some(&result)
+        );
+        let denied = final_pin::race(read(stale.clone(), true, params.clone()), || {
+            stale.disconnected.cancel()
+        })
+        .await;
+        assert_eq!(
+            json!(denied),
+            json!(visibility::not_found_response(Some(json!(1))))
+        );
+        assert_eq!(
+            read(peer.clone(), true, params.clone()).await.result,
+            Some(result)
+        );
+    }
     sessions
         .set_state(&key, SessionState::Stopped)
         .await
         .unwrap();
     assert!(read(peer, true, params).await.is_error());
+}
+
+#[cfg(all(test, any(unix, windows)))]
+pub(super) use final_pin::BEFORE_APPLICATION_PIN;
+
+#[cfg(all(test, any(unix, windows)))]
+mod final_pin {
+    use super::*;
+    use crate::gateway::{
+        agent_instance::AgentRegistry,
+        busy_queue::{with_paired_shell_worker_fixture, PanelShellOwners},
+        caller_identity::with_verified_caller_identity,
+        event_bus::GatewayEventBus,
+        execution_engine::{LiveUserTurn, RunRequest},
+        handlers::agent::accept_chat_message,
+        security::store::OWNER_USER_ID,
+        server::connection::dispatch::PANEL_SHELL_ORIGIN,
+    };
+    use crate::tools::turn_context::{TurnContext, TURN_CONTEXT, USER_GRANT};
+    use std::{future::Future, sync::mpsc, time::Duration};
+
+    tokio::task_local! {
+        pub(crate) static BEFORE_APPLICATION_PIN: tokio::sync::mpsc::UnboundedSender<mpsc::Sender<()>>;
+    }
+
+    pub(super) async fn race<F: Future>(call: F, retire: impl FnOnce()) -> F::Output {
+        let (arrived, mut worker) = tokio::sync::mpsc::unbounded_channel();
+        let pending = BEFORE_APPLICATION_PIN.scope(arrived, Box::pin(call));
+        let release = async {
+            let resume = worker
+                .recv()
+                .await
+                .expect("application missed the final pin");
+            retire();
+            resume.send(()).expect("application worker stopped early");
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(pending, release)
+        })
+        .await
+        .expect("application final pin timed out");
+        result
+    }
+
+    // Keep nested task-local futures off the default Windows test stack.
+    #[inline(never)]
+    fn boxed<F: Future>(build: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
+        Box::pin(build())
+    }
+
+    pub(super) async fn publish_turn(
+        dir: &tempfile::TempDir,
+        sessions: Arc<dyn SessionStore>,
+        key: &SessionKey,
+        peer: PanelShellOrigin,
+        instance: &str,
+        bus: &GatewayEventBus,
+        seed: bool,
+    ) {
+        let owners = PanelShellOwners {
+            config: Arc::new(tokio::sync::RwLock::new(crate::Config::default())),
+            agents: Arc::new(AgentRegistry::new()),
+            agent_manager: Arc::new(crate::AgentManager::new(
+                dir.path().join("aleph.toml"),
+                dir.path().join("workspaces"),
+                dir.path().join("agents"),
+                dir.path().join("trash"),
+            )),
+            sessions: sessions.clone(),
+            sandbox: Arc::new(crate::sandbox::NoopSandbox),
+        };
+        let request = RunRequest {
+            run_id: uuid::Uuid::new_v4().to_string(),
+            input: "hello".into(),
+            session_key: key.clone(),
+            timeout_secs: None,
+            metadata: Default::default(),
+            attachments: vec![],
+            pending_media: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+            workspace_override: None,
+            max_iterations_override: None,
+            model_override: None,
+            telecom_public: None,
+            telecom_authority: None,
+        };
+        let check = boxed(|| async {
+            let (meta, witness) = prepare_catalog_session(
+                sessions.as_ref(),
+                &request,
+                None,
+                sessions.get_or_create(key),
+            )
+            .await
+            .unwrap();
+            let message = accept_chat_message(&request, &meta, None, None)
+                .unwrap()
+                .bind_workbench_catalog(witness);
+            let context = TurnContext {
+                session_key: key.clone(),
+                run_id: request.run_id.clone(),
+                channel_id: String::new(),
+                conversation_id: String::new(),
+                caller_role: Some("operator".into()),
+                channel_tool_permissions: None,
+                unattended: false,
+                plan_gate: None,
+                side_question: false,
+                telecom_authority: None,
+            };
+            let run = boxed(|| async {
+                let live = LiveUserTurn::bind(&request).unwrap();
+                let grant = LiveUserTurn::grant(&request).unwrap();
+                let calls = boxed(|| async {
+                    let publish = || agent(sessions.clone(), publication(&key.to_key_string()));
+                    let mut events = bus.subscribe();
+                    if seed {
+                        let receipt = race(publish(), || {}).await.unwrap();
+                        assert_eq!(receipt["revision"], "1");
+                        assert_eq!(receipt["session_instance"], instance);
+                        let event: Value =
+                            serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+                        assert_eq!(event["topic"], "workbench.changed");
+                        assert_eq!(
+                            event["data"],
+                            json!({"kind":"application","session_key":key.to_key_string(),"session_instance":instance})
+                        );
+                        assert_eq!(race(publish(), || {}).await.unwrap(), receipt);
+                    }
+                    assert!(matches!(
+                        race(publish(), || drop(live)).await,
+                        Err(Error::Denied)
+                    ));
+                    assert!(matches!(
+                        events.try_recv(),
+                        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+                    ));
+                });
+                TURN_CONTEXT
+                    .scope(context, USER_GRANT.scope(Some(grant), calls))
+                    .await;
+            });
+            with_paired_shell_worker_fixture(&request, owners, message.scope(run)).await;
+        });
+        let user = OWNER_USER_ID.to_owned();
+        with_verified_caller_identity(
+            Some("operator".into()),
+            Some(user.clone()),
+            false,
+            None,
+            Some(user),
+            crate::scope::with_scope(
+                Some(crate::scope::ScopeAttribution::personal(OWNER_USER_ID)),
+                PANEL_SHELL_ORIGIN.scope(Some(peer), check),
+            ),
+        )
+        .await;
+    }
 }
