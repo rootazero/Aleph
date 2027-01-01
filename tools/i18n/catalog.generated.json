@@ -1959,6 +1959,10 @@
     },
     "chat.panel.review_cancel_composition": {},
     "chat.panel.review_cancel_rule": {},
+    "chat.panel.review_canvas": {
+      "id": "string",
+      "revision": "string"
+    },
     "chat.panel.review_choose": {},
     "chat.panel.review_choose_input": {
       "id": "string"
@@ -1979,6 +1983,11 @@
     "chat.panel.review_do_adopt": {},
     "chat.panel.review_do_discard": {},
     "chat.panel.review_do_keep": {},
+    "chat.panel.review_draft": {
+      "number": "string",
+      "revision": "string",
+      "title": "string"
+    },
     "chat.panel.review_element": {
       "id": "string"
     },
@@ -2004,6 +2013,10 @@
     "chat.panel.review_option": {
       "number": "string"
     },
+    "chat.panel.review_option_version": {
+      "revision": "string",
+      "title": "string"
+    },
     "chat.panel.review_pending": {},
     "chat.panel.review_position": {
       "origin": "string"
@@ -2025,6 +2038,27 @@
     "chat.panel.review_rule_unavailable": {},
     "chat.panel.review_save_composition": {},
     "chat.panel.review_save_rule": {},
+    "chat.panel.review_selected_draft": {
+      "number": "string",
+      "order": "string",
+      "revision": "string",
+      "title": "string"
+    },
+    "chat.panel.review_selected_input": {
+      "id": "string"
+    },
+    "chat.panel.review_selected_result": {
+      "id": "string"
+    },
+    "chat.panel.review_shape_position": {
+      "id": "string",
+      "x": "string",
+      "y": "string"
+    },
+    "chat.panel.review_shape_text": {
+      "id": "string",
+      "text": "string"
+    },
     "chat.panel.review_shapes": {},
     "chat.panel.review_show": {},
     "chat.panel.review_toggle": {},
@@ -6542,6 +6576,10 @@
       "revision": "string"
     },
     "workbench.panel.activity": {},
+    "workbench.panel.application_tab": {
+      "id": "string",
+      "revision": "string"
+    },
     "workbench.panel.approvals": {},
     "workbench.panel.attach": {},
     "workbench.panel.attach_a_screenshot_of_the_current_page_to_this_conversation": {},

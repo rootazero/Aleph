@@ -55,6 +55,7 @@
     "cannot_open_this_resource": "Cannot open this resource",
     "open_view_id": "Open {view} · {id}",
     "close_workspace": "Close workspace",
+    "application_tab": "{id} · Version {revision}",
     "retry": "Retry",
     "search_workspace": "Search workspace",
     "choose_workspace": "Open",

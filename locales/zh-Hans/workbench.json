@@ -55,6 +55,7 @@
     "cannot_open_this_resource": "无法打开此资源",
     "open_view_id": "打开{view} · {id}",
     "close_workspace": "关闭工作区",
+    "application_tab": "{id} · 版本 {revision}",
     "retry": "重试",
     "search_workspace": "搜索工作区",
     "choose_workspace": "打开",

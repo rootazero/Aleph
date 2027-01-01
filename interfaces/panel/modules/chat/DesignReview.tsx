@@ -457,6 +457,12 @@ export function DesignReview(props: {
   if (pending()) failed.set(true);
   else void load();
 
+  function draftLabel(row: Draft, index: number) {
+    const order = selected().indexOf(row);
+    const args = { number: String(index + 1), revision: row.revision, title: row.title.slice(0, 24) };
+    return order < 0 ? props.t("chat.panel.review_draft", args)
+      : props.t("chat.panel.review_selected_draft", { ...args, order: String(order + 1) });
+  }
   function toggle(row: Draft) {
     if (!active() || busy() || !drafts().includes(row)) return;
     if (selected().includes(row)) selected.set(selected().filter(item => item !== row));
@@ -549,7 +555,7 @@ export function DesignReview(props: {
         <Text>{props.t("chat.panel.review_choose")}</Text>
         <Each of={drafts()}>{(row, i) => <View class="gap-1">
           <PanelAction disabled={selected().length === 8 && !selected().includes(row())} onPress={() => toggle(row())}
-            label={`${selected().includes(row()) ? `✓ ${selected().indexOf(row()) + 1} · ` : ""}#${i() + 1} · v${row().revision} · ${row().title.slice(0, 24)}`} />
+            label={draftLabel(row(), i())} />
           <If when={row().title.length > 24}><Text>{row().title}</Text></If>
         </View>}</Each>
         <PanelAction tone="primary" disabled={selected().length < 2} label={props.t("chat.panel.review_create")} onPress={create} />
@@ -578,7 +584,7 @@ export function DesignReview(props: {
       <If when={preview() || demo()}><PanelSection>
         <If when={preview()}>{option => <View class="gap-2">
           <If when={option().source}>{source => <View class="gap-1">
-            <Text>{`v${source().revision} · ${option().title}`}</Text>
+            <Text>{props.t("chat.panel.review_option_version", { revision: source().revision, title: option().title ?? "" })}</Text>
             <Text>{decision()}</Text>
           </View>}</If>
           <If when={option().source ? null : page()?.derived}>{derived =>
@@ -597,7 +603,7 @@ export function DesignReview(props: {
             cancel={() => configuring.set(null)} save={rule => saveInteraction(draft(), rule)} />}</If>
         <If when={writable() ? composition() : null}>{picks => <View class="gap-2">
           <Text>{props.t("chat.panel.review_compose_help")}</Text>
-          <Text>{`${current()!.source.canvas_id} · v${current()!.source.revision}`}</Text>
+          <Text>{props.t("chat.panel.review_canvas", { id: current()!.source.canvas_id, revision: current()!.source.revision })}</Text>
           <CombinedOrigins t={props.t} options={page()!.options} composition={picks()} />
           <If when={current()?.interaction && current()?.decision !== "discard"}>
             <PanelAction label={props.t("chat.panel.review_use_behavior")} onPress={() => chooseOrigin("behavior")} />

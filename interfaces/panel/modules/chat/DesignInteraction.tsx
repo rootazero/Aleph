@@ -46,7 +46,7 @@ export function DesignInteraction(props: {
     return sameInteraction(original, rule) ? null : rule;
   }
   return <View class="gap-2">
-    <Text>{`${source.canvas_id} · v${source.revision}`}</Text>
+    <Text>{props.t("chat.panel.review_canvas", { id: source.canvas_id, revision: source.revision })}</Text>
     <If when={!available}><PanelStatus message={props.t("chat.panel.review_rule_unavailable")} /></If>
     <If when={available}><View class="gap-2">
       <Text>{props.t("chat.panel.review_rule_help")}</Text>
@@ -60,12 +60,18 @@ export function DesignInteraction(props: {
         <PanelAction label={props.t("chat.panel.review_next_elements")} disabled={offset() + PAGE_SIZE >= choices.length} onPress={() => offset.set(offset() + PAGE_SIZE)} />
       </View></If>
       <Each of={choices.slice(offset(), offset() + PAGE_SIZE)}>{shape => <View class="gap-1">
-        <Text>{`${shape().id} · ${shape().text || `(${shape().x}, ${shape().y})`}`}</Text>
+        <Text>{shape().text
+          ? props.t("chat.panel.review_shape_text", { id: shape().id, text: shape().text! })
+          : props.t("chat.panel.review_shape_position", { id: shape().id, x: String(shape().x), y: String(shape().y) })}</Text>
         <If when={props.drawing.hidden(shape().id)}><Text>{props.t("chat.panel.review_rule_hidden")}</Text></If>
         <View class="flex-row flex-wrap gap-2">
-          <PanelAction label={`${input() === shape().id ? "✓ " : ""}${props.t("chat.panel.review_choose_input", { id: shape().id })}`}
+          <PanelAction label={input() === shape().id
+            ? props.t("chat.panel.review_selected_input", { id: shape().id })
+            : props.t("chat.panel.review_choose_input", { id: shape().id })}
             disabled={targets().includes(shape().id)} onPress={() => input.set(input() === shape().id ? "" : shape().id)} />
-          <PanelAction label={`${targets().includes(shape().id) ? "✓ " : ""}${props.t("chat.panel.review_choose_result", { id: shape().id })}`}
+          <PanelAction label={targets().includes(shape().id)
+            ? props.t("chat.panel.review_selected_result", { id: shape().id })
+            : props.t("chat.panel.review_choose_result", { id: shape().id })}
             disabled={input() === shape().id || !results.has(shape().id) || (targets().length === MAX_TARGETS && !targets().includes(shape().id))}
             onPress={() => toggle(shape().id)} />
         </View>

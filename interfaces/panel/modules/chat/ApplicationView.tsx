@@ -9,12 +9,16 @@ type Context = Readonly<{ session: string; instance: string }>;
 export type ApplicationSelection = Readonly<{ id: string; revision: string }>;
 type Query = { kind: "heads"; after?: string } | { kind: "versions"; id: string; before?: string }
   | ({ kind: "exact" } & ApplicationSelection);
-const actionLabels = {
-  retry: "workbench.panel.retry",
-  history: "workbench.application.history",
-  more: "workbench.application.more",
-  older: "workbench.application.older",
-} as const;
+type ActionKind = "retry" | "history" | "more" | "older";
+
+function actionLabel(t: Translator, kind: ActionKind) {
+  switch (kind) {
+    case "retry": return t("workbench.panel.retry");
+    case "history": return t("workbench.application.history");
+    case "more": return t("workbench.application.more");
+    case "older": return t("workbench.application.older");
+  }
+}
 export type Summary = ApplicationSelection & { summary: string; reason?: "remote_read_only" | "runtime_unavailable" };
 
 // Rust str::trim uses Unicode White_Space, unlike JavaScript trim.
@@ -89,7 +93,7 @@ export function ApplicationView(props: {
   const { sdk, t, Action = PanelAction } = props;
   const rows = signal<Summary[]>([]);
   const pending = signal(false);
-  const action = signal<{ kind: keyof typeof actionLabels; press(): void } | null>(null);
+  const action = signal<{ kind: ActionKind; press(): void } | null>(null);
   const back = signal<(() => void) | undefined>(undefined);
   const history = signal(false);
   let initial = props.initial;
@@ -119,7 +123,7 @@ export function ApplicationView(props: {
       current = valid;
       if (selection) back.set(() => { if (valid()) props.select(null); });
       // A retry of the same query is a new action, even within one authorization.
-      function offer(kind: keyof typeof actionLabels, query: Query) {
+      function offer(kind: ActionKind, query: Query) {
         const press = () => {
           if (action()?.press === press) void load(query);
         };
@@ -184,7 +188,7 @@ export function ApplicationView(props: {
           <PanelStatus message={props.selection() ? t("workbench.application.missing") : t("workbench.application.empty")} />
         </If>
         <If when={!action() && history() && rows().length === 1}><PanelStatus message={t("workbench.application.no_history")} /></If>
-        <If when={action()}><Action label={t(actionLabels[action()!.kind])} onPress={action()?.press} /></If>
+        <If when={action()}><Action label={actionLabel(t, action()!.kind)} onPress={action()?.press} /></If>
       </If>
     </If>
   </View></Scroll>;

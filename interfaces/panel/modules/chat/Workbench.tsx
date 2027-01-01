@@ -700,7 +700,7 @@ export function createWorkbench(ctx: Context) {
       if (key.kind !== "application") add(view, key, instance);
       else if (application && instance && available(view) && application.grant === currentGrant()) {
         result.push({ id: view, key, instance, revision: application.revision,
-          label: `${key.id} · ${ctx.t("workbench.application.version", { revision: application.revision })}` });
+          label: ctx.t("workbench.panel.application_tab", { id: key.id, revision: application.revision }) });
       }
     }
     return result;
