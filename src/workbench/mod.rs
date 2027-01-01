@@ -1,4 +1,5 @@
 //! Core-owned workbench documents. Callers supply the current authorized scope.
+pub mod application;
 pub mod catalog;
 mod catalog_access;
 pub mod composition;

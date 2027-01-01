@@ -384,3 +384,53 @@ fn application_version_requires_unique_named_fields() {
         assert!(serde_json::from_value::<AppVersion>(v).is_err(), "{path}");
     }
 }
+
+#[test]
+fn application_summary_is_strict_and_consistent() {
+    let base = json!({"key":version()["key"],"revision":"1","summary":"授权摘要","runnable":true});
+    for reason in [None, Some("remote_read_only"), Some("runtime_unavailable")] {
+        let mut wire = base.clone();
+        if let Some(reason) = reason {
+            wire["reason"] = json!(reason);
+            wire["runnable"] = json!(false);
+        }
+        let summary: AppSummary = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(summary).unwrap(), wire);
+        wire["runnable"] = json!(reason.is_some());
+        assert!(serde_json::from_value::<AppSummary>(wire).is_err());
+    }
+    let mut invalid_reason = base.clone();
+    invalid_reason["runnable"] = json!(false);
+    for reason in [
+        json!("unknown"),
+        json!({"remote_read_only":null}),
+        json!(null),
+    ] {
+        invalid_reason["reason"] = reason;
+        assert!(serde_json::from_value::<AppSummary>(invalid_reason.clone()).is_err());
+    }
+    let mut boundary = base.clone();
+    boundary["summary"] = json!("é".repeat(MAX_SUMMARY_BYTES / 2));
+    assert!(serde_json::from_value::<AppSummary>(boundary).is_ok());
+    for (field, value) in [
+        ("key", sample()["sources"][0]["key"].clone()),
+        ("key", json!(["session:1", "application", "app-1"])),
+        ("revision", json!("0")),
+        ("summary", json!(" \n")),
+        ("summary", json!("é".repeat(MAX_SUMMARY_BYTES / 2 + 1))),
+        ("reason", json!("unknown")),
+    ] {
+        let mut wire = base.clone();
+        wire[field] = value;
+        assert!(serde_json::from_value::<AppSummary>(wire).is_err());
+    }
+    for private in ["bundle", "sources", "config", "content", "snapshot"] {
+        let mut wire = base.clone();
+        wire[private] = json!("secret");
+        assert!(serde_json::from_value::<AppSummary>(wire).is_err());
+    }
+    assert!(
+        serde_json::from_value::<AppSummary>(json!([base["key"], "1", "text", true, null]))
+            .is_err()
+    );
+}

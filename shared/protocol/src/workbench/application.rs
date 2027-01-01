@@ -15,6 +15,74 @@ const MAX_INPUTS: usize = 32;
 
 type Checked<T> = Result<T, &'static str>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", try_from = "String")]
+pub enum AppSummaryReason {
+    RemoteReadOnly,
+    RuntimeUnavailable,
+}
+
+// Serde's default unit variant decoder also accepts externally tagged maps.
+impl TryFrom<String> for AppSummaryReason {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "remote_read_only" => Ok(Self::RemoteReadOnly),
+            "runtime_unavailable" => Ok(Self::RuntimeUnavailable),
+            _ => Err("invalid application summary reason"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct AppSummary {
+    pub key: ResourceKey,
+    pub revision: Revision,
+    pub summary: String,
+    pub runnable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<AppSummaryReason>,
+}
+
+impl AppSummary {
+    pub fn validate(&self) -> Checked<()> {
+        validate_application_key(&self.key)?;
+        if self.revision.0 == 0
+            || !valid_summary(&self.summary)
+            || self.runnable != self.reason.is_none()
+        {
+            return Err("invalid application summary");
+        }
+        Ok(())
+    }
+}
+
+impl<'de> Deserialize<'de> for AppSummary {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            #[serde(deserialize_with = "deserialize_application_key")]
+            key: ResourceKey,
+            revision: Revision,
+            summary: String,
+            runnable: bool,
+            reason: Option<AppSummaryReason>,
+        }
+        let Object(fields) = Object::<Fields>::deserialize(d)?;
+        let summary = Self {
+            key: fields.key,
+            revision: fields.revision,
+            summary: fields.summary,
+            runnable: fields.runnable,
+            reason: fields.reason,
+        };
+        summary.validate().map_err(de::Error::custom)?;
+        Ok(summary)
+    }
+}
+
 workbench_object! {
     pub struct AppBundle {
         pub entry: String,
@@ -261,6 +329,10 @@ const BAR_FIELDS: &[&str] = &[
     "bars.volume",
 ];
 
+fn valid_summary(summary: &str) -> bool {
+    !summary.trim().is_empty() && summary.len() <= MAX_SUMMARY_BYTES
+}
+
 pub fn validate_bundle(bundle: &AppBundle) -> Checked<()> {
     if bundle.entry != "index.html"
         || !bundle.assets.contains_key(&bundle.entry)
@@ -277,8 +349,7 @@ pub fn validate_bundle(bundle: &AppBundle) -> Checked<()> {
             .checked_sub(asset.content.len())
             .ok_or("application exceeds byte limit")?;
     }
-    if bundle.summary.trim().is_empty()
-        || bundle.summary.len() > MAX_SUMMARY_BYTES
+    if !valid_summary(&bundle.summary)
         || bundle.inputs.len() > MAX_INPUTS
         || bundle.sources.len() > MAX_SOURCES
     {
@@ -322,14 +393,16 @@ pub fn validate_bundle(bundle: &AppBundle) -> Checked<()> {
     Ok(())
 }
 
-/// Core checks ownership and whether the referenced parent exists.
-pub fn validate_version(version: &AppVersion) -> Checked<()> {
-    if version.key.kind != ResourceKind::Application
-        || !valid_name(&version.key.session)
-        || !valid_name(&version.key.id)
-    {
+fn validate_application_key(key: &ResourceKey) -> Checked<()> {
+    if key.kind != ResourceKind::Application || !valid_name(&key.session) || !valid_name(&key.id) {
         return Err("invalid application key");
     }
+    Ok(())
+}
+
+/// Core checks ownership and whether the referenced parent exists.
+pub fn validate_version(version: &AppVersion) -> Checked<()> {
+    validate_application_key(&version.key)?;
     match (version.revision.0, version.parent) {
         (1, None) => {}
         (revision, Some(Revision(parent))) if parent > 0 && parent < revision => {}

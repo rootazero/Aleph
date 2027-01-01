@@ -65,6 +65,7 @@ pub enum Feature {
     WorkspaceDocumentV1,
     WorkspaceCatalogV1,
     WorkspaceCatalogV2,
+    WorkspaceAppsV1,
     WorkspaceSelectionV2,
     WorkspaceSelectionV3,
     WorkspaceSelectionV4,
@@ -91,6 +92,7 @@ impl Serialize for Feature {
             Feature::WorkspaceDocumentV1 => s.serialize_str("workspace_document_v1"),
             Feature::WorkspaceCatalogV1 => s.serialize_str("workspace_catalog_v1"),
             Feature::WorkspaceCatalogV2 => s.serialize_str("workspace_catalog_v2"),
+            Feature::WorkspaceAppsV1 => s.serialize_str("workspace_apps_v1"),
             Feature::WorkspaceSelectionV2 => s.serialize_str("workspace_selection_v2"),
             Feature::WorkspaceSelectionV3 => s.serialize_str("workspace_selection_v3"),
             Feature::WorkspaceSelectionV4 => s.serialize_str("workspace_selection_v4"),
@@ -119,6 +121,7 @@ impl<'de> Deserialize<'de> for Feature {
             "workspace_document_v1" => Feature::WorkspaceDocumentV1,
             "workspace_catalog_v1" => Feature::WorkspaceCatalogV1,
             "workspace_catalog_v2" => Feature::WorkspaceCatalogV2,
+            "workspace_apps_v1" => Feature::WorkspaceAppsV1,
             "workspace_selection_v2" => Feature::WorkspaceSelectionV2,
             "workspace_selection_v3" => Feature::WorkspaceSelectionV3,
             "workspace_selection_v4" => Feature::WorkspaceSelectionV4,
@@ -149,6 +152,7 @@ impl Feature {
                 | Feature::WorkspaceDocumentV1
                 | Feature::WorkspaceCatalogV1
                 | Feature::WorkspaceCatalogV2
+                | Feature::WorkspaceAppsV1
                 | Feature::WorkspaceSelectionV2
                 | Feature::WorkspaceSelectionV3
                 | Feature::WorkspaceSelectionV4
@@ -193,6 +197,20 @@ pub fn negotiate_version(
         major: server.major,
         minor: client.minor.min(server.minor),
     })
+}
+
+/// Recheck the full summary grant before projecting an application.
+pub fn admits_workspace_apps(features: &[Feature]) -> bool {
+    use Feature::*;
+    [
+        WorkspaceAppsV1,
+        WorkspaceV1,
+        WorkspaceCatalogV1,
+        WorkspaceCatalogV2,
+        LiveEvents,
+    ]
+    .iter()
+    .all(|feature| features.contains(feature))
 }
 
 /// Check the full grant again when admitting a design review operation.
@@ -280,6 +298,9 @@ pub fn negotiate_features(requested: &[Feature], implemented: &[Feature]) -> Vec
     if !admits_selection_v4(&negotiated) {
         negotiated.retain(|feature| *feature != Feature::WorkspaceSelectionV4);
     }
+    if !admits_workspace_apps(&negotiated) {
+        negotiated.retain(|feature| *feature != Feature::WorkspaceAppsV1);
+    }
     if !admits_design_review(&negotiated) {
         negotiated.retain(|feature| *feature != Feature::WorkspaceDesignReviewV1);
     }
@@ -289,6 +310,51 @@ pub fn negotiate_features(requested: &[Feature], implemented: &[Feature]) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_apps_require_the_complete_grant_on_both_peers() {
+        use Feature::*;
+        let apps: Feature = serde_json::from_str(r#""workspace_apps_v1""#).unwrap();
+        assert_eq!(apps, WorkspaceAppsV1);
+        assert_eq!(
+            serde_json::to_string(&apps).unwrap(),
+            r#""workspace_apps_v1""#
+        );
+        let all = [
+            apps,
+            WorkspaceV1,
+            WorkspaceCatalogV1,
+            WorkspaceCatalogV2,
+            LiveEvents,
+        ];
+        let subsets: Vec<Vec<_>> = (0..1 << all.len())
+            .map(|mask| {
+                all.iter()
+                    .enumerate()
+                    .filter(|(i, _)| mask & (1 << i) != 0)
+                    .map(|(_, feature)| feature.clone())
+                    .collect()
+            })
+            .collect();
+        for client in &subsets {
+            assert_eq!(admits_workspace_apps(client), client == &all);
+            for server in &subsets {
+                let grant = negotiate_features(client, server);
+                let expected = client == &all && server == &all;
+                assert_eq!(grant.contains(&WorkspaceAppsV1), expected);
+                assert_eq!(admits_workspace_apps(&grant), expected);
+            }
+        }
+        let mut legacy = all.clone();
+        legacy[0] = Unknown("workspace_apps_v1".into());
+        assert!(!admits_workspace_apps(&legacy));
+        for grant in [
+            negotiate_features(&legacy, &all),
+            negotiate_features(&all, &legacy),
+        ] {
+            assert_eq!(grant, all[1..]);
+        }
+    }
 
     #[test]
     fn design_review_requires_both_peers_to_support_every_dependency() {
