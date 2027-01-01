@@ -94,7 +94,7 @@ pub(in crate::gateway::handlers) struct SelectionGrant {
     store: Arc<dyn SessionStore>,
     key: SessionKey,
     origin: PanelShellOrigin,
-    lease: workbench::Lease,
+    lease: Arc<workbench::Lease>,
     research: Option<Arc<ResearchLease>>,
     source: Selection,
     project: Option<String>,
@@ -147,7 +147,7 @@ pub(in crate::gateway::handlers) async fn read_selection(
         store,
         key,
         origin,
-        lease,
+        lease: Arc::new(lease),
         research,
         source: selection,
         project,
@@ -181,6 +181,7 @@ async fn read_from(grant: &SelectionGrant) -> Result<ResolvedSelection, Error> {
         .clone();
     let session = key.to_key_string();
     Store::validate_selection_locators(&session, &instance, &selection)?;
+    // SessionStore requires the deletion permit while capturing the instance witness.
     let permit = lease.enter().await;
     let meta = store
         .get_metadata(key)
@@ -206,18 +207,31 @@ async fn read_from(grant: &SelectionGrant) -> Result<ResolvedSelection, Error> {
     let witness = witness.ok_or(Error::Denied)?;
     if selection.version == 4 {
         let research = grant.research.clone().ok_or(Error::Denied)?;
-        let resolved = tokio::task::spawn_blocking(move || {
-            research
-                .with_current(|| read_research(&access, selection))
-                .map_err(unavailable)?
-        })
-        .await
-        .map_err(unavailable)??;
         let authority = AnswerSheetAuthority {
             session: witness,
             history: None,
         };
-        return disclose(grant, authority, resolved).await;
+        let lease = Arc::clone(lease);
+        let origin = origin.clone();
+        let key = key.clone();
+        #[cfg(test)]
+        before_selection_pin().await;
+        return tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            lease.validate().map_err(unavailable)?;
+            let _peer = origin.try_effect_guard().map_err(|_| Error::Denied)?;
+            let _live = authority.try_pin(&key, origin.user_id())?;
+            // The single SQLite snapshot is the disclosure point. Pin peer and membership
+            // across it, and reject either capability changing generation during I/O.
+            let resolved = research
+                .with_current(|| read_research(&access, selection))
+                .map_err(unavailable)??;
+            research.validate().map_err(unavailable)?;
+            lease.validate().map_err(unavailable)?;
+            Ok(resolved)
+        })
+        .await
+        .map_err(unavailable)?;
     }
     let lines = selection.version == 2;
     if lines
@@ -334,18 +348,20 @@ async fn disclose(
     resolved: ResolvedSelection,
 ) -> Result<ResolvedSelection, Error> {
     #[cfg(test)]
+    before_selection_pin().await;
+    // SQLite may have waited. Pin membership and the exact history head at disclosure.
+    grant.lease.validate().map_err(unavailable)?;
+    let _peer = grant.origin.try_effect_guard().map_err(|_| Error::Denied)?;
+    let _live = authority.try_pin(&grant.key, grant.origin.user_id())?;
+    Ok(resolved)
+}
+
+#[cfg(test)]
+async fn before_selection_pin() {
     if let Ok(barrier) = BEFORE_SELECTION_PIN.try_with(Arc::clone) {
         barrier.wait().await;
         barrier.wait().await;
     }
-    // SQLite may have waited. Pin membership and the exact history head at disclosure.
-    grant.lease.validate().map_err(unavailable)?;
-    if let Some(research) = &grant.research {
-        research.validate().map_err(unavailable)?;
-    }
-    let _peer = grant.origin.try_effect_guard().map_err(|_| Error::Denied)?;
-    let _live = authority.try_pin(&grant.key, grant.origin.user_id())?;
-    Ok(resolved)
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -699,18 +715,20 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
                 assert!(input.contains(expected));
             }
             if pick.version == 4 {
-                let update = |path: &str, value: serde_json::Value| {
-                    let db = rusqlite::Connection::open(
-                        crate::utils::paths::get_data_dir()
-                            .unwrap()
-                            .join("research.sqlite"),
-                    )
-                    .unwrap();
-                    let changed = db.execute(
-                        "UPDATE research_studies SET body=json_set(body,?,json(?)) WHERE session=?",
-                        rusqlite::params![path, value.to_string(), session],
-                    ).unwrap();
-                    assert_eq!(changed, 1);
+                let update = |path: &'static str, value: serde_json::Value| {
+                    let session = session.clone();
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let db = rusqlite::Connection::open(
+                                crate::utils::paths::get_data_dir().unwrap().join("research.sqlite"),
+                            ).unwrap();
+                            let changed = db.execute(
+                                "UPDATE research_studies SET body=json_set(body,?,json(?)) WHERE session=?",
+                                rusqlite::params![path, value.to_string(), session],
+                            ).unwrap();
+                            assert_eq!(changed, 1);
+                        }).await.unwrap();
+                    }
                 };
                 for (path, invalid, restored) in [
                     ("$.owner", json!("another"), json!(OWNER_USER_ID)),
@@ -718,13 +736,24 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
                     ("$.calls", json!(["first"]), json!(["first", "second"])),
                     ("$.private", json!(true), json!(false)),
                     ("$.sources[1].private", json!(true), json!(false)),
+                    ("$.sources[1].excluded", json!(true), json!(false)),
                 ] {
-                    update(path, invalid);
+                    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+                    let pending = BEFORE_SELECTION_PIN.scope(barrier.clone(), read());
+                    let revoke = async {
+                        barrier.wait().await;
+                        update(path, invalid).await;
+                        barrier.wait().await;
+                    };
+                    let (stale, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                        tokio::join!(pending, revoke)
+                    }).await.expect("research selection did not reach the final pin");
+                    assert!(stale.is_none(), "research selection outlived {path}");
                     assert!(read().await.is_none());
                     assert!(AcceptedMessage::check_queued_feedback(&request)
                         .await
                         .is_err());
-                    update(path, restored);
+                    update(path, restored).await;
                     assert_eq!(read().await.unwrap(), input);
                 }
                 host.facade()
