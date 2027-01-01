@@ -2,6 +2,7 @@
 import argparse
 import ctypes as c
 from ctypes import wintypes as w
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -12,12 +13,15 @@ import sys
 import tempfile
 import time
 
+from PIL import Image
+
 import app_runtime as runtime
 from app_runtime import require
 
 LIMIT = 256 * 1024**2
 FLAGS = 0x200 | 0x2000  # JOB_MEMORY | KILL_ON_JOB_CLOSE
 TIMEOUT = 35
+NATURAL_SECONDS = 2
 DRAIN_SECONDS = 3
 STOP_CODE = 123
 # The gate is the first job member. It cannot spawn the probe before assignment.
@@ -157,6 +161,16 @@ def observe(job, out, owner, command, env, kill, report):
         report['job_peak_bytes'] = max(report.get('job_peak_bytes', 0), snapshot['peak'])
         return snapshot
 
+    def wait_empty(key, deadline):
+        while True:
+            report[key] = sample()
+            remaining = deadline - time.monotonic()
+            if empty(report[key]):
+                return remaining >= 0
+            if remaining <= 0:
+                return False
+            time.sleep(min(.02, remaining))
+
     def owned():
         check_owner(out, owner)
         check_owner(root, private)
@@ -177,7 +191,7 @@ def observe(job, out, owner, command, env, kill, report):
         proc.stdin.close()
         while proc.poll() is None:
             require(time.monotonic() - started < TIMEOUT, 'probe timeout')
-            browser = None
+            participants = set()
             if kill:
                 owned()
                 content = evidence(directory, 'events.jsonl') or b''
@@ -185,17 +199,22 @@ def observe(job, out, owner, command, env, kill, report):
                 if any(row['event'] == 'frame' for row in rows):
                     require([row['event'] for row in rows[:7]] == runtime.EVENTS[:7], 'frame order')
                     browser = runtime.number(rows[4]['data']['pid'])
+                    participants = {proc.pid, runtime.number(rows[3]['data']['test_pid']), browser}
             current = sample()
-            if browser in current['members'] and proc.pid in current['members']:
+            if len(participants) == 3 and participants.issubset(current['members']):
                 report['kill_live_browser'] = browser
                 report['before_stop'] = current
                 break
             time.sleep(.03)
-        else:
-            report['before_stop'] = sample()
         report['root_exit'] = proc.poll()
         report['duration_us'] = int((time.monotonic() - started) * 1e6)
         require(report['duration_us'] <= TIMEOUT * 1e6, 'probe timeout')
+        if not kill and report['root_exit'] == 0:
+            deadline = time.monotonic() + NATURAL_SECONDS
+            report['natural_drain_on_time'] = wait_empty('before_stop', deadline)
+            require(report['natural_drain_on_time'], 'job did not drain naturally within 2s')
+        elif 'before_stop' not in report:
+            report['before_stop'] = sample()
     finally:
         try:
             if proc is not None and not assigned:
@@ -203,16 +222,17 @@ def observe(job, out, owner, command, env, kill, report):
             stop_started = time.monotonic()
             job.stop()
             if proc is not None:
-                report['exit_after_stop'] = proc.wait(timeout=6)
+                try:
+                    report['exit_after_stop'] = proc.wait(timeout=6)
+                except subprocess.TimeoutExpired as exc:
+                    report['errors'].append(repr(exc))
             deadline = time.monotonic() + DRAIN_SECONDS
-            while True:
-                report['after_stop'] = sample()
-                if empty(report['after_stop']):
-                    break
-                require(time.monotonic() < deadline, 'job did not drain')
-                time.sleep(.02)
+            report['drained_on_time'] = wait_empty('after_stop', deadline)
             report['stop_ms'] = (time.monotonic() - stop_started) * 1000
-            report['drained'] = True
+            report['drained'] = empty(report['after_stop'])
+            require(report['drained'], 'job did not drain')
+            if not report['drained_on_time']:
+                report['errors'].append('job drained after deadline')
         finally:
             if proc is not None and not proc.stdin.closed:
                 proc.stdin.close()
@@ -227,6 +247,8 @@ def observe(job, out, owner, command, env, kill, report):
         shutil.rmtree(root)
         report['cleaned'] = True
 
+    if report['errors']:
+        return
     require(0 < report['job_peak_bytes'] <= LIMIT, 'invalid system job peak')
     content = evidence(out, 'events.jsonl')
     require(content and (kill or content.endswith(b'\n')), 'missing or truncated events')
@@ -237,8 +259,12 @@ def observe(job, out, owner, command, env, kill, report):
     members = {pid for snapshot in samples for pid in snapshot['members']} - {proc.pid}
     require(pid in members and browser in members and browser != pid, 'probe or browser outside job')
     if kill:
-        require(rows[6]['data']['png'] == 'before.png' and evidence(out, 'before.png'),
-                'missing first frame screenshot')
+        frame = evidence(out, 'before.png')
+        require(rows[6]['data']['png'] == 'before.png' and frame, 'missing first frame screenshot')
+        with Image.open(BytesIO(frame), formats=['PNG']) as image:
+            image.verify()
+        with Image.open(BytesIO(frame), formats=['PNG']) as image:
+            image.load()
         require(report.get('kill_live_browser') == browser and report['root_exit'] is None
                 and report['exit_after_stop'] == STOP_CODE, 'missing live frame stop')
     else:

@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+from PIL import Image
+
 import app_windows_job as runner
 
 
@@ -46,7 +48,7 @@ class WindowsJobTest(unittest.TestCase):
             (self.directory / '.tmpABC' / 'profile').write_bytes(b'private')
             (self.directory / 'events.jsonl').write_bytes(
                 b''.join(json.dumps(row).encode() + b'\n' for row in self.rows))
-            (self.directory / 'before.png').write_bytes(b'image')
+            Image.new('RGB', (8, 8)).save(self.directory / 'before.png')
         self.proc.stdin.write.side_effect = release
         return self.proc
 
@@ -223,3 +225,70 @@ class WindowsJobTest(unittest.TestCase):
         with patch.object(runner.runtime, 'validate', return_value={}) as validate:
             self.observe(1, kill=False)
         validate.assert_not_called()
+
+    def timed_samples(self, *samples):
+        clock = Mock(return_value=0)
+        self.enterContext(patch.object(runner.time, 'monotonic', clock))
+        self.enterContext(patch.object(runner.time, 'sleep'))
+        gate = dict(self.empty, members=[10], active=1, assigned=1)
+        sequence = iter([(0, self.empty), (0, gate), *samples])
+
+        def sample():
+            clock.return_value, result = next(sequence)
+            return result
+        self.job.sample.side_effect = sample
+
+    def normal_exit(self, expected):
+        self.proc.poll.side_effect = [None, 0, 0]
+        self.proc.wait.return_value = 0
+        with patch.object(runner.runtime, 'validate', return_value={}):
+            return self.observe(expected, kill=False)
+
+    def test_normal_survivor_requires_fallback_and_fails(self):
+        survivor = dict(self.empty, members=[12], active=1, assigned=1)
+        self.timed_samples((0, self.live), (2, survivor), (2.1, self.empty))
+        report = self.normal_exit(1)
+        self.assertEqual(report['before_stop']['members'], [12])
+        self.assertTrue(report['drained'] and report['cleaned'])
+        self.job.stop.assert_called_once()
+
+    def test_normal_can_drain_within_two_seconds(self):
+        self.timed_samples((0, self.live), (0, self.live), (2, self.empty), (2, self.empty))
+        report = self.normal_exit(2)
+        self.assertTrue(runner.empty(report['before_stop']))
+
+    def test_late_natural_drain_fails_even_when_empty(self):
+        self.timed_samples((0, self.live), (2.01, self.empty), (2.02, self.empty))
+        report = self.normal_exit(1)
+        self.assertTrue(report['cleaned'])
+
+    def test_probe_exited_before_frame_stop(self):
+        def publish_frame(_):
+            if runner.time.sleep.call_count == 1:
+                with (self.directory / 'events.jsonl').open('ab') as stream:
+                    stream.write(json.dumps(frame).encode() + b'\n')
+        frame = self.rows.pop()
+        self.proc.poll.side_effect = lambda: 0 if runner.time.sleep.call_count >= 2 else None
+        self.timed_samples((0, self.live), (0, dict(self.live, members=[10, 12])),
+                           (0, self.empty), (0, self.empty))
+        runner.time.sleep.side_effect = publish_frame
+        report = self.observe()
+        self.assertNotIn('kill_live_browser', report)
+        self.assertEqual(report['root_exit'], 0)
+        self.assertTrue(report['cleaned'])
+
+    def test_late_stop_drain_fails_but_cleans(self):
+        self.timed_samples((0, self.live), (2.99, self.live), (3.01, self.empty))
+        report = self.observe()
+        self.assertTrue(report['drained'] and report['cleaned'])
+        self.assertFalse(report['drained_on_time'])
+        self.assertFalse(self.directory.parent.exists())
+
+    def test_gate_wait_timeout_still_checks_job_and_cleans(self):
+        self.proc.wait.side_effect = runner.subprocess.TimeoutExpired('gate', 6)
+        report = self.observe()
+        self.assertTrue(report['drained'] and report['cleaned'])
+
+    def test_nonempty_corrupt_screenshot_fails(self):
+        self.job.stop.side_effect = lambda: (self.directory / 'before.png').write_bytes(b'image')
+        self.observe()
