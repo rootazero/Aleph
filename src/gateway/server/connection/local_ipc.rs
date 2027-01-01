@@ -174,6 +174,7 @@ async fn serve_peer(
             system_hello::subject_for(&store, OWNER_USER_ID),
             &super::mounted_v1_features(
                 state.middleware_chain.selection_methods_mounted(),
+                state.middleware_chain.research_queries_mounted(),
                 state.middleware_chain.design_review_methods_mounted(),
                 true,
             ),

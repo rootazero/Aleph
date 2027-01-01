@@ -964,21 +964,16 @@ impl DispatchPeer {
         }
     }
 
-    pub(super) async fn admits_selection_v3(
+    pub(super) async fn admits_selection_source(
         &self,
         start: &CallerSnapshot,
         mc: &MiddlewareChain,
-        component: &aleph_protocol::workbench::selection::Component,
+        selection: &aleph_protocol::workbench::selection::Selection,
     ) -> bool {
         self.chat_origin(start, mc)
             .await
             .and_then(PanelShellOrigin::into_catalog_origin)
-            .is_some_and(|origin| {
-                aleph_protocol::system_hello::admits_selection_v3(
-                    &origin.workspace.features,
-                    component,
-                )
-            })
+            .is_some_and(|origin| origin.admits_selection_source(selection))
     }
 
     async fn chat_origin(
@@ -988,15 +983,15 @@ impl DispatchPeer {
     ) -> Option<PanelShellOrigin> {
         let mut origin = self.panel_shell_origin(start).await?;
         // The immutable handler registry belongs to this transport, not the handshake.
-        if !mc.selection_methods_mounted() {
-            origin.workspace.features.retain(|feature| {
-                use aleph_protocol::system_hello::Feature;
-                !matches!(
-                    feature,
-                    Feature::WorkspaceSelectionV2 | Feature::WorkspaceSelectionV3
-                )
-            });
-        }
+        let mounted = mc.selection_methods_mounted();
+        origin.workspace.features.retain(|feature| {
+            use aleph_protocol::system_hello::Feature;
+            match feature {
+                Feature::WorkspaceSelectionV2 | Feature::WorkspaceSelectionV3 => mounted,
+                Feature::WorkspaceSelectionV4 => mounted && mc.research_queries_mounted(),
+                _ => true,
+            }
+        });
         Some(origin)
     }
 

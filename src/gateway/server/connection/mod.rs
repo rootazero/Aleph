@@ -971,9 +971,9 @@ fn design_review_handshake_on_both_transports() {
     assert!(!granted.contains(&WorkspaceDesignReviewV1));
     for desktop in [false, true] {
         for selection in [false, true] {
-            let current = mounted_v1_features(selection, false, desktop);
+            let current = mounted_v1_features(selection, false, false, desktop);
             assert!(!current.contains(&WorkspaceDesignReviewV1));
-            let ready = mounted_v1_features(selection, true, desktop);
+            let ready = mounted_v1_features(selection, false, true, desktop);
             let mut offered = requested.to_vec();
             offered.push(Unknown("workspace_design_review_v2".into()));
             let (_, granted) = crate::gateway::handlers::system_hello::negotiate(
@@ -1002,9 +1002,60 @@ fn design_review_handshake_on_both_transports() {
 }
 
 #[test]
+fn research_selection_hello_fits_wire_budget_on_both_transports() {
+    use aleph_protocol::system_hello::{Feature::*, HelloLimits};
+    use serde_json::json;
+    for desktop in [false, true] {
+        let mut offered = V1_FEATURES.to_vec();
+        offered.extend([
+            WorkspaceSelectionV2,
+            WorkspaceSelectionV3,
+            WorkspaceSelectionV4,
+            WorkspaceDesignReviewV1,
+            DesktopLongHistory,
+        ]);
+        let (normal, inflight) = if desktop {
+            (aleph_protocol::framing::DEFAULT_MAX_PAYLOAD_BYTES, 8)
+        } else {
+            (aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES, 1)
+        };
+        for budget in [1024, normal as usize] {
+            let request = JsonRpcRequest::with_id(
+                "system.hello",
+                Some(json!({
+                    "protocol":{"major":1,"minor":0},
+                    "client":{"name":"aleph-panel","version":"1","platform":"macos","ui_runtime":"nsh"},
+                    "features":offered,
+                })),
+                json!("a".repeat(36)),
+            );
+            assert!(serde_json::to_vec(&request).unwrap().len() <= budget);
+            let (reply, granted) = crate::gateway::handlers::system_hello::negotiate(
+                request,
+                format!("ipc-{}", "a".repeat(36)),
+                HelloLimits {
+                    max_message_bytes: budget as u64,
+                    max_inflight_requests: inflight,
+                },
+                Some("b".repeat(32)),
+                &mounted_v1_features(true, true, true, desktop),
+                true,
+            );
+            let bytes = serde_json::to_vec(&reply).unwrap();
+            assert!(bytes.len() <= budget, "{} bytes", bytes.len());
+            assert_eq!(reply.result.unwrap()["features"], json!(granted));
+            assert!(granted.contains(&WorkspaceSelectionV4));
+            assert!(granted.contains(&WorkspaceSelectionV3));
+            assert!(granted.contains(&WorkspaceDesignReviewV1));
+            assert_eq!(granted.contains(&DesktopLongHistory), desktop);
+        }
+    }
+}
+
+#[test]
 fn selection_hello_requires_live_methods_on_both_transports() {
     use aleph_protocol::system_hello::{Feature::*, HelloLimits};
-    for mounted in [false, true] {
+    for (mounted, research) in [(false, false), (false, true), (true, false), (true, true)] {
         for desktop in [false, true] {
             for requested in [false, true] {
                 let mut features = vec![
@@ -1017,7 +1068,11 @@ fn selection_hello_requires_live_methods_on_both_transports() {
                     WorkspaceDocumentV1,
                 ];
                 if requested {
-                    features.extend([WorkspaceSelectionV2, WorkspaceSelectionV3]);
+                    features.extend([
+                        WorkspaceSelectionV2,
+                        WorkspaceSelectionV3,
+                        WorkspaceSelectionV4,
+                    ]);
                 }
                 let params = serde_json::json!({
                     "protocol":{"major":1,"minor":0},
@@ -1032,7 +1087,7 @@ fn selection_hello_requires_live_methods_on_both_transports() {
                         max_inflight_requests: 1,
                     },
                     None,
-                    &mounted_v1_features(mounted, false, desktop),
+                    &mounted_v1_features(mounted, research, false, desktop),
                     false,
                 );
                 assert_eq!(
@@ -1046,6 +1101,10 @@ fn selection_hello_requires_live_methods_on_both_transports() {
                 assert_eq!(
                     granted.contains(&WorkspaceSelectionV3),
                     mounted && requested
+                );
+                assert_eq!(
+                    granted.contains(&WorkspaceSelectionV4),
+                    mounted && research && requested
                 );
                 assert_eq!(granted.contains(&DesktopLongHistory), desktop);
                 assert!(granted.contains(&WorkspaceCatalogV2));
@@ -1159,6 +1218,7 @@ pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
 
 fn mounted_v1_features(
     selection_methods_mounted: bool,
+    research_queries_mounted: bool,
     design_review_methods_mounted: bool,
     desktop: bool,
 ) -> Vec<aleph_protocol::system_hello::Feature> {
@@ -1166,6 +1226,9 @@ fn mounted_v1_features(
     let mut features = V1_FEATURES.to_vec();
     if selection_methods_mounted {
         features.extend([Feature::WorkspaceSelectionV2, Feature::WorkspaceSelectionV3]);
+        if research_queries_mounted {
+            features.push(Feature::WorkspaceSelectionV4);
+        }
     }
     if design_review_methods_mounted {
         features.push(Feature::WorkspaceDesignReviewV1);

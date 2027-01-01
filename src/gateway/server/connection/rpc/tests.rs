@@ -1644,6 +1644,109 @@ async fn workspace_feedback_v3_rechecks_source_before_receipt_replay() {
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn workspace_feedback_v4_rechecks_source_before_receipt_replay() {
+    use crate::gateway::security::store::OWNER_USER_ID;
+    use aleph_protocol::system_hello::Feature::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let store = Arc::new(SecurityStore::in_memory().unwrap());
+    let connection = |id: &str, features| {
+        let mut state = ConnectionState::new("127.0.0.1".parse().unwrap(), false);
+        state.first_message = false;
+        state.caller_role = dispatch::active_local_owner(&store).unwrap().into();
+        state.caller_user = Some(OWNER_USER_ID.into());
+        let peer = DispatchPeer::desktop(
+            Arc::new(RwLock::new(HashMap::from([(id.into(), state)]))),
+            id.into(),
+            store.clone(),
+            tokio_util::sync::CancellationToken::new(),
+            true,
+        );
+        peer.with_features(features)
+    };
+    let features = vec![
+        WorkspaceV1,
+        WorkspaceCatalogV1,
+        WorkspaceCatalogV2,
+        LiveEvents,
+        ChatTranscript,
+        WorkspaceSelectionV4,
+    ];
+    let authorized = connection("submit", features.clone());
+    let replay = connection("replay", features.clone());
+    let legacy = connection("legacy", vec![]);
+    let hits = Arc::new(AtomicUsize::new(0));
+    let observed = hits.clone();
+    let mut handlers = HandlerRegistry::new();
+    handlers.register_engine_chat_send(move |req| {
+        let count = observed.fetch_add(1, Ordering::SeqCst) + 1;
+        async move { JsonRpcResponse::success(req.id, json!({"count":count})) }
+    });
+    for method in [
+        "chat.history",
+        "workbench.list",
+        "workbench.get",
+        "research.list",
+        "research.get",
+    ] {
+        handlers.register(method, |req| async move {
+            JsonRpcResponse::success(req.id, json!({}))
+        });
+    }
+    let gateway = executor(handlers, Arc::new(RateLimiter::new(Default::default())));
+    let message = json!({"type":"workspace_feedback","text":"explain","selection":{"version":4,"items":[{
+        "key":{"session":"session","kind":"research","id":"study"},"revision":"1",
+        "session_instance":"i","component":"evidence","range":{"type":"evidence","run_id":"run","source_id":"source","digest":"a".repeat(64)}
+    }]}});
+    let request = |body: &Value| {
+        JsonRpcRequest::with_id(
+            "chat.send",
+            Some(json!({"message":body,"idempotency_key":"v4","session_key":"session"})),
+            json!(1),
+        )
+    };
+    let recovery = json!({"workspace_feedback_recovery":message});
+    assert_eq!(
+        invoke(&gateway, &authorized, request(&message)).await["result"]["count"],
+        1
+    );
+    for missing in &features {
+        let limited = connection(
+            "limited",
+            features.iter().filter(|f| *f != missing).cloned().collect(),
+        );
+        for body in [&message, &recovery] {
+            assert_eq!(
+                invoke(&gateway, &limited, request(body)).await["error"]["code"],
+                crate::gateway::protocol::PERMISSION_DENIED,
+                "{missing:?}"
+            );
+        }
+    }
+    for body in [&message, &recovery] {
+        assert_eq!(
+            invoke(&gateway, &legacy, request(body)).await["error"]["code"],
+            crate::gateway::protocol::PERMISSION_DENIED
+        );
+        assert_eq!(
+            invoke(&gateway, &replay, request(body)).await["result"]["count"],
+            1
+        );
+    }
+    for digest in ["bad".into(), "b".repeat(64)] {
+        let mut changed = message.clone();
+        changed["selection"]["items"][0]["range"]["digest"] = json!(digest);
+        for body in [&changed, &json!({"workspace_feedback_recovery":changed})] {
+            assert_eq!(
+                invoke(&gateway, &authorized, request(body)).await["error"]["code"],
+                INVALID_PARAMS
+            );
+        }
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn workspace_feedback_recovery_never_dispatches_or_reuses_other_chat_payloads() {
     let mut handlers = HandlerRegistry::new();

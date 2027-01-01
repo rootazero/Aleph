@@ -1754,6 +1754,15 @@ impl HandlerRegistry {
             })
     }
 
+    pub(crate) fn research_queries_mounted(&self) -> bool {
+        ["research.list", "research.get"].iter().all(|method| {
+            matches!(
+                self.handlers.get(*method),
+                Some(RegisteredHandler::Plain(_))
+            )
+        })
+    }
+
     /// Check if a method is registered
     #[must_use]
     pub fn has_method(&self, method: &str) -> bool {
@@ -2154,6 +2163,13 @@ mod tests {
             JsonRpcResponse::success(req.id, serde_json::Value::Null)
         };
         let mut registry = HandlerRegistry::new();
+        assert!(!registry.research_queries_mounted());
+        registry.register("research.list", handler);
+        assert!(!registry.research_queries_mounted());
+        registry.register("research.get", handler);
+        assert!(registry.research_queries_mounted());
+        assert!(registry.unregister("research.list"));
+        assert!(!registry.research_queries_mounted());
         for method in ["workbench.list", "workbench.get", "chat.history"] {
             registry.register(method, handler);
         }

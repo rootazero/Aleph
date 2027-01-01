@@ -308,19 +308,31 @@ fn selection_v4_rejects_mixed_ranges_and_invalid_coordinates() {
             reject(v);
         }
     }
-    for field in [
-        "version",
-        "component",
-        "session",
-        "run_id",
-        "source_id",
-        "digest",
+    let raw = wire.to_string();
+    for path in [
+        "/version",
+        "/items",
+        "/items/0/key",
+        "/items/0/key/session",
+        "/items/0/key/id",
+        "/items/0/key/kind",
+        "/items/0/revision",
+        "/items/0/session_instance",
+        "/items/0/component",
+        "/items/0/range",
+        "/items/0/range/type",
+        "/items/0/range/run_id",
+        "/items/0/range/source_id",
+        "/items/0/range/digest",
     ] {
-        let name = format!("\"{field}\":");
-        let raw = wire
-            .to_string()
-            .replace(&name, &format!("{name}\"fake\",{name}"));
-        assert!(serde_json::from_str::<Selection>(&raw).is_err());
+        let field = path.rsplit('/').next().unwrap();
+        let pair = format!("\"{field}\":{}", wire.pointer(path).unwrap());
+        let duplicate = raw.replacen(&pair, &format!("{pair},{pair}"), 1);
+        assert_eq!(serde_json::from_str::<Value>(&duplicate).unwrap(), wire);
+        assert!(
+            serde_json::from_str::<Selection>(&duplicate).is_err(),
+            "{path}"
+        );
     }
     for field in ["type", "run_id", "source_id", "digest"] {
         let mut v = wire.clone();
