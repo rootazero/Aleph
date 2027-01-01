@@ -55,20 +55,31 @@ class PublicationCheck:
                       runnable=False, reason=reason) for revision, write in enumerate(self.writes, 1)]
         assert page == dict(session_instance=self.instance, items=items[::-1])
 
-    def trace(self, events):
+    def trace(self, events, call_id):
         self.public(events)
         calls = [event for event in events if event.get('call', {}).get('tool_name') == 'workspace_document']
         assert [event['kind'] for event in calls] == ['tool_call_started', 'tool_call_completed']
-        tool_id = calls[0]['call']['tool_id']
-        assert tool_id and calls[1]['call']['tool_id'] == tool_id
+        assert call_id and all(event['call']['tool_id'] == call_id for event in calls)
         assert all(event['call']['input'] == {'action': 'publish_application'} for event in calls)
-        return tool_id
 
-    def events(self, frames, run_id, modern):
+    def events(self, frames, run_id, modern, call_id):
         self.public(frames)
+        # Check the response delta and its legacy alias separately, in delivery order.
+        fields = {'stream.response_chunk': ('delta', 'content'), 'stream.reasoning': ('content',),
+                  'stream.tool_update': ('progress',)}
+        streams = {}
+        for frame in frames:
+            method = frame.get('method')
+            for field in fields.get(method, ()):
+                params = frame['params']
+                if field in params:
+                    stream = (params['run_id'], method, field, params.get('tool_id'))
+                    streams.setdefault(stream, []).append(params[field])
+        for chunks in streams.values():
+            self.public(''.join(chunks))
         changes = [frame['params']['data'] for frame in frames
                    if frame.get('params', {}).get('topic') == 'workbench.changed']
         expected = dict(kind='application', session_key=self.key['session'], session_instance=self.instance)
         assert changes == [expected] * (len(self.writes) if modern else 0)
-        return self.trace([frame['params']['event'] for frame in frames
-                           if frame.get('method') == 'stream.agent_trace' and frame['params']['run_id'] == run_id])
+        self.trace([frame['params']['event'] for frame in frames
+                    if frame.get('method') == 'stream.agent_trace' and frame['params']['run_id'] == run_id], call_id)

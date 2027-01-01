@@ -338,22 +338,91 @@ class ApplicationTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.check.result(self.first, dict(is_error=True, content='unavailable'), 'conflict')
 
-    def test_trace_and_notifications_are_nonempty_exact_and_private(self):
+    def stream(self):
         call = dict(tool_name='workspace_document', tool_id='x', input=dict(action='publish_application'))
         frames = [dict(method='stream.agent_trace', params=dict(run_id='run', event=dict(kind=kind, call=call)))
                   for kind in ('tool_call_started', 'tool_call_completed')]
         change = dict(params=dict(topic='workbench.changed', data=dict(
             kind='application', session_key='room', session_instance='original')))
-        self.check.events(frames, 'run', False)
-        self.check.events(frames + [change], 'run', True)
+        return frames, change
+
+    def test_publication_turn_accepts_only_one_current_tool_result(self):
+        from workbench_dual import PublicationTurn
+        for ids in (['old'], ['workspace_document'], ['current', 'current'], ['current', 'old']):
+            turn = PublicationTurn(self.first)
+            messages = [dict(role='user', content=turn.marker)]
+            call_id, name, _ = turn(messages, ['workspace_document'])
+            self.assertEqual((call_id, name), ('qa_' + turn.marker, 'workspace_document'))
+            messages.append(dict(role='user', content=[dict(type='tool_result', content='same receipt',
+                                 tool_use_id=call_id if item == 'current' else item) for item in ids]))
+            turn(messages, [name])
+            if ids.count('current') == 1:
+                self.assertEqual(turn.result['tool_use_id'], call_id)
+            else:
+                self.assertIsNone(turn.result)
+
+    def test_trace_must_match_model_call_id(self):
+        frames, _ = self.stream()
+        events = [frame['params']['event'] for frame in frames]
+        with self.assertRaises(AssertionError):
+            self.check.trace(events, 'qa_other')
+        with self.assertRaises(AssertionError):
+            self.check.events(frames, 'run', False, 'qa_other')
+
+    def test_split_application_marker_across_stream_frames(self):
+        marker = self.first['bundle']['assets']['index.html']['content']
+        for method, field in [('stream.response_chunk', 'delta'), ('stream.response_chunk', 'content'),
+                              ('stream.reasoning', 'content'), ('stream.tool_update', 'progress')]:
+            frames, _ = self.stream()
+            chunks = [dict(method=method, params=dict(run_id='run', **{field: text}))
+                      for text in (marker[:10], marker[10:])]
+            if field == 'content' and method == 'stream.response_chunk':
+                for chunk in chunks:
+                    chunk['params']['delta'] = ''
+            other = dict(method=method, params=dict(run_id='other', **{field: 'unrelated'}))
+            with self.assertRaises(AssertionError):
+                self.check.events(frames + [chunks[0], other, chunks[1]], 'run', False, 'x')
+            chunks[1]['params']['run_id'] = 'other'
+            self.check.events(frames + chunks, 'run', False, 'x')
+
+    def test_final_drain_rejects_notifications_after_rpc_on_each_peer(self):
+        from unittest.mock import patch
+        from workbench_dual import drain_applications
+        for late in (None, 0, 1, 2, 3):
+            frames, change = self.stream()
+            events = [frames + [change] if i < 2 else frames.copy() for i in range(4)]
+            counts = [0] * 4
+
+            def peer(i):
+                def rpc(method, params):
+                    counts[i] += 1
+                    if i == late and counts[i] == 2:
+                        events[i].append(change)
+                    return dict(messages=[])
+                return rpc
+
+            with patch('workbench_dual.time.sleep'):
+                args = ([peer(i) for i in range(4)], events, self.check, 'run', 'x')
+                if late is None:
+                    drain_applications(*args)
+                    self.assertEqual(counts, [2] * 4)
+                else:
+                    with self.assertRaises(AssertionError):
+                        drain_applications(*args)
+
+    def test_trace_and_notifications_are_nonempty_exact_and_private(self):
+        frames, change = self.stream()
+        call = frames[0]['params']['event']['call']
+        self.check.events(frames, 'run', False, 'x')
+        self.check.events(frames + [change], 'run', True, 'x')
         for events, modern in [([change], True), (frames, True), (frames + [change], False),
                                (frames + [change, change], True), (frames[:1], False),
                                (frames + [dict(params=dict(body=self.first['bundle']))], False)]:
             with self.assertRaises(AssertionError):
-                self.check.events(events, 'run', modern)
+                self.check.events(events, 'run', modern, 'x')
         call['input']['extra'] = True
         with self.assertRaises(AssertionError):
-            self.check.events(frames, 'run', False)
+            self.check.events(frames, 'run', False, 'x')
 
     def test_directory_requires_keys_and_excludes_applications(self):
         page = dict(session_instance='original', keys=[])

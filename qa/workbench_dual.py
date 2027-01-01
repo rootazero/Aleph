@@ -1577,14 +1577,17 @@ class ToolRace:
         if self.marker not in str(messages):
             return
         if self.ready.is_set():
-            for message in messages:
-                for part in message.get('content', []):
-                    if isinstance(part, dict) and part.get('type') == 'tool_result':
-                        self.result = part
+            self.collect_results(messages)
             return
         self.tools = sorted(tools)
         self.ready.set()
         return self.tool_call()
+
+    def collect_results(self, messages):
+        for message in messages:
+            for part in message.get('content', []):
+                if isinstance(part, dict) and part.get('type') == 'tool_result':
+                    self.result = part
 
     def tool_call(self):
         return 'sheet_' + self.marker, 'workspace_document', {'action': 'apply', 'edit': self.edit}
@@ -1917,8 +1920,28 @@ def resources(binary, output, receipt):
 
 
 class PublicationTurn(ToolRace):
+    @property
+    def call_id(self):
+        return 'qa_' + self.marker
+
     def tool_call(self):
-        return 'qa_' + self.marker, 'workspace_document', self.edit
+        return self.call_id, 'workspace_document', self.edit
+
+    def collect_results(self, messages):
+        matches = [part for message in messages for part in message.get('content', [])
+                   if isinstance(part, dict) and part.get('type') == 'tool_result'
+                   and part.get('tool_use_id') == self.call_id]
+        self.result = matches[0] if len(matches) == 1 else None
+
+
+def drain_applications(hosts, events, check, run_id, call_id):
+    # Both transports dispatch buffered events while awaiting a reply. Each RPC has a deadline.
+    for _ in range(2):
+        time.sleep(.25)
+        for host in hosts:
+            check.public(host('chat.history', dict(session_key=check.key['session'])))
+    for i, frames in enumerate(events):
+        check.events(frames, run_id, i < 2, call_id)
 
 
 def applications(binary, output, receipt):
@@ -1987,13 +2010,14 @@ def applications(binary, output, receipt):
                 history(hosts[1 - index % 2], room, prompts, check=check.public)
                 assert current.ready.is_set() and 'workspace_document' in current.tools and current.result
                 check.result(command, current.result, outcome)
+                call_id = current.call_id
                 current = None
                 if outcome == 'write':
                     check.writes.append(command)
                 check.database(db)
                 replay = hosts[0]('trace.get', dict(task_id=sent['run_id']))
                 check.public(replay)
-                tool_id = check.trace([row['event'] for row in replay['traces']])
+                check.trace([row['event'] for row in replay['traces']], call_id)
                 for i, host in enumerate(hosts):
                     check.directory(host('workbench.list', listing))
                     if i < 2:
@@ -2005,7 +2029,9 @@ def applications(binary, output, receipt):
                     view = host('chat.history', dict(session_key=room))
                     check.public(view)
                     assert [m['content'] for m in view['messages'] if m['role'] == 'user'] == prompts
-                    assert check.events(events[i], sent['run_id'], i < 2) == tool_id
+                    check.events(events[i], sent['run_id'], i < 2, call_id)
+                if outcome == 'conflict':
+                    drain_applications(hosts, events, check, sent['run_id'], call_id)
                 step.update(passed=True, versions=len(check.writes))
 
             first = check.command(0)
