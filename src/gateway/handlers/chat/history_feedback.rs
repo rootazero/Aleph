@@ -7,7 +7,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 
 // Independent of the transcript limit, which legacy history may omit.
-const MAX_HISTORY_FEEDBACK_BYTES: usize = 256 * 1024;
+pub(in crate::gateway::handlers) const MAX_HISTORY_FEEDBACK_BYTES: usize = 256 * 1024;
 
 pub(super) fn history_feedback(
     events: &[SessionEventRecord],
@@ -17,7 +17,7 @@ pub(super) fn history_feedback(
     instance: &str,
     shared: bool,
     admits: impl Fn(&Selection) -> bool,
-) -> Vec<(usize, Selection)> {
+) -> Vec<(usize, Selection, usize)> {
     let mut rows = HashMap::new();
     for (index, row) in page.iter().enumerate() {
         let Some(seq) = parse_source_seq(&row.id, session) else {
@@ -32,7 +32,9 @@ pub(super) fn history_feedback(
     }
     let mut scratch = Vec::new();
     let mut picks = Vec::new();
-    let mut remaining = MAX_HISTORY_FEEDBACK_BYTES;
+    // Bound pending research independently so stale sources cannot evict legacy rows.
+    let mut legacy = MAX_HISTORY_FEEDBACK_BYTES;
+    let mut research = MAX_HISTORY_FEEDBACK_BYTES;
     for record in events.iter().rev() {
         if rows.is_empty() {
             break;
@@ -79,9 +81,13 @@ pub(super) fn history_feedback(
         if serde_json::to_writer(&mut writer, raw).is_err() {
             continue;
         }
-        let Some(left) =
-            remaining.checked_sub(writer.position() as usize + br#","workspace_feedback":"#.len())
-        else {
+        let bytes = writer.position() as usize + br#","workspace_feedback":"#.len();
+        let remaining = if raw.get("version").and_then(|v| v.as_u64()) == Some(4) {
+            &mut research
+        } else {
+            &mut legacy
+        };
+        let Some(left) = remaining.checked_sub(bytes) else {
             continue;
         };
         let Ok(selection) = Selection::deserialize(raw) else {
@@ -95,8 +101,8 @@ pub(super) fn history_feedback(
         {
             continue;
         }
-        remaining = left;
-        picks.push((index, selection));
+        *remaining = left;
+        picks.push((index, selection, bytes));
     }
     picks
 }

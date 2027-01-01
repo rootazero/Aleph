@@ -36,8 +36,8 @@ impl TurnCatalog {
             crate::session::replay::RecoveryCut,
             Option<ResearchLease>,
         ),
-        feedback: Vec<(usize, Selection)>,
-        mut disclose: impl FnMut(usize, Selection),
+        feedback: Vec<(usize, Selection, usize)>,
+        disclose: impl FnMut(usize, Selection),
     ) -> bool {
         let Ok(lease) = workbench::acquire() else {
             return false;
@@ -46,14 +46,14 @@ impl TurnCatalog {
             return false;
         }
         let (events, cut, research) = history;
-        let research = research.filter(|_| feedback.iter().any(|(_, pick)| pick.version == 4));
-        let page = HistoryPage {
-            events,
-            cut,
-            feedback,
+        let research = research.filter(|_| feedback.iter().any(|(_, pick, _)| pick.version == 4));
+        let expected = if feedback.iter().any(|(_, pick, _)| pick.version == 2) {
+            HistoryPin::Recovery(cut)
+        } else {
+            HistoryPin::Retirement(cut.retirement_generation)
         };
         let permit = lease.enter().await;
-        let (session, live_access, research) = {
+        let (page, live_access, research) = {
             let Ok((_, _authority, Some(session))) = answer_guard(
                 store,
                 key,
@@ -68,103 +68,114 @@ impl TurnCatalog {
             let Some(live_access) = self.history_selection_access(&session.meta) else {
                 return false;
             };
-            let Some(research) = research else {
-                return page.disclose(&self.origin, key, session, None, disclose);
+            let page = HistoryPage {
+                events,
+                expected,
+                session,
+                lease,
+                _permit: permit,
             };
-            (session, live_access, research)
+            let Some(research) = research else {
+                let Some((_pin, current)) = page.pin(&self.origin, key) else {
+                    return false;
+                };
+                return disclose_history(
+                    &self.origin,
+                    current,
+                    feedback,
+                    Default::default(),
+                    disclose,
+                );
+            };
+            (page, live_access, research)
         };
         let origin = self.origin.clone();
-        let key = key.clone();
-        let Ok(authorized) = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let mut authorized = Vec::new();
-            if lease.validate().is_ok() {
-                if let Ok(_peer) = origin.try_effect_guard() {
-                    page.disclose(
-                        &origin,
-                        &key,
-                        session,
-                        Some((&research, &lease, &live_access)),
-                        |index, pick| authorized.push((index, pick)),
-                    );
+        let owned_key = key.clone();
+        let Ok(Some((page, research, feedback, mut evidence))) =
+            tokio::task::spawn_blocking(move || {
+                let mut evidence = {
+                    page.lease.validate().ok()?;
+                    let _peer = origin.try_effect_guard().ok()?;
+                    let (_pin, _) = page.pin(&origin, &owned_key)?;
+                    research
+                        .with_current(|| current_evidence(&live_access, &feedback))
+                        .unwrap_or_default()
+                };
+                if research.validate().is_err() {
+                    evidence.clear();
                 }
-            }
-            authorized
-        })
-        .await
+                page.lease.validate().ok()?;
+                Some((page, research, feedback, evidence))
+            })
+            .await
         else {
             return false;
         };
-        let disclosed = !authorized.is_empty();
-        for (index, selection) in authorized {
-            disclose(index, selection);
+        #[cfg(test)]
+        before_selection_pin().await;
+        // The blocking result is provisional. Re-pin the original page at the actual write.
+        let Ok(_peer) = self.origin.try_effect_guard() else {
+            return false;
+        };
+        let Some((_pin, current)) = page.pin(&self.origin, key) else {
+            return false;
+        };
+        if page.lease.validate().is_err() {
+            return false;
         }
-        disclosed
+        if research.validate().is_err() {
+            evidence.clear();
+        }
+        disclose_history(&self.origin, current, feedback, evidence, disclose)
     }
 }
 
 struct HistoryPage {
     events: Arc<dyn crate::session::store::SessionEventStore>,
-    cut: crate::session::replay::RecoveryCut,
-    feedback: Vec<(usize, Selection)>,
+    expected: HistoryPin,
+    session: WorkbenchSession,
+    lease: workbench::Lease,
+    _permit: tokio::sync::OwnedMutexGuard<()>,
 }
 
 impl HistoryPage {
-    fn disclose(
-        self,
+    fn pin(
+        &self,
         origin: &PanelShellOrigin,
         key: &SessionKey,
-        session: WorkbenchSession,
-        research: Option<(&ResearchLease, &workbench::Lease, &Access)>,
-        mut disclose: impl FnMut(usize, Selection),
-    ) -> bool {
-        let Self {
-            events,
-            cut,
-            feedback,
-        } = self;
-        let expected = if feedback.iter().any(|(_, pick)| pick.version == 2) {
-            HistoryPin::Recovery(cut)
-        } else {
-            HistoryPin::Retirement(cut.retirement_generation)
-        };
-        let Some(_live) = session.try_pin_for_panel(origin.user_id()) else {
-            return false;
-        };
-        let Some((_pin, current)) = events
-            .recovery_store()
-            .and_then(|db| db.try_pin_history_page(key, expected))
-        else {
-            return false;
-        };
-        // No await between the snapshot, lease revalidation and disclosure under the page pins.
-        let mut evidence = std::collections::HashSet::new();
-        if let Some((research, lease, access)) = research {
-            evidence = research
-                .with_current(|| current_evidence(access, &feedback))
-                .unwrap_or_default();
-            if research.validate().is_err() {
-                evidence.clear();
-            }
-            if lease.validate().is_err() {
-                return false;
-            }
-        }
-        let mut disclosed = false;
-        for (position, (index, selection)) in feedback.into_iter().enumerate() {
-            let allowed = match selection.version {
-                1 | 3 => true,
-                2 => matches!(current, HistoryPin::Recovery(_)),
-                4 => evidence.contains(&position),
-                _ => false,
-            };
-            if allowed && origin.admits_selection_source(&selection) {
-                disclose(index, selection);
-                disclosed = true;
-            }
-        }
-        disclosed
+    ) -> Option<(impl Sized + '_, HistoryPin)> {
+        let live = self.session.try_pin_for_panel(origin.user_id())?;
+        let (pin, current) = self
+            .events
+            .recovery_store()?
+            .try_pin_history_page(key, self.expected)?;
+        Some(((live, pin), current))
     }
+}
+
+fn disclose_history(
+    origin: &PanelShellOrigin,
+    current: HistoryPin,
+    feedback: Vec<(usize, Selection, usize)>,
+    evidence: std::collections::HashSet<usize>,
+    mut disclose: impl FnMut(usize, Selection),
+) -> bool {
+    let mut remaining = crate::gateway::handlers::chat::MAX_HISTORY_FEEDBACK_BYTES;
+    let mut disclosed = false;
+    for (position, (index, selection, bytes)) in feedback.into_iter().enumerate() {
+        let allowed = match selection.version {
+            1 | 3 => true,
+            2 => matches!(current, HistoryPin::Recovery(_)),
+            4 => evidence.contains(&position),
+            _ => false,
+        };
+        if allowed && origin.admits_selection_source(&selection) && bytes <= remaining {
+            remaining -= bytes;
+            disclose(index, selection);
+            disclosed = true;
+        }
+    }
+    disclosed
 }
 
 /// Persist only `source`. Values belong to this authorized read.
@@ -422,13 +433,15 @@ fn evidence_key<'a>(access: &'a Access, selection: &'a Selection) -> Option<Evid
 
 fn current_evidence(
     access: &Access,
-    feedback: &[(usize, Selection)],
+    feedback: &[(usize, Selection, usize)],
 ) -> std::collections::HashSet<usize> {
     let picks = feedback
         .iter()
         .enumerate()
-        .filter(|(_, (_, selection))| selection.version == 4)
-        .filter_map(|(position, (_, selection))| Some((position, evidence_key(access, selection)?)))
+        .filter(|(_, (_, selection, _))| selection.version == 4)
+        .filter_map(|(position, (_, selection, _))| {
+            Some((position, evidence_key(access, selection)?))
+        })
         .collect();
     crate::research::selection::current_on_page(&access.session, picks)
 }
@@ -1078,7 +1091,7 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
         .unwrap()
         .cut
         .unwrap();
-    let single = || vec![(0, pick.clone())];
+    let single = || vec![(0, pick.clone(), 1)];
     let event_store: Arc<dyn SessionEventStore> = events.clone();
     let mut absent = meta.clone();
     absent.scope_id = None;
@@ -1143,7 +1156,40 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
             "version":"b".repeat(64),"start":2,"end":2}
     }]}))
     .unwrap();
-    let mixed = || vec![(1, lines.clone()), (2, pick.clone())];
+    let mixed = || vec![(1, lines.clone(), 1), (2, pick.clone(), 1)];
+    // Pause after blocking I/O has completed but before the response callback runs.
+    async fn race_history<T>(
+        pending: impl std::future::Future<Output = T>,
+        change: impl std::future::Future<Output = ()>,
+    ) -> T {
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let pending = BEFORE_SELECTION_PIN.scope(barrier.clone(), pending);
+        let revoke = async {
+            barrier.wait().await;
+            change.await;
+            barrier.wait().await;
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(pending, revoke).0
+        })
+        .await
+        .expect("history did not reach final disclosure")
+    }
+    let replay = async |cut| {
+        let mut rows = Vec::new();
+        let any = catalog
+            .with_history_selection(
+                sessions.as_ref(),
+                &key,
+                &access,
+                (event_store.clone(), cut, catalog.history_research()),
+                mixed(),
+                |index, _| rows.push(index),
+            )
+            .await;
+        assert_eq!(any, !rows.is_empty());
+        rows
+    };
     let mut visible = Vec::new();
     if pick.version == 4 {
         let stale = catalog.history_research().unwrap();
@@ -1157,7 +1203,7 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
         let row = &denied["messages"][0];
         assert_eq!(row["content"], request.input);
         assert!(row.get("workspace_feedback").is_none());
-        install(research::registration());
+        research_tokens = install(research::registration());
         assert!(
             catalog
                 .with_history_selection(
@@ -1177,10 +1223,27 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
             .result
             .unwrap();
         assert_eq!(restored["messages"][0]["workspace_feedback"], json!(pick));
+        let rows = race_history(replay(cut), async {
+            host.facade()
+                .replace_owned_resources(OwnedDelta::withdraw(&research_tokens), |_, _| {})
+                .unwrap();
+            install(research::registration());
+        })
+        .await;
+        assert_eq!(rows, [1]);
         let mut old = pick.clone();
         old.items[0].revision = serde_json::from_value(json!("6")).unwrap();
-        let mut page = mixed();
-        page.push((3, old));
+        // Fill the page with live rows after stale candidates. Only authorized bytes count.
+        let limit = crate::gateway::handlers::chat::MAX_HISTORY_FEEDBACK_BYTES;
+        let wire_bytes =
+            |selection: &Selection| json!({"workspace_feedback": selection}).to_string().len() - 1;
+        let line_bytes = wire_bytes(&lines);
+        let pick_bytes = wire_bytes(&pick);
+        let mut page = vec![(0, old.clone(), wire_bytes(&old))];
+        page.extend((1..=3).map(|index| (index, lines.clone(), line_bytes)));
+        page.extend((4..=2 + limit / pick_bytes).map(|index| (index, pick.clone(), pick_bytes)));
+        let count = 3 + (limit - 3 * line_bytes) / pick_bytes;
+        assert!(count < page.len() - 1);
         assert!(
             catalog
                 .with_history_selection(
@@ -1193,7 +1256,7 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
                 )
                 .await
         );
-        assert_eq!(visible, [1, 2]);
+        assert_eq!(visible, (1..=count).collect::<Vec<_>>());
         visible.clear();
     }
     assert!(
@@ -1217,7 +1280,14 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
         envelope: None,
         telecom_provenance: Default::default(),
     };
-    events.append(&key, cut.head + 1, &later, 1).await.unwrap();
+    let append = async {
+        events.append(&key, cut.head + 1, &later, 1).await.unwrap();
+    };
+    if pick.version == 4 {
+        assert_eq!(race_history(replay(cut), append).await, [2]);
+    } else {
+        append.await;
+    }
     visible.clear();
     assert!(
         catalog
@@ -1239,7 +1309,7 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
                 &key,
                 &access,
                 (event_store.clone(), cut, catalog.history_research()),
-                vec![(1, lines.clone())],
+                vec![(1, lines.clone(), 1)],
                 |_, _| panic!("stale diff"),
             )
             .await
@@ -1257,7 +1327,14 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
             .await
     );
     // A rewind can retire this page while the session and lease stay unchanged.
-    assert!(events.retire_from(&key, 1).await.unwrap() > 0);
+    let retire = async {
+        assert!(events.retire_from(&key, 1).await.unwrap() > 0);
+    };
+    if pick.version == 4 {
+        assert!(race_history(replay(cut), retire).await.is_empty());
+    } else {
+        retire.await;
+    }
     assert!(
         !catalog
             .with_history_selection(
@@ -1282,7 +1359,14 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
         .unwrap();
     assert_eq!(retired["messages"][0]["content"], request.input);
     assert!(retired["messages"][0].get("workspace_feedback").is_none());
-    assert!(tree.revoke(&workbench::id()));
+    let revoke = async {
+        assert!(tree.revoke(&workbench::id()));
+    };
+    if pick.version == 4 {
+        assert!(race_history(replay(cut), revoke).await.is_empty());
+    } else {
+        revoke.await;
+    }
     assert!(
         !catalog
             .with_history_selection(

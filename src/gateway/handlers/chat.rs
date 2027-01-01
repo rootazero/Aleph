@@ -19,6 +19,7 @@ mod history_feedback;
 #[cfg(test)]
 mod tool_history_tests;
 pub(super) use answers::stamped_answer;
+pub(super) use history_feedback::MAX_HISTORY_FEEDBACK_BYTES;
 
 use std::collections::{HashMap, HashSet};
 

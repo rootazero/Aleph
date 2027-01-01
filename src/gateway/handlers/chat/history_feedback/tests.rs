@@ -9,7 +9,7 @@ fn history_feedback(
     session: &str,
     instance: &str,
     shared: bool,
-) -> Vec<(usize, Selection)> {
+) -> Vec<(usize, Selection, usize)> {
     super::history_feedback(events, page, owner, session, instance, shared, |pick| {
         pick.version == 1
     })
@@ -191,6 +191,33 @@ fn history_feedback_bounds_escaped_wire_bytes_newest_first() {
 }
 
 #[test]
+fn stale_research_candidates_cannot_spend_the_legacy_page_budget() {
+    let mut old = marker();
+    old["selection"]["items"][0]["key"]["id"] = json!("\"".repeat(15000));
+    let stale = json!({"type":"workspace_feedback","selection":{"version":4,"items":[{
+        "key":{"session":"s","kind":"research","id":"z".repeat(8000)},"revision":"6",
+        "session_instance":"i","component":"evidence","range":{"type":"evidence",
+        "run_id":"run","source_id":"source","digest":"b".repeat(64)}
+    }]}});
+    let mut events = vec![event(1, vec![old], None)];
+    events.extend((2..=64).map(|seq| event(seq, vec![stale.clone()], None)));
+    let page: Vec<_> = (1..=64).map(|seq| row(seq, None)).collect();
+    let picks = super::history_feedback(&events, &page, "alice", "s", "i", false, |_| true);
+    assert_eq!(picks[0].0, 63);
+    assert!(picks.len() < page.len());
+    assert_eq!(picks.last().unwrap().0, 0);
+    assert!(picks.iter().map(|p| p.2).sum::<usize>() > MAX_HISTORY_FEEDBACK_BYTES);
+    assert!(
+        picks
+            .iter()
+            .filter(|p| p.1.version == 4)
+            .map(|p| p.2)
+            .sum::<usize>()
+            <= MAX_HISTORY_FEEDBACK_BYTES
+    );
+}
+
+#[test]
 fn history_feedback_filters_mixed_versions_before_disclosure() {
     let lines = json!({"type":"workspace_feedback","selection":{"version":2,"items":[{
         "key":{"session":"s","kind":"surface","id":"review"},"revision":"1",
@@ -224,7 +251,7 @@ fn history_feedback_filters_mixed_versions_before_disclosure() {
             versions.contains(&v.version)
         });
         assert_eq!(picked.iter().map(|p| p.0).collect::<Vec<_>>(), expected);
-        for (index, selection) in picked {
+        for (index, selection, _) in picked {
             let original = match index {
                 0 => marker(),
                 1 => lines.clone(),
@@ -295,7 +322,7 @@ async fn history_feedback_checks_each_v3_source_on_a_mixed_page() {
             origin.admits_selection_source(pick)
         });
         assert_eq!(picks.iter().map(|p| p.0).collect::<Vec<_>>(), expected);
-        for (index, selection) in picks {
+        for (index, selection, _) in picks {
             assert_eq!(json!(selection), markers[index]["selection"]);
         }
     }
