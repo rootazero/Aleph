@@ -268,3 +268,54 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(report['errors'], [])
         self.assertEqual(report['sample_gaps'][0]['metric'], 'children')
         self.assertEqual(report['returncode'], 0)
+
+    def test_child_launched_during_blocked_root_sample_is_reaped(self):
+        entered = self.out / 'sampling'
+        finished = self.out / 'natural'
+        code = '''import pathlib, subprocess, sys, time
+while not pathlib.Path(sys.argv[1]).exists():
+    time.sleep(.01)
+subprocess.run([sys.executable, '-c',
+    'import pathlib, sys, time; time.sleep(1.5); pathlib.Path(sys.argv[1]).touch()', sys.argv[2]])
+'''
+        release = runtime.threading.Event()
+
+        def blocked(process):
+            entered.touch()
+            release.wait(3)
+            raise RuntimeError('blocked')
+
+        try:
+            with patch.object(runtime, 'sample', blocked):
+                start = time.monotonic()
+                report = runtime.supervise([sys.executable, '-c', code, str(entered), str(finished)],
+                                           self.out, timeout=.75)
+                elapsed = time.monotonic() - start
+        finally:
+            release.set()
+        self.assertLess(elapsed, 1.5)
+        self.assertTrue(report['timeout'])
+        self.assertEqual(len(report['observed_children']), 1)
+        self.assertEqual(len(report['before_cleanup']), 2)
+        self.assertFalse(report['survivors'])
+        self.assertFalse(finished.exists())
+
+    def test_blocked_tree_query_does_not_delay_normal_exit(self):
+        release = runtime.threading.Event()
+
+        def blocked(*args, **kwargs):
+            release.wait(2)
+            return []
+
+        try:
+            with patch.object(runtime.psutil.Process, 'children', blocked):
+                start = time.monotonic()
+                report = runtime.supervise([sys.executable, '-c', 'import time;time.sleep(.2)'],
+                                           self.out, timeout=4)
+                elapsed = time.monotonic() - start
+        finally:
+            release.set()
+        self.assertLess(elapsed, 1.2)
+        self.assertEqual(report['returncode'], 0)
+        self.assertFalse(report['timeout'])
+        self.assertIn('collector still blocked after probe exit', report['errors'])

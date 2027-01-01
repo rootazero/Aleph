@@ -174,9 +174,17 @@ def save(path, data):
     path.write_text(json.dumps(data, indent=2), encoding='utf-8')
 
 
-def collect_samples(root, started, stop, messages):
-    known = set()
+def collect_samples(root, started, stop, messages, snapshot, discover):
     pending = {}
+
+    def send(kind, payload):
+        while True:
+            try:
+                messages.put((kind, payload), timeout=.045)
+                return
+            except queue.Full:
+                if stop.is_set():
+                    return
 
     def measure(process, metric, read):
         key = (process, metric)
@@ -190,7 +198,7 @@ def collect_samples(root, started, stop, messages):
                 status = state(process)
             except psutil.Error as status_error:
                 evidence['status'] = repr(status_error)
-                messages.put(('failure', evidence))
+                send('failure', evidence)
                 return None
             evidence['status'] = status
             vanished = isinstance(exc, psutil.NoSuchProcess) or (
@@ -198,41 +206,51 @@ def collect_samples(root, started, stop, messages):
             # macOS can still report idle immediately after a failed exit-time read.
             if vanished and (status in ('gone', psutil.STATUS_ZOMBIE) or
                              now - pending.setdefault(key, now) < .15):
-                messages.put(('gap', evidence))
+                send('gap', evidence)
             else:
-                messages.put(('failure', evidence))
+                send('failure', evidence)
             return None
         pending.pop(key, None)
         return result
 
     try:
         while not stop.is_set():
-            tree = measure(root, 'children', lambda: root.children(recursive=True)) or []
-            messages.put(('tree', tree))
-            known.update(tree)
-            rows = []
-            for process in [root, *known]:
-                if stop.is_set():
-                    return
-                if not process.is_running():
-                    continue
-                row = measure(process, 'sample', lambda: sample(process))
-                if row is not None:
-                    rows.append((process, row))
-            messages.put(('rows', (int((time.monotonic() - started) * 1e6), rows)))
+            if discover:
+                tree = measure(root, 'children', lambda: root.children(recursive=True))
+                if tree:
+                    snapshot(tree)
+            else:
+                rows = []
+                for process in [root, *snapshot()]:
+                    if stop.is_set():
+                        return
+                    if not process.is_running():
+                        continue
+                    row = measure(process, 'sample', lambda: sample(process))
+                    if row is not None:
+                        rows.append((process, row))
+                send('rows', (int((time.monotonic() - started) * 1e6), rows))
             if stop.wait(.045):
                 return
     except Exception as exc:
-        messages.put(('failure', dict(pid=root.pid, error=repr(exc), metric='collector')))
+        send('failure', dict(pid=root.pid, error=repr(exc), metric='collector'))
     finally:
-        messages.put(('done', None))
+        send('done', None)
 
 
 def supervise(command, out, timeout=32):
     errors = []
     report = dict(errors=errors, timeout=False, sample_gaps=[], peak_private_lower_bound=0,
                   memory_metric='phys_footprint' if sys.platform == 'darwin' else 'USS')
-    known = set()
+    discovered = set()
+    lock = threading.Lock()
+
+    def snapshot(tree=()):
+        # Publish identities independently of metric collection. No OS calls under the lock.
+        with lock:
+            discovered.update(tree)
+            return discovered.copy()
+
     measured = set()
     direct = set()
     with (out / 'probe.log').open('xb') as log, (out / 'samples.jsonl').open('x') as samples:
@@ -240,27 +258,33 @@ def supervise(command, out, timeout=32):
         root = psutil.Popen(command, stdout=log, stderr=subprocess.STDOUT,
                             env=dict(os.environ, ALEPH_APP_QA_OUT=str(out / 'probe')))
         stop = threading.Event()
-        messages = queue.Queue()
-        # Never join a blocked OS metric call on the deadline or cleanup path.
-        worker = threading.Thread(target=collect_samples, args=(root, started, stop, messages),
-                                  daemon=True)
+        messages = queue.Queue(maxsize=8)
+        # Neither a blocked tree query nor a blocked metric may delay timeout cleanup.
+        workers = [threading.Thread(target=collect_samples, daemon=True,
+                                    args=(root, started, stop, messages, snapshot, discover))
+                   for discover in (True, False)]
         try:
             report['root'] = identity(root)
-            worker.start()
-            while True:
+            for worker in workers:
+                worker.start()
+            active = len(workers)
+            drain_until = None
+            while active:
                 remaining = timeout - (time.monotonic() - started)
                 if remaining <= 0:
                     break
-                if root.poll() is not None:
+                if drain_until is None and root.poll() is not None:
                     stop.set()
+                    drain_until = time.monotonic() + .15
+                if drain_until is not None and time.monotonic() >= drain_until:
+                    errors.append('collector still blocked after probe exit')
+                    break
                 try:
                     kind, payload = messages.get(timeout=min(.045, remaining))
                 except queue.Empty:
                     continue
                 if kind == 'done':
-                    break
-                if kind == 'tree':
-                    known.update(payload)
+                    active -= 1
                 elif kind == 'failure':
                     report['sample_failure'] = payload
                     errors.append(f"sample {payload['pid']}: {payload['error']}")
@@ -288,6 +312,7 @@ def supervise(command, out, timeout=32):
             report['returncode'] = root.poll()
             if report['returncode'] != 0:
                 errors.append(f"probe return code {report['returncode']}")
+            known = snapshot()
             live = [p for p in [root, *known] if p.is_running()]
             report['observed_children'] = [identity(p) for p in known]
             if not direct or (known | {root}) - measured:
@@ -367,7 +392,7 @@ def main(argv=None):
                                'frozen ticks do not establish absence of hidden frames',
                                'zero denied requests does not establish network isolation',
                                'sampling gaps and short-lived descendants make resource totals lower bounds',
-                               'blocked sampling can hide descendants until the OS call returns',
+                               'blocked tree queries can miss descendants, even with independent metric collection',
                                'sampled descendants cannot establish containment or resource limits'])
     try:
         report['chrome'] = str(executable(os.environ['ALEPH_BROWSER_LIVE_CHROME_PATH']))
