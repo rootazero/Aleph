@@ -48,6 +48,7 @@ macro_rules! workbench_object {
 }
 
 pub mod answer;
+pub mod application;
 pub mod catalog;
 pub mod design_review;
 pub mod selection;
