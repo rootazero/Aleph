@@ -42,9 +42,11 @@ fn select(
     content: Option<&str>,
     preferred: Option<ViewId>,
 ) -> Option<ViewId> {
-    views
-        .iter()
-        .filter(|v| v.status == PanelTabStatus::Enabled)
+    let mut enabled = views.iter().filter(|v| v.status == PanelTabStatus::Enabled);
+    if kind == ResourceKind::Application {
+        return enabled.find(|v| v.id == ViewId::Catalog).map(|v| v.id);
+    }
+    enabled
         .filter_map(|v| {
             let direct = kind == v.document_kind;
             let exact = content.is_some_and(|c| v.accepts.iter().any(|a| a == c));
@@ -718,7 +720,8 @@ impl WorkbenchModel {
                 return Close;
             }
         }
-        if revision < entry.revision {
+        // A manual application read can target history without lowering the offer floor.
+        if revision < entry.revision && (auto || key.kind != ResourceKind::Application) {
             return keep();
         }
         let resource = Resource {
@@ -780,7 +783,7 @@ impl WorkbenchModel {
         self.proposals.retain(|r| r.key != *key);
         self.last_shown = request;
         let entry = self.saved.entry(local).or_default();
-        entry.revision = revision;
+        entry.revision = entry.revision.max(revision);
         entry.view = Some(view);
         entry.viewport.take_if(|v| !v.is_valid());
         self.directory = None;
@@ -1518,6 +1521,98 @@ mod tests {
     ) -> WorkspaceEffect {
         let id = begin(m, s, k, auto);
         m.reduce(reply(s, k, id, revision, Activity::default()))
+    }
+
+    #[test]
+    fn application_requires_enabled_catalog_even_with_preferred_matching_impostor() {
+        let mut views = catalog();
+        views[1].document_kind = ResourceKind::Application;
+        let choose = |views: &[View]| {
+            select(
+                views,
+                ResourceKind::Application,
+                Some("canvas"),
+                Some(ViewId::Canvas),
+            )
+        };
+        assert_eq!(choose(&views), None);
+        views.push(View {
+            id: ViewId::Catalog,
+            status: PanelTabStatus::Disabled,
+            document_kind: ResourceKind::Surface,
+            accepts: vec!["surface".into()],
+        });
+        assert_eq!(choose(&views), None);
+        views.last_mut().unwrap().status = PanelTabStatus::Enabled;
+        assert_eq!(choose(&views), Some(ViewId::Catalog));
+    }
+
+    #[test]
+    fn application_manual_history_preserves_offer_floor_and_grant_lifetime() {
+        let mut m = WorkbenchModel::default();
+        let s = scope("s", "run", 1);
+        let k = ResourceKey {
+            kind: ResourceKind::Application,
+            ..key(&s, "app")
+        };
+        let mut workspace = catalog();
+        workspace.push(View {
+            id: ViewId::Catalog,
+            status: PanelTabStatus::Enabled,
+            document_kind: ResourceKind::Surface,
+            accepts: vec!["surface".into()],
+        });
+        m.reduce(Switch {
+            scope: s.clone(),
+            workspace: workspace.clone(),
+        });
+        let grant = |request, revision, instance: &str| {
+            reply(
+                &s,
+                &k,
+                request,
+                revision,
+                Activity {
+                    instance: Some(instance.into()),
+                    ..Default::default()
+                },
+            )
+        };
+        for revision in [3, 1] {
+            let request = begin(&mut m, &s, &k, false);
+            let Show { resource, .. } = m.reduce(grant(request, revision, "a")) else {
+                panic!("expected summary")
+            };
+            assert_eq!(
+                (resource.view, resource.revision, resource.key),
+                (ViewId::Catalog, revision, k.clone())
+            );
+        }
+        let request = begin(&mut m, &s, &k, true);
+        assert_eq!(m.reduce(grant(request, 2, "a")), keep());
+        let stale = begin(&mut m, &s, &k, false);
+        let request = begin(&mut m, &s, &k, false);
+        assert_eq!(m.reduce(grant(request, 1, "b")), Close);
+        assert_eq!(m.reduce(grant(stale, 1, "a")), keep());
+        let late = begin(&mut m, &s, &k, false);
+        m.reduce(Switch {
+            scope: scope("s", "run", 2),
+            workspace,
+        });
+        assert_eq!(m.reduce(grant(late, 3, "a")), keep());
+        let next = scope("s", "run", 2);
+        let pending = begin(&mut m, &next, &k, false);
+        assert_eq!(
+            m.reduce(Revoke {
+                scope: next.clone()
+            }),
+            Close
+        );
+        assert_eq!(
+            m.reduce(reply(&next, &k, pending, 1, Activity::default())),
+            keep()
+        );
+        assert!(m.active.is_none());
     }
 
     #[test]
