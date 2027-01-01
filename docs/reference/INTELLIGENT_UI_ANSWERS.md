@@ -97,4 +97,5 @@
 ### 表格反馈矩阵补记
 
 - `matrix164` 保留首次 `RuntimeError`。两批均使用 `7d97c6ff0fbb` 构建。Web 1320、390 各跑中英文，四组均回读 1 个范围、4 格，自动检查通过，诊断标记仍为 `passed=false`。当时的检查器会漏检字符串内复制的原始回答块。
-- 加强检查后的 `matrix166` 中 1320 中文报 `RuntimeError`，另三组自动检查通过，仍为诊断。嵌套编码的检查仍需复核。保留两批结果，M2 未验收。用[场景脚本](../../qa/workbench/chat_answer.py)的 Web v2 `--sheet-feedback` 和[反馈检查](../../qa/workbench/sheet_feedback.py)复测。表格 v1 与差异行 v2 的授权及恢复见[专业工作空间](INTELLIGENT_UI_WORKSPACE.md#目录与发送边界)。
+- 加强检查后的 `matrix166` 中 1320 中文报 `RuntimeError`，另三组自动检查通过，仍为诊断。保留两批结果，M2 未验收。用[场景脚本](../../qa/workbench/chat_answer.py)的 Web v2 `--sheet-feedback` 和[反馈检查](../../qa/workbench/sheet_feedback.py)复测。表格 v1 与差异行 v2 的授权及恢复见[专业工作空间](INTELLIGENT_UI_WORKSPACE.md#目录与发送边界)。
+- `31404ec92d` 的反馈检查会漏掉额外复制的首个未完成回答块和末个完成回答块。将 `history: ` 与回答块 JSON 一起编码为字符串，再将内层引号的 `\"` 换成 `\u0022` 即可复现。同时把花括号换成 `\u007b` 和 `\u007d` 也会漏检。检查器现按 JSON 解码字符串、对象和数组，递归核对键和值，拒绝重复键，并限制嵌套深度、尝试次数和失败扫描量。修复仅涉及额外数据判定，脚本回归通过不能替代实机复测。

@@ -206,6 +206,32 @@ class SheetFeedbackTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(bad)
 
+    def test_extra_data_decodes_escaped_history_in_strings_and_keys(self):
+        for complete in (False, True):
+            for data in (qa.block(complete), dict(action='present_answer', block=qa.block(complete))):
+                history = 'history: ' + json.dumps(data)
+                quoted = json.dumps(history).replace(r'\"', r'\u0022')
+                escaped = quoted.replace('{', r'\u007b').replace('}', r'\u007d')
+                for text in (quoted, escaped):
+                    self.assertEqual(json.loads(text), history)
+                    for extra in (text, 'note: "edited" ' + text, json.dumps(text),
+                                  {text: None}, json.dumps([{text: None}])):
+                        with self.subTest(complete=complete, extra=extra), self.assertRaises(feedback.CheckFailed):
+                            feedback.check_extra_data(extra)
+        duplicate = r'"history: \u007b\u0022x\u0022:1,\u0022x\u0022:2\u007d"'
+        with self.assertRaisesRegex(feedback.CheckFailed, '字段重复'):
+            feedback.check_extra_data(duplicate)
+
+    def test_extra_data_keeps_benign_strings_separate_and_bounds_decoding(self):
+        for text in ('"history: data"', 'history: ""', '"a" "b"', '"edited""history: {draft}"',
+                     json.dumps(json.dumps({'description': 'This tool edited the selection'}))):
+            feedback.check_extra_data(text)
+        for text in ('"ok" ' * 4097, '[' * 128 + ' ' * 100000 + '?'):
+            with self.assertRaisesRegex(feedback.CheckFailed, '次数过多'):
+                feedback.check_extra_data(text)
+        with self.assertRaisesRegex(feedback.CheckFailed, '嵌套过深'):
+            feedback.check_extra_data('[' * 65 + '0' + ']' * 65)
+
     def test_provider_only_receives_one_selected_rectangle(self):
         values = [[EDIT, '60'], ['B', '120']]
         def payload(grid):
