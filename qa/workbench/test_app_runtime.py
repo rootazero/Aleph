@@ -4,7 +4,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image, ImageDraw
 
@@ -240,6 +240,35 @@ class RuntimeTest(unittest.TestCase):
                 self.assertTrue(report['timeout'])
                 self.assertFalse(report['survivors'])
                 self.assertTrue((out / 'end.json').is_file())
+
+    def test_windows_sample_uses_private_commit_without_uss(self):
+        process = Mock(pid=42)
+        process.memory_info.return_value = Mock(private=123, rss=456)
+        with patch.object(runtime, 'sys', platform='win32'):
+            row = runtime.sample(process)
+        process.memory_full_info.assert_not_called()
+        self.assertEqual(row['private_bytes'], 123)
+        self.assertEqual(row['rss'], 456)
+
+    def test_windows_private_commit_denial_is_a_failure_even_if_gone(self):
+        for status in ('running', 'gone'):
+            out = self.out / status
+            out.mkdir()
+            with (self.subTest(status=status), patch.object(runtime, 'sys', platform='win32'),
+                  patch.object(runtime, 'state', return_value=status),
+                  patch.object(runtime.psutil.Process, 'num_handles', create=True, return_value=1),
+                  patch.object(runtime.psutil.Process, 'memory_info', side_effect=runtime.psutil.AccessDenied()),
+                  patch.object(runtime.psutil.Process, 'memory_full_info') as full):
+                report = runtime.supervise([sys.executable, '-c', 'import time;time.sleep(.5)'], out)
+                self.assertEqual(report['memory_metric'], 'Windows private committed bytes')
+                for term in ('lower bound', 'phys_footprint', 'USS'):
+                    self.assertIn(term, report['memory_metric_note'])
+                full.assert_not_called()
+                self.assertTrue(report['errors'])
+                self.assertEqual(report['sample_gaps'], [])
+                self.assertEqual(report['sample_failure']['metric'], 'private_bytes')
+                self.assertEqual(report['sample_failure']['status'], status)
+                self.assertIn('AccessDenied', report['sample_failure']['error'])
 
     def test_failed_metric_preserves_immediate_evidence(self):
         with patch.object(runtime, 'private_bytes', side_effect=runtime.psutil.AccessDenied()):

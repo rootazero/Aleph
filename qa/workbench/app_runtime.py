@@ -130,6 +130,8 @@ def validate(directory, rows, pid, children, duration_us):
 
 
 def private_bytes(process):
+    if sys.platform == 'win32':
+        return process.memory_info().private
     if sys.platform != 'darwin':
         return process.memory_full_info().uss
     # rusage_info_v0 starts with a 16-byte UUID. ri_phys_footprint is at byte 72.
@@ -240,8 +242,15 @@ def collect_samples(root, started, stop, messages, snapshot, discover):
 
 def supervise(command, out, timeout=32):
     errors = []
-    report = dict(errors=errors, timeout=False, sample_gaps=[], peak_private_lower_bound=0,
-                  memory_metric='phys_footprint' if sys.platform == 'darwin' else 'USS')
+    report = dict(errors=errors, timeout=False, sample_gaps=[], peak_private_lower_bound=0)
+    if sys.platform == 'win32':
+        report['memory_metric'] = 'Windows private committed bytes'
+        report['memory_metric_note'] = (
+            'peak_private_lower_bound is the largest sampled sum across descendants, excluding the probe. '
+            'It is a lower bound because sampling can miss peaks. Do not compare it with macOS '
+            'phys_footprint or historical USS measurements.')
+    else:
+        report['memory_metric'] = 'phys_footprint' if sys.platform == 'darwin' else 'USS'
     discovered = set()
     lock = threading.Lock()
 
