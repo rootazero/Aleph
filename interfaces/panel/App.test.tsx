@@ -31392,8 +31392,9 @@ for (const width of [390, 1320]) test(`catalog application exact history and ret
   await change("application", "one");
   await app.waitFor("Loan summary 1");
   expect(reads().slice(3)).toEqual(Array(2).fill({ session: "s-1", instance: "one", action: "summary", key, revision: "1" }));
-  await app.press("Back");
+  await app.press("label:Back to applications");
   await app.waitFor("View loan");
+  expect(app.shows("label:Back to applications")).toBe(false);
   await app.press("Back to catalog");
   await app.waitFor("existing-form");
   expect(rpcParams(app, "workbench.list")).toHaveLength(1);
@@ -31401,6 +31402,13 @@ for (const width of [390, 1320]) test(`catalog application exact history and ret
   await app.waitFor("模拟应用");
   await app.press("模拟应用");
   await app.waitFor("Loan summary 2");
+  await app.press("查看 loan");
+  await app.waitFor("版本历史");
+  if (width === 390) expect(app.shows("label:返回对话")).toBe(true);
+  await app.press("label:返回应用列表");
+  await app.waitFor("查看 loan");
+  await app.press("返回目录");
+  await app.waitFor("existing-form");
 });
 
 test("catalog application stays absent on old connections", async () => {
@@ -31869,6 +31877,9 @@ for (const source of ["live", "history", "recreated", "legacy", "disabled", "old
     await app.waitFor("Loan summary 1");
     expect(rpcParams(app, "workbench.application")).toEqual([{ session: "s-1", instance, action: "summary", key, revision: "1" }]);
     expect(rpcCalls(app, "workbench.list")).toBe(1);
+    await app.press("label:Back to applications");
+    await app.waitFor("View internal-loan");
+    expect(app.shows("Loan summary 1")).toBe(false);
   } else {
     await app.waitFor("Cannot open this resource");
     expect(rpcCalls(app, "workbench.application")).toBe(0);

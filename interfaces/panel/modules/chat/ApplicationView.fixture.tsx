@@ -62,7 +62,7 @@ function Fixture() {
   return <View class="flex-1">
     <View class="flex-row flex-wrap">
       <Each of={["delay", "empty", "error", "normal", "long"]}>{name => <PanelAction label={name()} onPress={() => { mode = name(); update.update(n => n + 1); }} />}</Each>
-      <Each of={["Back", "Older versions", "Retry", "Version history", "More applications", "View A"]}>{label =>
+      <Each of={["Back to applications", "Older versions", "Retry", "Version history", "More applications", "View A"]}>{label =>
         <PanelAction label={`save ${label()}`} onPress={() => { saved = handlers.get(label()); if (!saved) throw Error("Missing action"); }} />}
       </Each>
       <PanelAction label="replay" onPress={() => saved?.()} />

@@ -5055,6 +5055,7 @@ export type Args = {
   "workbench.panel.attach_a_screenshot_of_the_current_page_to_this_conversation": undefined;
   "workbench.panel.attach_filename": { "filename": string };
   "workbench.panel.back": undefined;
+  "workbench.panel.back_to_applications": undefined;
   "workbench.panel.back_to_chat": undefined;
   "workbench.panel.back_to_conversation": undefined;
   "workbench.panel.back_to_files": undefined;
@@ -40736,6 +40737,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Back";
           case "zh-Hans": return "返回";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.panel.back_to_applications":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Back to applications";
+          case "zh-Hans": return "返回应用列表";
         }
         throw new RangeError("Unknown locale");
       case "workbench.panel.back_to_chat":

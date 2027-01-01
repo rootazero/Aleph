@@ -170,7 +170,7 @@ export function ApplicationView(props: {
   return <Scroll scrollbar class="flex-1 min-h-0"><View class="gap-2 p-2">
     <Text class="text-foreground font-semibold">{t("workbench.application.title")}</Text>
     <If when={props.context() && applicationsAvailable(sdk)} else={<PanelStatus message={t("workbench.application.missing")} />}>
-      <If when={props.selection()}><Action label={t("workbench.panel.back")} onPress={back()} /></If>
+      <If when={props.selection()}><Action label={t("workbench.panel.back_to_applications")} onPress={back()} /></If>
       <Each of={rows()} key={row => `${row.id}:${row.revision}`}>{row => <View class="gap-2 p-2 rounded-md bg-muted">
         <Text class="text-foreground font-semibold">{t("workbench.application.name", { id: row().id })}</Text>
         <Text class="text-foreground">{t("workbench.application.version", { revision: row().revision })}</Text>

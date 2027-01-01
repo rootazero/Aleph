@@ -6587,6 +6587,7 @@
       "filename": "string"
     },
     "workbench.panel.back": {},
+    "workbench.panel.back_to_applications": {},
     "workbench.panel.back_to_chat": {},
     "workbench.panel.back_to_conversation": {},
     "workbench.panel.back_to_files": {},

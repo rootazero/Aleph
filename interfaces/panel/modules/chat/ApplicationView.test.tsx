@@ -32,6 +32,7 @@ for (const width of [390, 1100]) for (const zh of [true, false]) {
     expect(app.shows("Current")).toBe(true);
     await app.press(zh ? "查看版本 2" : "View version 2");
     await app.waitFor("Historical");
+    expect(app.shows(zh ? "返回应用列表" : "Back to applications")).toBe(true);
     await app.press("empty");
     await app.waitFor(zh ? "此版本已失效或不可访问" : "This version is no longer available");
     expect(app.shows("Head")).toBe(false);
@@ -151,7 +152,7 @@ test("application refresh cancels history and retains the exact selection", asyn
   await app.waitFor("history 17");
   expect(app.shows("history 18")).toBe(false);
   expect(app.shows("Current")).toBe(true);
-  await app.press("Back");
+  await app.press("Back to applications");
   await app.waitFor("Head");
   expect(app.shows("6 reads")).toBe(true);
 });
@@ -218,7 +219,7 @@ for (const change of ["grant", "generation"]) test(`application drops old respon
   expect(app.shows("Head")).toBe(true);
 });
 
-for (const label of ["Back", "Version history", "Older versions", "Retry", "More applications", "View A"]) {
+for (const label of ["Back to applications", "Version history", "Older versions", "Retry", "More applications", "View A"]) {
   test(`application ignores old ${label} after renewed authorization`, async () => {
     const app = await fixture();
     const list = label === "More applications" || label === "View A";
@@ -276,14 +277,14 @@ test("application ignores back retained across instance replacement", async () =
   await app.waitFor("Head");
   await app.press("View A");
   await app.waitFor("Current");
-  await app.press("save Back");
+  await app.press("save Back to applications");
   await app.press("replace");
   await app.waitFor("3 reads");
   await app.waitFor("Current");
   await app.press("replay");
   expect(app.shows("Current")).toBe(true);
   expect(app.shows("3 reads")).toBe(true);
-  await app.press("Back");
+  await app.press("Back to applications");
   await app.waitFor("Head");
 });
 
