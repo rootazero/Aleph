@@ -907,10 +907,11 @@ def capture(revision: str, host: str, stage: int, out: Path) -> int:
     return int(not run['passed'])
 
 
-def matrix(before, after, out):
+def matrix(before, after, out, apps=False, after_server=None):
     sys.path.insert(0, str(HERE.parent))
     from catalog_matrix import run_matrix
-    return run_matrix(resolve(before), resolve(after), out.resolve())
+    return run_matrix(resolve(before), resolve(after), out.resolve(), apps=apps,
+                      after_server=resolve(after_server) if after_server else None)
 
 
 def main():
@@ -922,6 +923,8 @@ def main():
     record.add_argument('--stage', required=True, type=int, choices=(1, 2, 3))
     diff = commands.add_parser('compare')
     pairs = commands.add_parser('matrix')
+    pairs.add_argument('--apps', action='store_true', help='对比目录 v2 下的应用摘要协商')
+    pairs.add_argument('--after-server', help='应用矩阵单独指定新服务提交，默认使用 --after')
     for key in ('--before', '--after'):
         pairs.add_argument(key, required=True)
         diff.add_argument(key, required=True, type=Path)

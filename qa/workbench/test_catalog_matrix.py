@@ -1,6 +1,8 @@
 import json
 import sys
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from websockets.exceptions import ConnectionClosed
@@ -57,6 +59,83 @@ class CatalogMatrix(unittest.TestCase):
         servers.pop()
         with self.assertRaises(AssertionError):
             matrix.status(servers)
+
+    def apps_servers(self):
+        servers = []
+        for core in (False, True):
+            results = []
+            for client in (False, True):
+                granted = core and client
+                deps = ['live_events', 'workspace_v1', *clients.CATALOG]
+                result = {}
+                for side in (matrix.IPC, matrix.WEB):
+                    result[side] = dict(catalog_version=2, offered=clients.CATALOG, granted=clients.CATALOG,
+                                        apps_offer=deps + ['workspace_apps_v1'] * client,
+                                        apps_grant=deps + ['workspace_apps_v1'] * granted,
+                                        workspace_apps_v1=granted)
+                results.append(result)
+            servers.append(dict(clients=results))
+        return servers
+
+    def test_apps_requires_each_observation_on_both_channels(self):
+        self.assertEqual(matrix.status(self.apps_servers(), apps=True), 'passed')
+        for side in (matrix.IPC, matrix.WEB):
+            for core in (0, 1):
+                for client in (0, 1):
+                    for field in ('apps_offer', 'apps_grant', 'workspace_apps_v1'):
+                        servers = self.apps_servers()
+                        row = servers[core]['clients'][client][side]
+                        value = row.pop(field)
+                        with self.assertRaises(AssertionError):
+                            matrix.status(servers, apps=True)
+                        row[field] = not value if type(value) is bool else value + ['workspace_apps_v1']
+                        with self.assertRaises(AssertionError):
+                            matrix.status(servers, apps=True)
+            for change in [dict(workspace_apps_v1=1), dict(catalog_version=1), dict(pending='v1'),
+                           dict(apps_grant=['workspace_apps_v1', *clients.CATALOG]),
+                           dict(apps_offer=['workspace_apps_v1', 'workspace_v1', 'live_events']),
+                           dict(granted=clients.CATALOG[:1])]:
+                servers = self.apps_servers()
+                servers[1]['clients'][1][side].update(change)
+                with self.assertRaises(AssertionError):
+                    matrix.status(servers, apps=True)
+
+    def test_apps_production_probe_rejects_new_client_grant_on_old_core(self):
+        run = dict(new_client=True, new_core=True, catalog_client=True, order=[matrix.IPC])
+        row = self.apps_servers()[0]['clients'][1][matrix.IPC]
+        row.update(state='connected', error=None, negotiated=True, native=True, tray=True,
+                   wire=clients.expected_views(run))
+        row['workspace'] = dict.fromkeys(row['wire'], 'enabled')
+        archive = dict(revision='test', modern=True, catalog_version=2, apps=True)
+        with patch('production_clients.subprocess.run') as probe:
+            probe.return_value.stdout = json.dumps(row)
+            clients.verify_clients(archive, run, 'ipc', None, None, None, catalog_version=2, apps=False)
+            with self.assertRaises(AssertionError):
+                clients.verify_clients(archive, run, 'ipc', None, None, None, catalog_version=2)
+            row['apps_grant'].append('workspace_apps_v1')
+            probe.return_value.stdout = json.dumps(row)
+            with self.assertRaises(AssertionError):
+                clients.verify_clients(archive, run, 'ipc', None, None, None, catalog_version=2, apps=False)
+
+    def test_apps_matrix_builds_two_v2_clients_and_separate_server(self):
+        fixtures = iter(self.apps_servers())
+
+        def exercise(server, clients, version, out, result, *, apps):
+            self.assertEqual(version, 2)
+            self.assertIs(apps, result['revision'] == 'server')
+            result.update(next(fixtures))
+
+        root = adaptive.ROOT / 'target/qa/m5'
+        root.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=root) as out, patch.object(sys, 'platform', 'darwin'), \
+                patch.object(matrix, 'build_client') as build, patch.object(matrix, 'exercise', exercise), \
+                patch.object(adaptive, 'archive', return_value=Path(out)), patch.object(matrix.subprocess, 'run'):
+            self.assertEqual(matrix.run_matrix('old', 'client', Path(out), apps=True, after_server='server'), 0)
+            self.assertEqual([(call.args[1], call.kwargs) for call in build.call_args_list], [
+                ('old', dict(catalog_version=2, apps=False)), ('client', dict(catalog_version=2, apps=True))])
+            report = json.loads((Path(out) / 'matrix.json').read_text())
+            self.assertEqual([server['revision'] for server in report['servers']], ['old', 'server'])
+            self.assertEqual(report['status'], 'passed')
 
     def test_event_drain_rejects_leak_and_missing_revision(self):
         def event(name, revision):

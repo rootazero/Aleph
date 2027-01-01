@@ -17,6 +17,11 @@ function observe(offered, granted) {
   const select = features => features.filter(name => name.startsWith('workspace_catalog_v'));
   catalog.offered = select(offered);
   catalog.granted = select(granted);
+  if (input.client.apps !== undefined) {
+    const relevant = name => ['live_events', 'workspace_v1', 'workspace_apps_v1'].includes(name) || name.startsWith('workspace_catalog_v');
+    catalog.apps_offer = offered.filter(relevant);
+    catalog.apps_grant = granted.filter(relevant);
+  }
 }
 
 function probe(executable, test, data) {
@@ -72,7 +77,7 @@ registerHooks({
     return next(specifier === './sdk' ? './sdk.ts' : specifier, context);
   },
   load(url, context, next) {
-    if (url.endsWith('/web/host.js')) return { format: 'module', source: readFileSync(new URL(url)), shortCircuit: true };
+    if (url.endsWith('/web/host.js') || url.endsWith('/web/i18n.generated.js')) return { format: 'module', source: readFileSync(new URL(url)), shortCircuit: true };
     if (url.endsWith('.ts')) {
       const { code: source } = transformSync(readFileSync(new URL(url), 'utf8'), { loader: 'ts' });
       return { format: 'module', source, shortCircuit: true };
@@ -83,6 +88,15 @@ registerHooks({
 const { state, snapshot } = input.endpoint ? probe(desktop, 'workbench_desktop_probe', {}) : await web();
 const { readConnection } = await import(pathToFileURL(`${panel}/shell/panelRpc.ts`));
 const connection = readConnection(state);
+if (input.client.apps !== undefined) {
+  // Older hosts omit this field. readConnection omits false even on a current host.
+  const raw = state.workspace_apps_v1;
+  if (typeof raw !== 'boolean' && !(input.client.apps === false && raw === undefined)) {
+    throw new Error('Missing or invalid workspace_apps_v1 host observation');
+  }
+  catalog.workspace_apps_v1 = connection.workspace_apps_v1 === true;
+  if (catalog.workspace_apps_v1 !== (raw === true)) throw new Error('Inconsistent workspace_apps_v1');
+}
 const view = modern
   ? (await import(pathToFileURL(`${panel}/shell/view.ts`))).projectPanelView(snapshot, null, connection, 0)
   : PanelModel.view(snapshot, null);

@@ -45,7 +45,20 @@ def check_catalog(offered, granted, catalog_version):
     return len(expected)
 
 
-def build_client(output, revision, modern, *, catalog_version: int | None = None):
+def check_apps(row, client: bool, server: bool):
+    assert type(client) is bool and type(server) is bool
+    assert 'pending' not in row and row.get('catalog_version') == 2
+    dependencies = ['live_events', 'workspace_v1', *CATALOG]
+    for field, expected in [('apps_offer', client), ('apps_grant', client and server)]:
+        observed = row.get(field)
+        assert isinstance(observed, list) and sorted(observed) == sorted(
+            dependencies + (['workspace_apps_v1'] if expected else [])
+        ), (field, observed, expected)
+    assert sorted(row['offered']) == sorted(row['granted']) == CATALOG
+    assert row.get('workspace_apps_v1') is (client and server), row
+
+
+def build_client(output, revision, modern, *, catalog_version: int | None = None, apps: bool | None = None):
     source = output / ('new' if modern else 'old') / revision
     source.mkdir(parents=True, exist_ok=True)
     with subprocess.Popen(['git', 'archive', revision], stdout=subprocess.PIPE) as archive:
@@ -76,6 +89,9 @@ def build_client(output, revision, modern, *, catalog_version: int | None = None
     client = dict(source=str(source), revision=revision, modern=modern, desktop=bins['aleph_nsh_shell'], model=bins['aleph_panel_ui'])
     if catalog_version is not None:
         client['catalog_version'] = catalog_version
+    if apps is not None:
+        assert catalog_version == 2 and type(apps) is bool
+        client['apps'] = apps
     return client
 
 
@@ -91,7 +107,9 @@ def expected_views(run):
     return views
 
 
-def verify_clients(client, run, endpoint, origin, certificate, cookie, *, catalog_version: int | None = None, env=None):
+def verify_clients(client, run, endpoint, origin, certificate, cookie, *,
+                   catalog_version: int | None = None, env=None, apps: bool | None = None):
+    assert ('apps' in client) == (apps is not None), 'incomplete apps expectations'
     result = run['production'] = {'revision': client['revision']}
     expected = expected_views(run)
     for channel in run['order']:
@@ -111,6 +129,9 @@ def verify_clients(client, run, endpoint, origin, certificate, cookie, *, catalo
             else:
                 assert sorted(offered) == CATALOG[:target], offered
             row['catalog_version'] = check_catalog(offered, row['granted'], catalog_version)
+        if apps is not None:
+            assert catalog_version == client['catalog_version'] == 2
+            check_apps(row, client['apps'], apps)
         modern = client['modern']
         assert modern == run['new_client']
         negotiated = modern and run['new_core']

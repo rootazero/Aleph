@@ -11,7 +11,7 @@ from uuid import uuid4
 import adaptive
 from model_usage_gateway import Refused, paired_web_rpc, paired_web_session
 from nsh_s2_shell import run as shell
-from production_clients import CATALOG, build_client, check_catalog, verify_clients
+from production_clients import CATALOG, build_client, check_apps, check_catalog, verify_clients
 from workbench_dual import require_closed, require_live_peers, toggle, verify_withdrawal
 
 IPC, WEB = 'desktop_ipc', 'gateway:network'
@@ -164,18 +164,20 @@ def drain_events(call, ceiling, events):
     return sorted(seen)
 
 
-def status(servers):
+def status(servers, *, apps=False):
     assert len(servers) == 2 and all(len(server['clients']) == 2 for server in servers)
     for core, server in enumerate(servers, 1):
         for client, result in enumerate(server['clients'], 1):
             for side in (IPC, WEB):
                 row = result[side]
-                if row.get('pending') or row['catalog_version'] != min(core, client):
+                if apps:
+                    check_apps(row, client == 2, core == 2)
+                elif row.get('pending') or row['catalog_version'] != min(core, client):
                     return 'pending-production-v2'
     return 'passed'
 
 
-def exercise(server, clients, version, out, result):
+def exercise(server, clients, version, out, result, *, apps: bool | None = None):
     with adaptive.capture_paths(out, 'matrix') as (root, pipe):
         port = shell.fixture_port()
         home = root / 'profile'
@@ -203,11 +205,11 @@ def exercise(server, clients, version, out, result):
 
             with connect(IPC) as control:
                 for client in clients:
-                    run = dict(new_core=True, new_client=True, order=[IPC, WEB], allow_pending=True,
+                    run = dict(new_core=True, new_client=True, order=[IPC, WEB], allow_pending=apps is None,
                                sheet_client=True, report_client=True, design_client=True, trade_client=True,
                                catalog_client=True)
                     session = paired_web_session(server, root, env, home, port, 'u-owner')
-                    verify_clients(client, run, pipe, *session, catalog_version=version, env=env)
+                    verify_clients(client, run, pipe, *session, catalog_version=version, env=env, apps=apps)
                     result['clients'].append(run['production'])
                 control('workspace.list', {})
             protocol(connect, home, child.pid, version, result, server, port)
@@ -215,7 +217,9 @@ def exercise(server, clients, version, out, result):
             shell.stop(child)
 
 
-def run_matrix(before, after, out):
+def run_matrix(before, after, out, *, apps=False, after_server=None):
+    if after_server is not None and (not apps or after_server == before):
+        raise ValueError('--after-server 仅用于应用矩阵，且须与旧服务不同')
     if not __debug__ or sys.platform != 'darwin' or before == after:
         raise ValueError('矩阵需要 macOS、启用断言及两个不同的提交')
     out.mkdir(parents=True, exist_ok=True)
@@ -223,10 +227,15 @@ def run_matrix(before, after, out):
     builds.mkdir()
     report = dict(status='failed', before=before, after=after, servers=[], scope='debug Core, production hosts + model, no GUI')
     try:
-        revisions = [before, after]
-        clients = [build_client(builds, ref, True, catalog_version=v) for v, ref in enumerate(revisions, 1)]
-        for version, ref in enumerate(revisions, 1):
-            folder = builds / f'server-{version}'
+        if apps:
+            report.update(apps=True, after_server=after_server or after)
+        versions = (2, 2) if apps else (1, 2)
+        support = (False, True) if apps else (None, None)
+        clients = [build_client(builds, ref, True, catalog_version=v, apps=enabled)
+                   for ref, v, enabled in zip((before, after), versions, support)]
+        for index, ref in enumerate((before, after_server or after)):
+            version = versions[index]
+            folder = builds / f'server-{index + 1}'
             folder.mkdir()
             source = adaptive.archive(ref, folder)
             env = dict(os.environ, CARGO_TARGET_DIR=str(source / 'target'), RUSTC_WRAPPER='', CARGO_BUILD_JOBS='2',
@@ -235,8 +244,8 @@ def run_matrix(before, after, out):
                            cwd=source, env=env, check=True)
             result = dict(revision=ref, clients=[], protocol=[])
             report['servers'].append(result)
-            exercise(source / 'target/debug/aleph-server', clients, version, out, result)
-        report['status'] = status(report['servers'])
+            exercise(source / 'target/debug/aleph-server', clients, version, out, result, apps=support[index])
+        report['status'] = status(report['servers'], apps=apps)
         return 0 if report['status'] == 'passed' else 2
     finally:
         adaptive.save(out / 'matrix.json', report)
