@@ -128,3 +128,33 @@ for (const mode of ["collision", "revocation", "truncated", "expired", "failed"]
   await history.restore("run", "publish");
   expect(opened).toEqual(["missing"]);
 });
+
+for (const instance of ["one", undefined]) test(`history binds sheet before delayed output with instance ${instance}`, async () => {
+  const output = JSON.stringify({ key, request_id: "write", revision: "1" });
+  let live = "one";
+  const sdk = { active: () => true, invokeOnConnection: async () => ({ session_instance: live, keys: [key] }), invoke: async () => {
+    live = "two";
+    return { tool_call_id: "write", offset: 0, text: output, total_bytes: output.length, source: "inline", truncated: false };
+  } } as unknown as PanelSdk;
+  const opened: string[] = [];
+  const scope = {};
+  const history = createHistoryResults(sdk, () => "s", () => scope, link => opened.push(link.instance!), () => opened.push("missing"),
+    () => 1, () => null, () => instance);
+  history.add([{ message_id: "delivery", tool_call: { run_id: "run", call_id: "write", name: "workspace_document", status: "succeeded", delivery_missing: false, observed_through: 4 } }]);
+  await history.restore("run", "write");
+  expect(opened).toEqual([instance ? "missing" : "one"]);
+});
+
+test("history cannot replace a missing legacy directory after reading output", async () => {
+  const output = JSON.stringify({ key, revision: "1" });
+  let reads = 0;
+  const sdk = { active: () => true, invokeOnConnection: async () => ++reads === 1 ? null : { session_instance: "two", keys: [key] },
+    invoke: async () => ({ tool_call_id: "write", offset: 0, text: output, total_bytes: output.length, source: "inline", truncated: false }) } as unknown as PanelSdk;
+  const scope = {};
+  const opened: string[] = [];
+  const history = createHistoryResults(sdk, () => "s", () => scope, link => opened.push(link.instance!), () => opened.push("missing"), () => 1);
+  history.add([{ message_id: "delivery", tool_call: { run_id: "run", call_id: "write", name: "workspace_document", status: "succeeded", delivery_missing: false, observed_through: 4 } }]);
+  await history.restore("run", "write");
+  expect(opened).toEqual(["missing"]);
+  expect(reads).toBe(1);
+});

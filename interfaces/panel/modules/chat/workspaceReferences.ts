@@ -132,7 +132,7 @@ export type HistoryResult = {
 // History contains addresses, not outputs. Read one complete, authorized page only on an explicit click.
 export function createHistoryResults(sdk: PanelSdk, session: () => string | null, scope: () => object | null,
   open: (value: ResultLink) => void, missing: () => void, navigation: () => number,
-  applicationAccess: () => ApplicationAccess | null = () => null) {
+  applicationAccess: () => ApplicationAccess | null = () => null, historyInstance: () => string | undefined = () => undefined) {
   type Record = NonNullable<HistoryResult["tool_call"]>;
   const records = signal(new Map<string, Record>());
   let request = 0;
@@ -162,24 +162,30 @@ export function createHistoryResults(sdk: PanelSdk, session: () => string | null
     const current = () => sdk.active() && token === request && version === navigation() && origin === scope() && session() === key && unique();
     const reader = outputReader(sdk, session, current);
     try {
-      const access = applicationAccess();
+      const access = applicationAccess(), original = historyInstance() ?? access?.instance;
+      const list = () => sdk.invokeOnConnection("workbench.list", { session: key, presentation: "editor" }) as
+        Promise<{ keys: ResourceKey[]; session_instance: string }>;
+      // Legacy history has no instance. Bind its directory before yielding to the output read.
+      const document = record.name === "workspace_document";
+      const legacy = document && !original ? await list() : undefined;
+      if (!current()) return;
+      if (document && !original && !legacy?.session_instance) return missing();
       await reader.load({ run_id: run, tool_call_id: call });
       if (!current()) return;
       const state = reader.state();
       if (state.error || state.expired || state.limited || state.total !== state.next) return missing();
       const application = applicationReceipt(key, record.name, run, call, state.text, access, applicationAccess);
       if (application) {
-        if (!application.current()) return missing();
+        if ((original && application.instance !== original) || !application.current()) return missing();
         return open({ ref: application.ref, instance: application.instance, current: () => token === request && unique() && application.current() });
       }
       const objects = toolObjects(key, record.name, state.text);
       if (objects.length !== 1) return missing();
       const ref = objects[0];
-      const directory = record.name === "workspace_document" ? await sdk.invokeOnConnection("workbench.list", {
-        session: key, presentation: "editor",
-      }) as { keys: ResourceKey[]; session_instance: string } : undefined;
+      const directory = document && original ? await list() : legacy;
       if (!current()) return;
-      if (directory && (!directory.session_instance || !directory.keys.some(item => sameResource(item, ref.key)))) return missing();
+      if (document && (!directory?.session_instance || (original && directory.session_instance !== original) ||
+          !directory.keys.some(item => sameResource(item, ref.key)))) return missing();
       open({ ref, instance: directory?.session_instance });
     } catch { if (current()) missing(); }
   }

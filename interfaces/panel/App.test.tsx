@@ -31923,3 +31923,70 @@ for (const outcome of ["ok", "empty", "rejected"]) test(`workspace application y
   expect(app.shows("Loan simulation")).toBe(false);
   expect(rpcCalls(app, "chat.send")).toBe(0);
 });
+
+for (const order of ["first", "last"]) test(`workspace application conflicting completion arrives ${order}`, async () => {
+  const run = workspaceRun(), instance = "one";
+  const key = { session: "s-1", kind: "application", id: "loan" };
+  const document = { ...key, kind: "document" };
+  const gate = deferredReply<void>();
+  const app = await openChat(applicationChat(true, {
+    "chat.history": () => ({ ...run.history(), session_instance: instance }),
+    "workbench.list": async () => {
+      await gate.wait();
+      return { session_instance: instance, keys: [document] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  let seq = 0;
+  const versions = ["1", "2", "3", "4", "5", "6"];
+  for (const revision of versions) {
+    const tool_id = `call-${revision}`;
+    const ok = { tool_name: "workspace_document", result: { Success: { output: { key, revision, request_id: tool_id, session_instance: instance } } } };
+    const other = revision === "1" ? { tool_name: "shell", result: { Success: { output: "hello" } } } :
+      revision === "2" ? { tool_name: "workspace_document", result: { Error: { error: "failed", retryable: false } } } :
+      revision === "3" ? { tool_name: "workspace_document", result: { Success: { output: { other: "not a receipt" } } } } :
+      revision === "4" ? { tool_name: "workspace_document", result: { Success: { output: { key: document, revision } } } } : ok;
+    for (const { tool_name, result } of revision === "6" ? [ok] : order === "first" ? [other, ok] : [ok, other]) {
+      await app.host.send("aleph.event", { topic: "stream.agent_trace", data: { session_key: key.session, run_id: "r-1", seq: ++seq,
+        event: { kind: "tool_call_completed", call: { tool_name, tool_id }, result } } });
+    }
+  }
+  if (order === "first") await app.waitUntil(gate.hasStarted);
+  gate.resolve();
+  await run.finish(app, ++seq);
+  expect(versions.map(v => app.shows(`View simulated application · Original version ${v}`))).toEqual([false, false, false, false, true, true]);
+  expect(app.shows("Open result loan")).toBe(false);
+  expect(rpcCalls(app, "workbench.application")).toBe(0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+for (const legacy of [false, true]) test(`workspace historical result rejects a recreated sheet during output read · legacy ${legacy}`, async () => {
+  const key = { session: "s-1", kind: "sheet", id: "sample-sheet" };
+  const call = { run_id: "r-1", call_id: "apply", name: "workspace_document", status: "succeeded", delivery_missing: false, observed_through: 9 };
+  const output = JSON.stringify({ key, request_id: "request", revision: "2" });
+  const held = deferredReply<void>();
+  let instance = "one";
+  const app = await openChat(projectedChat(workspacePaths, {
+    "chat.history": () => ({ session_key: "s-1", session_instance: legacy ? undefined : "one", active_run: null, messages: [
+      { role: "tool", message_id: "delivery", run_id: "r-1", tool_call: call, timestamp: "t1", content: "{}" },
+      { role: "assistant", message_id: "answer", content: "Earlier answer", run_id: "r-1", timestamp: "t2" },
+    ] }),
+    "trace.tool_output": async () => {
+      await held.wait();
+      return { tool_call_id: "apply", source: "inline", text: output, total_bytes: output.length, truncated: false, offset: 0 };
+    },
+    "workbench.list": () => ({ session_instance: instance, keys: [key] }),
+    "workbench.get": () => ({ session_instance: instance, can_edit: true, document: {
+      key, revision: "2", body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: {} },
+    } }),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.waitFor("View result");
+  const click = app.press("View result");
+  try {
+    await held.started;
+    instance = "two";
+  } finally { held.resolve(); await click; }
+  await app.waitFor("Cannot open this resource");
+  expect(app.shows("label:A 1")).toBe(false);
+  expect(rpcCalls(app, "workbench.list")).toBe(1);
+  expect(rpcCalls(app, "workbench.get")).toBe(legacy ? 1 : 0);
+});

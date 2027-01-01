@@ -776,7 +776,8 @@ export function Chat(props: {
     return grant && chat?.instance ? { grant, instance: chat.instance } : null;
   }
   const historyResults = createHistoryResults(sdk, sessionKey, () => workbench.scope(),
-    link => workbench.openResult(link), () => workbench.error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined }), workbench.revision, applicationAccess);
+    link => workbench.openResult(link), () => workbench.error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined }), workbench.revision, applicationAccess,
+    () => chatInstance()?.key === sessionKey() ? chatInstance()?.instance : undefined);
   const resetWindowRequests = () => {
     historyResults.clear();
     ++historyEpoch;
@@ -1364,7 +1365,13 @@ export function Chat(props: {
     } else confirmAnswer(patch);
   };
 
-  const resultLinks = signal<{ owner: string; run: string; call?: string; link: ResultLink; requestId?: string; ambiguous?: boolean }[]>([]);
+  const resultLinks = signal<{ owner: string; run: string; call?: string; link: ResultLink }[]>([]);
+  // A completion can precede its directory read or yield no link at all. Retain only bounded result identities.
+  type Completion = { owner: string; run: string; call: string; identity: string | null };
+  const completions = signal<Completion[]>([]);
+  function completion(owner: string | null, run: string, call: string) {
+    return completions().find(item => item.owner === owner && item.run === run && item.call === call);
+  }
   const evidence = signal<EvidenceRef | null>(null);
   function resultOwner() {
     const scope = workbench.scope();
@@ -1374,26 +1381,43 @@ export function Chat(props: {
     const owner = resultOwner();
     return owner && JSON.stringify([owner, sdk.sheetGrantGeneration()]);
   }
-  async function rememberResults(run: string, call: unknown, tool: string, output: unknown) {
+  async function rememberResults(run: string, call: unknown, tool: string, success?: { output?: unknown }) {
     const owner = resultOwner(), session = sessionKey();
     if (!owner || !session || recovering() || !historyReady()) return;
     const callId = typeof call === "string" ? call : undefined;
+    const prior = callId ? completion(owner, run, callId) : undefined;
+    if (prior?.identity === null) return;
+    const output = success?.output;
     const application = tool === "workspace_document" && applicationReceipt(session, tool, run, call, output, applicationAccess(), applicationAccess);
-    const prior = callId && resultLinks().find(item => item.owner === owner && item.run === run && item.call === callId);
-    if (prior && (application || prior.link.ref.type === "application")) {
-      if (application && prior.requestId === application.requestId && sameResource(prior.link.ref.key, application.ref.key) &&
-          prior.link.ref.revision === application.ref.revision && prior.link.instance === application.instance) return;
-      resultLinks.update(items => items.map(item => item === prior ? { ...item, ambiguous: true } : item));
-      return;
+    const objects = application ? [] : toolObjects(session, tool, output);
+    let pending: Completion | undefined;
+    if (callId) {
+      // Never retain tool output, document bodies, or error text. A null identity blocks this address.
+      const identity = application ? JSON.stringify([tool, application.ref.key.id, application.ref.revision, application.instance, application.requestId]) :
+        objects.length ? JSON.stringify([tool, objects.slice(-HISTORY_LIMIT).map(ref => [ref.key.kind, ref.key.id, ref.revision])]) : null;
+      if (prior) {
+        if (prior.identity !== identity) {
+          completions.update(items => items.map(item => item === prior ? { ...item, identity: null } : item));
+          resultLinks.update(items => items.filter(item => item.owner !== owner || item.run !== run || item.call !== callId));
+        }
+        return;
+      }
+      const retained = completions().filter(item => item.owner === owner);
+      // Never evict a conflicting address to admit another call from the same run.
+      if (retained.length === HISTORY_LIMIT) {
+        const previousRun = retained.findIndex(item => item.run !== run);
+        if (previousRun === -1) return;
+        retained.splice(previousRun, 1);
+      }
+      pending = { owner, run, call: callId, identity };
+      completions.set([...retained, pending]);
     }
     if (application) {
       const link: ResultLink = { ref: application.ref, instance: application.instance,
-        current: () => application.current() && resultLinks().some(item => item.link === link && !item.ambiguous) };
-      resultLinks.update(items => [...items.filter(item => item.owner === owner),
-        { owner, run, call: callId, link, requestId: application.requestId }].slice(-HISTORY_LIMIT));
+        current: () => application.current() && resultLinks().some(item => item.link === link) };
+      resultLinks.update(items => [...items.filter(item => item.owner === owner), { owner, run, call: callId, link }].slice(-HISTORY_LIMIT));
       return;
     }
-    const objects = toolObjects(session, tool, output);
     if (!objects.length) return;
     const links: ResultLink[] = [];
     if (tool === "canvas") links.push(...objects.map(ref => ({ ref })));
@@ -1408,7 +1432,7 @@ export function Chat(props: {
         }
       } catch { return; }
     }
-    if (owner !== resultOwner() || !sdk.active()) return;
+    if (owner !== resultOwner() || !sdk.active() || (pending && !completions().includes(pending))) return;
     resultLinks.update(previous => {
       const retained = previous.filter(item => item.owner === owner);
       const fresh = links.filter(link => !retained.some(item => item.run === run && item.call === callId &&
@@ -1458,8 +1482,8 @@ export function Chat(props: {
     }
     if (event.topic === "stream.agent_trace" && data?.run_id && data.run_id === run &&
         (!data.session_key || data.session_key === sessionKey()) && data.event?.kind === "tool_call_completed" &&
-        data.event.call?.tool_name && data.event.result?.Success && Number.isSafeInteger(data.seq) && data.seq! >= 0) {
-      void rememberResults(run, data.event.call.tool_id, data.event.call.tool_name, data.event.result.Success.output);
+        data.event.call?.tool_name && data.event.result && Number.isSafeInteger(data.seq) && data.seq! >= 0) {
+      void rememberResults(run, data.event.call.tool_id, data.event.call.tool_name, data.event.result.Success);
     }
     const halt = terminal && data?.summary ? model.haltToken(data.summary) ?? null : null;
     if (event.topic === "stream.agent_trace" && data?.run_id && data.event?.kind === "tool_call_completed" &&
@@ -3934,11 +3958,11 @@ export function Chat(props: {
   const results: ResultActions = {
     review: reviewEntry,
     answerSheets,
-    history: run => historyResults.calls(run).filter(call => !results.links(run, call).length),
+    history: run => historyResults.calls(run).filter(call => completion(resultOwner(), run, call)?.identity !== null && !results.links(run, call).length),
     restore: historyResults.restore,
     links(run, call) {
       const owner = resultOwner();
-      const links = resultLinks().filter(item => !item.ambiguous && item.owner === owner && item.run === run && (call === undefined || item.call === call) &&
+      const links = resultLinks().filter(item => item.owner === owner && item.run === run && (call === undefined || item.call === call) &&
         (!item.link.current || item.link.current()));
       return links.flatMap(({ link }, index) => {
         const kind = link.ref.key.kind;
