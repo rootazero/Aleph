@@ -461,3 +461,103 @@ fn application_versions_recheck_simulation_on_read_save_and_replay() {
     put(&store, &source);
     check(&mut store);
 }
+
+#[test]
+fn publish_application_is_internal_only() {
+    use crate::builtin_tools::workbench::WorkbenchArgs;
+    use crate::workbench::{Command, DocumentCall};
+
+    let schema = serde_json::to_string(&schemars::schema_for!(WorkbenchArgs)).unwrap();
+    let get = serde_json::json!({"action":"get", "key":ResourceKey { kind: ResourceKind::Document, ..key() }});
+    let args: WorkbenchArgs = serde_json::from_value(get.clone()).unwrap();
+    assert_eq!(serde_json::to_value(args).unwrap(), get);
+    assert!(!schema.contains("publish_application"));
+    assert!(!schema.contains("AppBundle"));
+    let mut store = Store::open(":memory:").unwrap();
+    for kind in [ResourceKind::Application, ResourceKind::Document] {
+        let key = ResourceKey { kind, ..key() };
+        let frame = serde_json::json!({"action":"publish_application", "key":key,
+            "base_revision":"0", "request_id":"new", "bundle":bundle()});
+        assert!(serde_json::from_value::<Command>(frame.clone()).is_err());
+        assert!(serde_json::from_value::<WorkbenchArgs>(frame).is_err());
+        let command = Command::PublishApplication {
+            key,
+            base_revision: Revision(0),
+            request_id: "new".into(),
+            bundle: bundle(),
+        };
+        assert_eq!(command.session(), access().session);
+        assert!(serde_json::to_value(&command).is_err());
+        let call = DocumentCall {
+            store: &mut store,
+            instance: Some("live"),
+            current: || Ok(()),
+        };
+        assert!(matches!(
+            call.execute(access(), command),
+            Err(WorkbenchError::Denied)
+        ));
+    }
+    assert_eq!(count(&store), 0);
+    let receipts: i64 = store
+        .db
+        .query_row("SELECT count(*) FROM receipts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(receipts, 0);
+}
+
+#[test]
+fn application_versions_isolate_projects_and_instances() {
+    let mut store = Store::open(":memory:").unwrap();
+    let targets = [("a", "one"), ("b", "one"), ("a", "two")].map(|(project, instance)| {
+        let mut scope = access();
+        scope.project = Some(project.into());
+        let mut app = bundle();
+        app.summary = format!("{project}-{instance}");
+        let change = ApplicationChange::Publish(app.clone());
+        let first = store
+            .commit_application(
+                &scope,
+                instance,
+                &key(),
+                Revision(0),
+                "same",
+                change,
+                || Ok(()),
+            )
+            .unwrap();
+        assert!(first.written);
+        (scope, instance, app)
+    });
+    for (scope, instance, app) in targets {
+        let mut write = |base, request, change| {
+            store
+                .commit_application(
+                    &scope,
+                    instance,
+                    &key(),
+                    Revision(base),
+                    request,
+                    change,
+                    || Ok(()),
+                )
+                .unwrap()
+        };
+        let replay = write(0, "same", ApplicationChange::Publish(app.clone()));
+        assert!(!replay.written);
+        assert_eq!(replay.receipt.revision, Revision(1));
+        assert!(write(1, "config", save(1)).written);
+        assert!(write(2, "update", ApplicationChange::Publish(bundle())).written);
+        assert!(write(3, "fork", save(1)).written);
+        for revision in [1, 2, 4] {
+            let version = store
+                .app_version(&scope, instance, &key(), Revision(revision), || Ok(()))
+                .unwrap();
+            assert_eq!(version.bundle, app);
+            if revision != 1 {
+                assert_eq!(version.parent, Some(Revision(1)));
+                assert_eq!(version.config["show"], "true");
+            }
+        }
+    }
+}

@@ -83,7 +83,7 @@ pub enum WorkbenchError {
     Encoding(#[from] serde_json::Error),
 }
 
-use aleph_protocol::workbench::{Document, Edit, ResourceKey};
+use aleph_protocol::workbench::{application::AppBundle, Document, Edit, ResourceKey};
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -115,6 +115,15 @@ pub enum Command {
     Apply {
         edit: Edit,
     },
+    // Keep publication internal until negotiation and live authority are available.
+    #[serde(skip)]
+    #[schemars(skip)]
+    PublishApplication {
+        key: ResourceKey,
+        base_revision: Revision,
+        request_id: String,
+        bundle: AppBundle,
+    },
     Receipt {
         key: ResourceKey,
         request_id: String,
@@ -127,6 +136,7 @@ impl Command {
             Self::List { session, .. } => session,
             Self::Import { key, .. }
             | Self::Export { key, .. }
+            | Self::PublishApplication { key, .. }
             | Self::Get { key }
             | Self::Receipt { key, .. } => &key.session,
             Self::Create { document, .. } => &document.key.session,
@@ -191,6 +201,7 @@ impl<G, F: Fn() -> Result<G, WorkbenchError>> DocumentCall<'_, F> {
         } = self;
         store.retry_deletion(&access.session, instance)?;
         let commit = match command {
+            Command::PublishApplication { .. } => return Err(WorkbenchError::Denied),
             Command::List { session, .. } if session == access.session => {
                 let _authority = current()?;
                 return store.list(&access).map(Reply::Keys);

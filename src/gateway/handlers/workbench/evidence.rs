@@ -29,7 +29,7 @@ impl Request {
             _ => return Err(Error::Invalid),
         };
         let command = parse(method, params)?;
-        if command_kind(&command) != Some(ResourceKind::Surface) {
+        if command_kind(&command)? != Some(ResourceKind::Surface) {
             return Err(Error::Denied);
         }
         Ok((command, Self { instance, owners }))

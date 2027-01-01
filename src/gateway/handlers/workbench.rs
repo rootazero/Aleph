@@ -57,8 +57,9 @@ fn workbench_legacy_lists_hide_surfaces() {
     }
 }
 
-fn command_kind(command: &Command) -> Option<ResourceKind> {
-    match command {
+fn command_kind(command: &Command) -> Result<Option<ResourceKind>, Error> {
+    Ok(match command {
+        Command::PublishApplication { .. } => return Err(Error::Denied),
         Command::Import { key, .. }
         | Command::Export { key, .. }
         | Command::Get { key }
@@ -66,7 +67,7 @@ fn command_kind(command: &Command) -> Option<ResourceKind> {
         Command::Apply { edit } => Some(edit.key.kind),
         Command::Create { document, .. } => Some(document.key.kind),
         Command::List { .. } => None,
-    }
+    })
 }
 
 fn parse(method: &str, mut params: Value) -> Result<Command, Error> {
@@ -834,7 +835,7 @@ pub async fn handle_directory(
                 }
                 origin = origin.into_catalog_origin().ok_or(Error::Denied)?;
             }
-            let kind = command_kind(&command);
+            let kind = command_kind(&command)?;
             if kind == Some(ResourceKind::Surface)
                 && (!catalog
                     || !matches!(
@@ -1372,6 +1373,7 @@ async fn execute(
     run: Option<String>,
     presentation: Option<PanelRequest>,
 ) -> Result<Value, Error> {
+    let kind = command_kind(&command)?;
     let lease = match &presentation {
         Some(PanelRequest::Tick { lease, .. }) => lease.clone(),
         _ => Arc::new(workbench::acquire().map_err(unavailable)?),
@@ -1397,7 +1399,7 @@ async fn execute(
     use crate::gateway::execution_engine::LiveUserTurn;
     let tool_turn = if origin.is_none()
         && presentation.is_none()
-        && matches!(command_kind(&command), None | Some(ResourceKind::Surface))
+        && matches!(kind, None | Some(ResourceKind::Surface))
     {
         crate::tools::turn_context::current_user_turn().filter(|turn| {
             turn.principal() == actor
