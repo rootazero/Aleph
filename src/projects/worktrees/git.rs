@@ -1,3 +1,6 @@
+mod worktree_path;
+pub(super) use worktree_path::argument as worktree_argument;
+
 use super::*;
 use crate::projects::directory::linked_git_admin;
 use crate::sandbox::worktree::{git_command, resolve_commit};
@@ -524,7 +527,7 @@ pub(super) async fn add(root: &Path, tree: &WorktreeSnapshot) -> Result<(), Work
             "-b",
             branch,
             "--",
-            &tree.path,
+            worktree_argument(root, &tree.path),
             &tree.base_commit,
         ],
     )
@@ -658,7 +661,8 @@ pub(super) async fn verify(
         return Err(WorktreeError::Conflict);
     }
     if ours {
-        checked(root, &["worktree", "unlock", "--", &tree.path]).await?;
+        let destination = worktree_argument(root, &tree.path);
+        checked(root, &["worktree", "unlock", "--", destination]).await?;
     }
     Ok(())
 }
