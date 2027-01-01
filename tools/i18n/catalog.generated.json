@@ -6530,6 +6530,9 @@
     },
     "workbench.application.readonly": {},
     "workbench.application.remote": {},
+    "workbench.application.result": {
+      "revision": "string"
+    },
     "workbench.application.title": {},
     "workbench.application.unavailable": {},
     "workbench.application.version": {

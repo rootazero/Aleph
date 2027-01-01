@@ -19,7 +19,7 @@ export type Summary = ApplicationSelection & { summary: string; reason?: "remote
 
 // Rust str::trim uses Unicode White_Space, unlike JavaScript trim.
 const nonblank = (value: string) => /\P{White_Space}/u.test(value);
-const validId = (id: string) => typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id);
+export const validApplicationId = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id);
 export const validApplicationRevision = (value: unknown): value is string => typeof value === "string" && value !== "0" && covers("18446744073709551615", value);
 const record = (value: unknown, keys: string[]): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every(key => keys.includes(key));
@@ -39,11 +39,11 @@ export async function readApplications(sdk: Reader, { session, instance }: Conte
   const params: Record<string, unknown> = { session, instance, action: query.kind === "versions" ? "versions" : "summary" };
   if (query.kind === "heads") {
     if (query.after !== undefined) {
-      if (!validId(query.after)) throw invalid();
+      if (!validApplicationId(query.after)) throw invalid();
       params.after = query.after;
     }
   } else {
-    if (!validId(query.id)) throw invalid();
+    if (!validApplicationId(query.id)) throw invalid();
     params.key = { session, kind: "application", id: query.id };
     if (query.kind === "exact") {
       if (!validApplicationRevision(query.revision)) throw invalid();
@@ -63,7 +63,7 @@ export async function readApplications(sdk: Reader, { session, instance }: Conte
     if (!record(row, ["key", "revision", "summary", "runnable", "reason"]) || !record(row.key, ["session", "kind", "id"])) throw invalid();
     const { key, revision: rev, summary, runnable, reason } = row;
     const id = key.id;
-    if (key.session !== session || key.kind !== "application" || typeof id !== "string" || !validId(id) || !validApplicationRevision(rev) ||
+    if (key.session !== session || key.kind !== "application" || typeof id !== "string" || !validApplicationId(id) || !validApplicationRevision(rev) ||
         typeof summary !== "string" || !nonblank(summary) || new TextEncoder().encode(summary).length > 2048 ||
         (reason !== undefined && reason !== "remote_read_only" && reason !== "runtime_unavailable") || runnable !== (reason === undefined)) throw invalid();
     if (query.kind === "heads") {

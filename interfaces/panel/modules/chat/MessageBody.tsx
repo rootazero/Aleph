@@ -91,7 +91,8 @@ function Flowchart(props: { t: Translator; scene: Scene }) {
 export function ResultLinks(props: { t: Translator; results: ResultActions; run: string; call?: string }) {
   return <Each of={props.results.links(props.run, props.call)} key={item => JSON.stringify(item)}>{item =>
     <PanelAction tone="quiet" class="self-start" onPress={() => props.results.open(item())}
-      label={props.t("workbench.panel.open_result", { id: item().ref.key.id })} />}
+      label={item().ref.type === "application" ? props.t("workbench.application.result", { revision: item().ref.revision! })
+        : props.t("workbench.panel.open_result", { id: item().ref.key.id })} />}
   </Each>;
 }
 

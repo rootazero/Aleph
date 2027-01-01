@@ -5035,6 +5035,7 @@ export type Args = {
   "workbench.application.open": { "id": string };
   "workbench.application.readonly": undefined;
   "workbench.application.remote": undefined;
+  "workbench.application.result": { "revision": string };
   "workbench.application.title": undefined;
   "workbench.application.unavailable": undefined;
   "workbench.application.version": { "revision": string };
@@ -40586,6 +40587,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Read-only on remote connections";
           case "zh-Hans": return "远程连接只读";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.application.result":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "revision") || typeof args["revision"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "View simulated application · Original version " + String(args["revision"]);
+          case "zh-Hans": return "查看模拟应用 · 原版本 " + String(args["revision"]);
         }
         throw new RangeError("Unknown locale");
       case "workbench.application.title":

@@ -4,6 +4,7 @@ import { signal } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { outputReader } from "./output";
 import type { ResourceKey } from "./Workbench";
+import { validApplicationId, validApplicationInstance, validApplicationRevision } from "./ApplicationView";
 import { isRevision } from "./workspaceReads";
 
 export type ApplicationRef = { type: "application"; key: ResourceKey & { kind: "application" }; revision: string };
@@ -62,6 +63,27 @@ export function evidenceRow<T extends Source>(ref: EvidenceRef, session: string 
   return candidates.length === 1 ? candidates[0] : null;
 }
 
+type ApplicationAccess = { grant: string; instance: string };
+export function applicationReceipt(session: string, tool: string, run: string, call: unknown, output: unknown,
+  access: ApplicationAccess | null, current: () => ApplicationAccess | null) {
+  if (!access || tool !== "workspace_document" || !validToolAddress(run) || !validToolAddress(call)) return null;
+  if (typeof output === "string") {
+    try { output = JSON.parse(output); } catch { return null; }
+  }
+  if (!output || typeof output !== "object" || Array.isArray(output) || Object.keys(output).length !== 4) return null;
+  const { key, revision, request_id, session_instance } = output as Record<string, unknown>;
+  if (!key || typeof key !== "object" || Array.isArray(key) || Object.keys(key).length !== 3 ||
+      !validApplicationId(request_id) || !validApplicationRevision(revision) || !validId(session_instance) ||
+      !validApplicationInstance(session_instance) || session_instance !== access.instance) return null;
+  const { kind, id, session: owner } = key as Record<string, unknown>;
+  if (owner !== session || kind !== "application" || !validApplicationId(id)) return null;
+  const ref: ApplicationRef = { type: "application", key: { session, kind, id }, revision };
+  return { ref, instance: session_instance, requestId: request_id, current: () => {
+    const active = current();
+    return active?.grant === access.grant && active.instance === session_instance;
+  } };
+}
+
 // Only successful Core trace payloads reach this decoder. Message text and display names are never inputs.
 export function toolObjects(session: string, tool: string, output: unknown): ObjectRef[] {
   if (!session || (tool !== "canvas" && tool !== "workspace_document")) return [];
@@ -109,21 +131,23 @@ export type HistoryResult = {
 
 // History contains addresses, not outputs. Read one complete, authorized page only on an explicit click.
 export function createHistoryResults(sdk: PanelSdk, session: () => string | null, scope: () => object | null,
-  open: (value: ResultLink) => void, missing: () => void, navigation: () => number) {
+  open: (value: ResultLink) => void, missing: () => void, navigation: () => number,
+  applicationAccess: () => ApplicationAccess | null = () => null) {
   type Record = NonNullable<HistoryResult["tool_call"]>;
   const records = signal(new Map<string, Record>());
   let request = 0;
   function add(messages: HistoryResult[]) {
     const next = new Map(records());
     for (const { message_id, tool_call } of messages) {
-      if (!message_id || !tool_call || !tool_call.call_id || !tool_call.run_id ||
-          (tool_call.name !== "workspace_document" && tool_call.name !== "canvas")) continue;
+      // Keep other tools for collision detection, but never offer them as workspace actions.
+      if (!message_id || !tool_call?.call_id || !tool_call.run_id) continue;
       const previous = next.get(message_id);
       if (!previous || previous.observed_through < tool_call.observed_through) next.set(message_id, tool_call);
     }
     records.set(next);
   }
   const forRun = (run: string) => [...records().values()].filter(record => record.run_id === run);
+  const supported = (row: Record) => row.name === "workspace_document" || row.name === "canvas";
   async function restore(run: string, call: string) {
     const key = session(), origin = scope(), version = navigation(), token = ++request;
     // Core can stamp both request and delivery with the same authorized call snapshot.
@@ -134,25 +158,31 @@ export function createHistoryResults(sdk: PanelSdk, session: () => string | null
       return rows.includes(record) && rows.every(row => row.name === record.name && row.status === record.status &&
         row.delivery_missing === record.delivery_missing && row.observed_through === record.observed_through);
     };
-    if (!key || !origin || !record || !unique() || record.status !== "succeeded" || record.delivery_missing) return missing();
+    if (!key || !origin || !record || !supported(record) || !unique() || record.status !== "succeeded" || record.delivery_missing !== false) return missing();
     const current = () => sdk.active() && token === request && version === navigation() && origin === scope() && session() === key && unique();
     const reader = outputReader(sdk, session, current);
     try {
-      const directory = record.name === "workspace_document" ? await sdk.invokeOnConnection("workbench.list", {
-        session: key, presentation: "editor",
-      }) as { keys: ResourceKey[]; session_instance: string } : undefined;
-      if (!current()) return;
+      const access = applicationAccess();
       await reader.load({ run_id: run, tool_call_id: call });
       if (!current()) return;
       const state = reader.state();
       if (state.error || state.expired || state.limited || state.total !== state.next) return missing();
+      const application = applicationReceipt(key, record.name, run, call, state.text, access, applicationAccess);
+      if (application) {
+        if (!application.current()) return missing();
+        return open({ ref: application.ref, instance: application.instance, current: () => token === request && unique() && application.current() });
+      }
       const objects = toolObjects(key, record.name, state.text);
       if (objects.length !== 1) return missing();
       const ref = objects[0];
+      const directory = record.name === "workspace_document" ? await sdk.invokeOnConnection("workbench.list", {
+        session: key, presentation: "editor",
+      }) as { keys: ResourceKey[]; session_instance: string } : undefined;
+      if (!current()) return;
       if (directory && (!directory.session_instance || !directory.keys.some(item => sameResource(item, ref.key)))) return missing();
       open({ ref, instance: directory?.session_instance });
     } catch { if (current()) missing(); }
   }
   return { add, restore, clear: () => { ++request; records.set(new Map()); },
-    calls: (run: string) => [...new Set(forRun(run).map(row => row.call_id))] };
+    calls: (run: string) => [...new Set(forRun(run).filter(supported).map(row => row.call_id))] };
 }

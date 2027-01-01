@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import type { PanelSdk } from "../../shell/sdk";
-import { createHistoryResults, appendFeedback, evidenceRow, referenceState, toolObjects, type EvidenceRef, type ResultRef } from "./workspaceReferences";
+import { applicationReceipt, createHistoryResults, appendFeedback, evidenceRow, referenceState, toolObjects, type EvidenceRef, type ResultRef } from "./workspaceReferences";
 
 const key = { session: "s", kind: "sheet" as const, id: "original" };
 test("historical result keeps provenance", () => {
@@ -88,4 +88,43 @@ for (const change of ["none", "manual navigation", "close"]) test(`history resto
   release();
   await request;
   expect(opened).toEqual(change === "none" ? ["A"] : []);
+});
+test("application receipt requires a complete original instance and an exact published revision", () => {
+  const key = { session: "s", kind: "application", id: "loan" };
+  const output = { key, request_id: "publish", revision: "18446744073709551615", session_instance: "one" };
+  let access = { grant: "original", instance: "one" };
+  const parse = (value: unknown, tool = "workspace_document", call = "call") =>
+    applicationReceipt("s", tool, "run", call, value, access, () => access);
+  const link = parse(JSON.stringify(output));
+  expect(link?.ref).toEqual({ type: "application", key, revision: output.revision });
+  expect(link?.instance).toBe("one");
+  expect(link?.current?.()).toBe(true);
+  access = { ...access, grant: "reissued" };
+  expect(link?.current?.()).toBe(false);
+  for (const revision of [undefined, 1, "", "0", "01", "+1", "1.0", "1e1", "18446744073709551616"]) expect(parse({ ...output, revision })).toBe(null);
+  for (const value of [null, [output], { ...output, truncated: true }, JSON.stringify(output).slice(0, -1),
+    { ...output, session_instance: "two" }, { ...output, session_instance: undefined }, { ...output, request_id: "" },
+    { ...output, key: { ...key, kind: "sheet" } }, { ...output, key: { ...key, session: "other" } }]) expect(parse(value)).toBe(null);
+  expect(parse(output, "shell")).toBe(null);
+  expect(parse(output, "workspace_document", "")).toBe(null);
+  expect(toolObjects("s", "workspace_document", output)).toEqual([]);
+});
+
+for (const mode of ["collision", "revocation", "truncated", "expired", "failed"]) test(`history rejects application receipt after ${mode}`, async () => {
+  const output = JSON.stringify({ key: { session: "s", kind: "application", id: "loan" }, request_id: "publish", revision: "1", session_instance: "one" });
+  let grant = "original";
+  const sdk = { active: () => true, invoke: async () => {
+    if (mode === "revocation") grant = "reissued";
+    return { tool_call_id: "publish", offset: 0, text: output, total_bytes: output.length + Number(mode === "truncated"),
+      source: mode === "expired" ? "expired" : "inline", truncated: mode === "truncated" };
+  } } as unknown as PanelSdk;
+  const opened: string[] = [];
+  const scope = {};
+  const history = createHistoryResults(sdk, () => "s", () => scope, link => opened.push(link.ref.key.id), () => opened.push("missing"),
+    () => 1, () => ({ grant, instance: "one" }));
+  const call = { run_id: "run", call_id: "publish", name: "workspace_document", status: mode === "failed" ? "failed" : "succeeded", delivery_missing: false, observed_through: 4 };
+  history.add([{ message_id: "message", tool_call: call }]);
+  if (mode === "collision") history.add([{ message_id: "other", tool_call: { ...call, name: "shell" } }]);
+  await history.restore("run", "publish");
+  expect(opened).toEqual(["missing"]);
 });

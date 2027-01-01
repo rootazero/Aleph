@@ -14,6 +14,7 @@
     "older": "Older versions",
     "more": "More applications",
     "view": "View version {revision}",
+    "result": "View simulated application · Original version {revision}",
     "no_history": "No other versions available"
   },
   "panel": {

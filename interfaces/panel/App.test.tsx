@@ -31800,3 +31800,65 @@ test("workspace application keeps an identically named form separate during refr
   await app.waitFor("Loan form");
   expect(rpcParams(app, "workbench.get")).toEqual(Array(2).fill({ key, presentation: "editor" }));
 });
+
+for (const source of ["live", "history", "recreated", "legacy", "disabled", "old history", "revoked"] as const) test(`workspace application receipt from ${source}`, async () => {
+  const key = { session: "s-1", kind: "application", id: "internal-loan" };
+  const instance = source === "recreated" ? "two" : "one";
+  const output = JSON.stringify({ key, revision: "1", request_id: "publish", ...(source === "legacy" ? {} : { session_instance: "one" }) });
+  const call = { run_id: "r-1", call_id: "publish", name: "workspace_document", status: "succeeded", delivery_missing: false, observed_through: 9 };
+  const run = workspaceRun();
+  const gate = deferredReply<void>();
+  const host = applicationChat(source !== "disabled", {
+    "chat.history": () => source === "live" ? { ...run.history(), session_instance: instance } : {
+      session_key: "s-1", session_instance: source === "old history" ? undefined : instance, active_run: null, messages: [
+        { role: "assistant", message_id: "plain", content: output, timestamp: "t0" },
+        { role: "tool", message_id: "delivery", run_id: "r-1", tool_call: call, timestamp: "t1", content: "{}" },
+        { role: "assistant", message_id: "answer", content: "Earlier answer", run_id: "r-1", timestamp: "t2" },
+      ] },
+    "trace.tool_output": () => ({ tool_call_id: "publish", source: "inline", text: output, total_bytes: output.length, truncated: false, offset: 0 }),
+    "workbench.list": () => ({ session_instance: instance, keys: [] }),
+    "workbench.application": async params => {
+      if (source === "revoked") await gate.wait();
+      const revision = (params as { revision?: string }).revision ?? "2";
+      return { session_instance: instance, items: [{ key, revision, summary: `Loan summary ${revision}`, runnable: true }] };
+    },
+  });
+  const app = await openChat(host, { platform: "web", width: 1320, reducedMotion: true });
+  const label = "View simulated application · Original version 1";
+  if (source === "live") {
+    for (const revision of ["1", "2", "3", "4", "5"]) {
+      const receipt = { key, revision, request_id: `publish-${revision}`, session_instance: instance };
+      const result = revision === "5" ? { Error: { error: JSON.stringify(receipt), retryable: false } } :
+        { Success: { output: revision === "1" ? JSON.stringify(receipt) : receipt } };
+      await app.host.send("aleph.event", { topic: "stream.agent_trace", data: {
+        session_key: "s-1", run_id: "r-1", seq: Number(revision), event: { kind: "tool_call_completed",
+          call: { tool_name: call.name, tool_id: revision === "4" ? "publish-3" : `publish-${revision}` }, result },
+      } });
+    }
+    await run.finish(app, 6);
+    expect(app.shows("View simulated application · Original version 2")).toBe(true);
+    for (const revision of ["3", "4", "5"]) expect(app.shows(`View simulated application · Original version ${revision}`)).toBe(false);
+  } else {
+    await app.waitFor("View result");
+    expect(app.shows(label)).toBe(false);
+  }
+  expect(rpcCalls(app, "workbench.application")).toBe(0);
+  await app.press(source === "live" ? label : "View result");
+  if (source === "revoked") {
+    await app.waitUntil(gate.hasStarted);
+    await app.host.send("aleph.connection", { ...host["aleph.connection"](), workspace_apps_v1: false });
+    gate.resolve();
+    await app.host.send("aleph.event", { topic: "workbench.changed", data: { kind: "application", session_key: "s-1", session_instance: instance } });
+    expect(app.shows("Loan summary 1")).toBe(false);
+    expect(rpcCalls(app, "workbench.application")).toBe(1);
+  } else if (source === "history" || source === "live") {
+    await app.waitFor("Loan summary 1");
+    expect(rpcParams(app, "workbench.application")).toEqual([{ session: "s-1", instance, action: "summary", key, revision: "1" }]);
+    expect(rpcCalls(app, "workbench.list")).toBe(1);
+  } else {
+    await app.waitFor("Cannot open this resource");
+    expect(rpcCalls(app, "workbench.application")).toBe(0);
+  }
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  expect(rpcCalls(app, "workbench.get")).toBe(0);
+});

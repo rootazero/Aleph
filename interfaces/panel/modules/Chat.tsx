@@ -4,7 +4,7 @@ import { TradePanel } from "./chat/TradePanel";
 import { readSheet, type CatalogSend, sheetAvailable } from "./chat/workbenchDraft";
 import { reviewAllowed, reviewKey, reviewSlot, type CodeReference } from "./chat/codeReview";
 import { currentLines } from "./chat/WorkspaceComposition";
-import { CatalogPanel, catalogMemory, readCatalog } from "./chat/CatalogView";
+import { applicationGrant, CatalogPanel, catalogMemory, readCatalog } from "./chat/CatalogView";
 import { matchesAnswer, type AnswerSheets } from "./chat/AnswerSheets";
 import { SheetPane } from "./chat/SheetEditor";
 // Core owns committed history. Rust folds authorized live presentation into
@@ -74,7 +74,7 @@ import { pinTrayArtifact, pinTrayDraft, WorkspaceTray } from "./chat/WorkspaceTr
 import { Questionnaire } from "./chat/Questionnaire";
 import { appearanceReceiptSignal, dispatchAppearanceCommand, isAppearanceCommand } from "./chat/appearanceCommand";
 import { useClarification } from "./chat/clarification";
-import { createHistoryResults, type HistoryResult, appendFeedback, evidenceRow, sameResource, toolObjects, type EvidenceRef, type ResultActions, type ResultLink, type SelectionFeedback } from "./chat/workspaceReferences";
+import { applicationReceipt, createHistoryResults, type HistoryResult, appendFeedback, evidenceRow, sameResource, toolObjects, type EvidenceRef, type ResultActions, type ResultLink, type SelectionFeedback } from "./chat/workspaceReferences";
 import { Diff, type Change, type DiffSource } from "./chat/Diff";
 import { offlineBlock, withAnswerEdits, type AnswerRow } from "./chat/ChatAnswer";
 import type { Diagram } from "./chat/MessageBody";
@@ -770,8 +770,13 @@ export function Chat(props: {
   let childRequest: { refresh: boolean } | null = null;
   let childNavigation = 0;
   const detailOwners = new Map<string, number>();
+  function applicationAccess() {
+    const chat = applicationSession(), scope = workbench.scope();
+    const grant = scope && chat?.instance && workbench.available("catalog") && applicationGrant(sdk, scope.project, scope.session, chat);
+    return grant && chat?.instance ? { grant, instance: chat.instance } : null;
+  }
   const historyResults = createHistoryResults(sdk, sessionKey, () => workbench.scope(),
-    link => workbench.openResult(link), () => workbench.error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined }), workbench.revision);
+    link => workbench.openResult(link), () => workbench.error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined }), workbench.revision, applicationAccess);
   const resetWindowRequests = () => {
     historyResults.clear();
     ++historyEpoch;
@@ -1359,7 +1364,7 @@ export function Chat(props: {
     } else confirmAnswer(patch);
   };
 
-  const resultLinks = signal<{ owner: string; run: string; call?: string; link: ResultLink }[]>([]);
+  const resultLinks = signal<{ owner: string; run: string; call?: string; link: ResultLink; requestId?: string; ambiguous?: boolean }[]>([]);
   const evidence = signal<EvidenceRef | null>(null);
   function resultOwner() {
     const scope = workbench.scope();
@@ -1373,12 +1378,27 @@ export function Chat(props: {
     const owner = resultOwner(), session = sessionKey();
     if (!owner || !session || recovering() || !historyReady()) return;
     const callId = typeof call === "string" ? call : undefined;
+    const application = tool === "workspace_document" && applicationReceipt(session, tool, run, call, output, applicationAccess(), applicationAccess);
+    const prior = callId && resultLinks().find(item => item.owner === owner && item.run === run && item.call === callId);
+    if (prior && (application || prior.link.ref.type === "application")) {
+      if (application && prior.requestId === application.requestId && sameResource(prior.link.ref.key, application.ref.key) &&
+          prior.link.ref.revision === application.ref.revision && prior.link.instance === application.instance) return;
+      resultLinks.update(items => items.map(item => item === prior ? { ...item, ambiguous: true } : item));
+      return;
+    }
+    if (application) {
+      const link: ResultLink = { ref: application.ref, instance: application.instance,
+        current: () => application.current() && resultLinks().some(item => item.link === link && !item.ambiguous) };
+      resultLinks.update(items => [...items.filter(item => item.owner === owner),
+        { owner, run, call: callId, link, requestId: application.requestId }].slice(-HISTORY_LIMIT));
+      return;
+    }
     const objects = toolObjects(session, tool, output);
     if (!objects.length) return;
     const links: ResultLink[] = [];
     if (tool === "canvas") links.push(...objects.map(ref => ({ ref })));
     else {
-      // Core tool replies omit the session instance. Bind only while the original directory is authorized.
+      // Ordinary document replies omit the session instance. Bind only while the original directory is authorized.
       try {
         const directory = await sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }) as {
           session_instance: string; keys: ResultLink["ref"]["key"][] };
@@ -3918,11 +3938,13 @@ export function Chat(props: {
     restore: historyResults.restore,
     links(run, call) {
       const owner = resultOwner();
-      const links = resultLinks().filter(item => item.owner === owner && item.run === run && (call === undefined || item.call === call));
+      const links = resultLinks().filter(item => !item.ambiguous && item.owner === owner && item.run === run && (call === undefined || item.call === call) &&
+        (!item.link.current || item.link.current()));
       return links.flatMap(({ link }, index) => {
         const kind = link.ref.key.kind;
         const view = kind === "simulation" ? "trade" : kind === "surface" || kind === "application" ? "catalog" : kind === "webpage" ? "browser" : kind;
-        return workbench.available(view) && links.findIndex(item => sameResource(item.link.ref.key, link.ref.key)) === index ? [link] : [];
+        return workbench.available(view) && links.findIndex(item => sameResource(item.link.ref.key, link.ref.key) &&
+          (link.ref.type !== "application" || item.link.ref.revision === link.ref.revision)) === index ? [link] : [];
       });
     },
     open(link) {

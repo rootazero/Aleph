@@ -2846,6 +2846,13 @@ pub mod workbench {
             }
         }
 
+        pub fn result(locale: crate::Locale, arg_revision: &str) -> String {
+            match locale {
+                crate::Locale::En => format!("View simulated application · Original version {}", arg_revision),
+                crate::Locale::ZhHans => format!("查看模拟应用 · 原版本 {}", arg_revision),
+            }
+        }
+
         pub fn title(locale: crate::Locale) -> String {
             match locale {
                 crate::Locale::En => "Simulated applications".to_owned(),
