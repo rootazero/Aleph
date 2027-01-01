@@ -60,25 +60,57 @@ class CatalogMatrix(unittest.TestCase):
         with self.assertRaises(AssertionError):
             matrix.status(servers)
 
-    def apps_servers(self):
+    def apps_servers(self, after_server='server'):
         servers = []
         for core in (False, True):
             results = []
             for client in (False, True):
                 granted = core and client
                 deps = ['live_events', 'workspace_v1', *clients.CATALOG]
-                result = {}
+                result = dict(revision='client' if client else 'old')
                 for side in (matrix.IPC, matrix.WEB):
                     result[side] = dict(catalog_version=2, offered=clients.CATALOG, granted=clients.CATALOG,
                                         apps_offer=deps + ['workspace_apps_v1'] * client,
                                         apps_grant=deps + ['workspace_apps_v1'] * granted,
                                         workspace_apps_v1=granted)
                 results.append(result)
-            servers.append(dict(clients=results))
+            servers.append(dict(revision=after_server if core else 'old', clients=results))
         return servers
 
+    def apps_status(self, servers):
+        return matrix.status(servers, apps=True, before='old', after='client', after_server='server')
+
+    def test_apps_status_requires_expected_archive_revisions(self):
+        with self.assertRaises(AssertionError):
+            matrix.status(self.apps_servers(), apps=True)
+        shared = self.apps_servers(after_server='client')
+        self.assertEqual(matrix.status(shared, apps=True, before='old', after='client'), 'passed')
+        with self.assertRaises(AssertionError):
+            self.apps_status(shared)
+        for after, server in [('old', 'server'), ('client', 'old'), ('', 'server'), ('client', '')]:
+            servers = self.apps_servers(after_server=server)
+            for row in servers:
+                row['clients'][1]['revision'] = after
+            with self.assertRaises(AssertionError):
+                matrix.status(servers, apps=True, before='old', after=after, after_server=server)
+
+    def test_apps_status_rejects_missing_duplicate_or_swapped_archive_labels(self):
+        for index in (None, 0, 1):
+            new = 'server' if index is None else 'client'
+            for labels in [(None, None), ('old', 'old'), (new, 'old'), ('old', 'unrelated')]:
+                with self.subTest(core=index, labels=labels):
+                    servers = self.apps_servers()
+                    rows = servers if index is None else servers[index]['clients']
+                    for row, label in zip(rows, labels):
+                        if label is None:
+                            del row['revision']
+                        else:
+                            row['revision'] = label
+                    with self.assertRaises(AssertionError):
+                        self.apps_status(servers)
+
     def test_apps_requires_each_observation_on_both_channels(self):
-        self.assertEqual(matrix.status(self.apps_servers(), apps=True), 'passed')
+        self.assertEqual(self.apps_status(self.apps_servers()), 'passed')
         for side in (matrix.IPC, matrix.WEB):
             for core in (0, 1):
                 for client in (0, 1):
@@ -87,10 +119,10 @@ class CatalogMatrix(unittest.TestCase):
                         row = servers[core]['clients'][client][side]
                         value = row.pop(field)
                         with self.assertRaises(AssertionError):
-                            matrix.status(servers, apps=True)
+                            self.apps_status(servers)
                         row[field] = not value if type(value) is bool else value + ['workspace_apps_v1']
                         with self.assertRaises(AssertionError):
-                            matrix.status(servers, apps=True)
+                            self.apps_status(servers)
             for change in [dict(workspace_apps_v1=1), dict(catalog_version=1), dict(pending='v1'),
                            dict(apps_grant=['workspace_apps_v1', *clients.CATALOG]),
                            dict(apps_offer=['workspace_apps_v1', 'workspace_v1', 'live_events']),
@@ -98,7 +130,7 @@ class CatalogMatrix(unittest.TestCase):
                 servers = self.apps_servers()
                 servers[1]['clients'][1][side].update(change)
                 with self.assertRaises(AssertionError):
-                    matrix.status(servers, apps=True)
+                    self.apps_status(servers)
 
     def test_apps_production_probe_rejects_new_client_grant_on_old_core(self):
         run = dict(new_client=True, new_core=True, catalog_client=True, order=[matrix.IPC])
@@ -123,7 +155,7 @@ class CatalogMatrix(unittest.TestCase):
         def exercise(server, clients, version, out, result, *, apps):
             self.assertEqual(version, 2)
             self.assertIs(apps, result['revision'] == 'server')
-            result.update(next(fixtures))
+            result['clients'] = next(fixtures)['clients']
 
         root = adaptive.ROOT / 'target/qa/m5'
         root.mkdir(parents=True, exist_ok=True)

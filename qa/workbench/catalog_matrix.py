@@ -164,10 +164,21 @@ def drain_events(call, ceiling, events):
     return sorted(seen)
 
 
-def status(servers, *, apps=False):
+def status(servers, *, apps=False, before=None, after=None, after_server=None):
+    if apps:
+        if after_server is None:
+            after_server = after
+        assert all(isinstance(ref, str) and ref.strip() for ref in (before, after, after_server))
+        assert before not in (after, after_server), 'expected distinct old and new archives'
     assert len(servers) == 2 and all(len(server['clients']) == 2 for server in servers)
     for core, server in enumerate(servers, 1):
+        if apps:
+            expected = before if core == 1 else after_server
+            assert server.get('revision') == expected, ('server', core, server.get('revision'), expected)
         for client, result in enumerate(server['clients'], 1):
+            if apps:
+                expected = before if client == 1 else after
+                assert result.get('revision') == expected, ('client', core, client, result.get('revision'), expected)
             for side in (IPC, WEB):
                 row = result[side]
                 if apps:
@@ -245,7 +256,8 @@ def run_matrix(before, after, out, *, apps=False, after_server=None):
             result = dict(revision=ref, clients=[], protocol=[])
             report['servers'].append(result)
             exercise(source / 'target/debug/aleph-server', clients, version, out, result, apps=support[index])
-        report['status'] = status(report['servers'], apps=apps)
+        report['status'] = status(report['servers'], apps=apps, before=before, after=after,
+                                  after_server=after_server)
         return 0 if report['status'] == 'passed' else 2
     finally:
         adaptive.save(out / 'matrix.json', report)
