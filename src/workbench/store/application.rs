@@ -1,8 +1,8 @@
 use super::*;
-use crate::workbench::application::app_summary;
+use crate::workbench::application::{app_summary, snapshot_for};
 use aleph_browser_provider_ipc::RuntimeSupport;
 use aleph_protocol::workbench::{
-    application::{validate_version, AppBundle, AppSummary, AppVersion, OutputKind},
+    application::{validate_version, AppBundle, AppSummary, AppVersion, OutputKind, Snapshot},
     catalog::valid_id,
 };
 use std::collections::BTreeMap;
@@ -101,12 +101,18 @@ impl<'a> Application<'a> {
         })
     }
 
-    fn check_sources(&self, db: &Connection, version: &AppVersion) -> Result<()> {
+    fn check_sources(
+        &self,
+        db: &Connection,
+        version: &AppVersion,
+        mut visit: impl FnMut(&Document) -> Result<()>,
+    ) -> Result<()> {
         if !version.bundle.sources.is_empty() && !self.sources.trade {
             return Err(WorkbenchError::Denied);
         }
         for source in &version.bundle.sources {
-            load_reference(db, self.access, source.key.clone(), source.revision)?;
+            let document = load_reference(db, self.access, source.key.clone(), source.revision)?;
+            visit(&document)?;
         }
         Ok(())
     }
@@ -140,7 +146,7 @@ impl<'a> Application<'a> {
 
     fn load(&self, db: &Connection, at: Revision) -> Result<AppVersion> {
         let version = self.load_validated(db, at)?;
-        self.check_sources(db, &version)?;
+        self.check_sources(db, &version, |_| Ok(()))?;
         Ok(version)
     }
 }
@@ -184,7 +190,7 @@ impl Store {
                 result => result?,
             };
             // Only source failures may turn a valid stored version into a hidden item.
-            match app.check_sources(&tx, &version) {
+            match app.check_sources(&tx, &version, |_| Ok(())) {
                 Err(
                     WorkbenchError::Denied | WorkbenchError::NotFound | WorkbenchError::Invalid,
                 ) => return Ok(true),
@@ -269,17 +275,26 @@ impl Store {
         Ok(page)
     }
 
-    pub(crate) fn app_version<G>(
+    /// Core only, for an independently authorized runtime request. The returned
+    /// data carries no authority beyond the caller's live instance guard.
+    pub(crate) fn app_version_with_snapshots<G>(
         &self,
         access: &Access,
         instance: &str,
         key: &ResourceKey,
         at: Revision,
         current: impl FnOnce() -> Result<G>,
-    ) -> Result<AppVersion> {
-        let tx = self.db.unchecked_transaction()?;
+    ) -> Result<(AppVersion, Vec<Snapshot>)> {
         let _authority = current()?;
-        Application::new(&tx, access, instance, key, self.source_access)?.load(&tx, at)
+        let tx = self.db.unchecked_transaction()?;
+        let app = Application::new(&tx, access, instance, key, self.source_access)?;
+        let version = app.load_validated(&tx, at)?;
+        let mut snapshots = Vec::with_capacity(version.bundle.sources.len());
+        app.check_sources(&tx, &version, |document| {
+            snapshots.push(snapshot_for(access, &version, document)?);
+            Ok(())
+        })?;
+        Ok((version, snapshots))
     }
 
     // The caller supplies the live session instance and holds its authority through commit.
@@ -358,7 +373,7 @@ impl Store {
             config,
         };
         validate_version(&version).map_err(|_| WorkbenchError::Invalid)?;
-        app.check_sources(&tx, &version)?;
+        app.check_sources(&tx, &version, |_| Ok(()))?;
         tx.execute(
             "INSERT INTO application_versions(
                 session,scope,instance,app_id,revision,version,request,fingerprint)

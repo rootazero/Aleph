@@ -126,12 +126,14 @@ fn application_versions_survive_restart() {
     let saved = commit(&mut store, 1, "second", save(1)).unwrap();
     drop(store);
     let mut store = Store::open(&path).unwrap();
-    let first = store
-        .app_version(&access(), "live", &key(), Revision(1), || Ok(()))
+    let (first, snapshots) = store
+        .app_version_with_snapshots(&access(), "live", &key(), Revision(1), || Ok(()))
         .unwrap();
-    let second = store
-        .app_version(&access(), "live", &key(), Revision(2), || Ok(()))
+    assert!(snapshots.is_empty());
+    let (second, snapshots) = store
+        .app_version_with_snapshots(&access(), "live", &key(), Revision(2), || Ok(()))
         .unwrap();
+    assert!(snapshots.is_empty());
     assert_eq!(second.parent, Some(first.revision));
     assert_ne!(first.config, second.config);
     assert_eq!(first.bundle, second.bundle);
@@ -145,9 +147,10 @@ fn application_versions_survive_restart() {
         })
     ));
     commit(&mut store, 3, "old", save(1)).unwrap();
-    let fork = store
-        .app_version(&access(), "live", &key(), Revision(4), || Ok(()))
+    let (fork, snapshots) = store
+        .app_version_with_snapshots(&access(), "live", &key(), Revision(4), || Ok(()))
         .unwrap();
+    assert!(snapshots.is_empty());
     assert_eq!(fork.parent, Some(Revision(1)));
     assert_eq!(fork.bundle, first.bundle);
     let other = ResourceKey {
@@ -248,7 +251,7 @@ fn application_versions_follow_session_deletion() {
     assert!(store.has_documents("session").unwrap());
     assert!(store.prepare_deletion("session", "live").unwrap());
     assert!(store
-        .app_version(&access(), "live", &key(), Revision(1), || Ok(()))
+        .app_version_with_snapshots(&access(), "live", &key(), Revision(1), || Ok(()))
         .is_err());
     assert!(commit(&mut store, 1, "blocked", save(1)).is_err());
     drop(store);
@@ -282,7 +285,7 @@ fn application_versions_follow_session_deletion() {
             .written
     );
     assert!(store
-        .app_version(&access(), "live", &key(), Revision(1), || Ok(()))
+        .app_version_with_snapshots(&access(), "live", &key(), Revision(1), || Ok(()))
         .is_err());
     store.purge("session").unwrap();
     assert_eq!(count(&store), 0);
@@ -352,12 +355,12 @@ fn application_versions_require_current_authority() {
         .unwrap();
     }
     assert!(store
-        .app_version(&access(), "live", &key(), Revision(1), revoked)
+        .app_version_with_snapshots(&access(), "live", &key(), Revision(1), revoked)
         .is_err());
     let mut other = access();
     other.project = Some("different".into());
     assert!(store
-        .app_version(&other, "live", &key(), Revision(1), || Ok(()))
+        .app_version_with_snapshots(&other, "live", &key(), Revision(1), || Ok(()))
         .is_err());
     assert!(matches!(
         commit(&mut store, 1, "save", save(1)),
@@ -430,6 +433,138 @@ fn put_simulation(store: &Store, doc: &Document) {
 }
 
 #[test]
+fn application_only_runtime_read_projects_sources() {
+    let mut store = Store::open(":memory:").unwrap();
+    let (app, mut source) = simulation_bundle();
+    // The reference is current, but the cursor cannot be projected.
+    let Body::Simulation(sim) = &mut source.body else {
+        unreachable!()
+    };
+    sim.cursor = 1;
+    put_simulation(&store, &source);
+    let publish = |store: &mut Store| {
+        commit(store, 0, "publish", ApplicationChange::Publish(app.clone())).unwrap()
+    };
+    assert!(publish(&mut store).written);
+    assert!(commit(&mut store, 1, "save", save(1)).unwrap().written);
+    assert!(!publish(&mut store).written);
+    let heads = store
+        .app_summaries(&access(), "live", remote(), Heads(None), || Ok(()))
+        .unwrap();
+    assert_eq!(heads.len(), 1);
+    assert_eq!(heads[0].revision, Revision(2));
+    let read =
+        || store.app_version_with_snapshots(&access(), "live", &key(), Revision(2), || Ok(()));
+    assert!(matches!(read(), Err(WorkbenchError::Invalid)));
+    let (_, valid) = simulation_bundle();
+    put_simulation(&store, &valid);
+    let (version, snapshots) = read().unwrap();
+    assert_eq!(version.config["show"], "true");
+    assert_eq!(snapshots.len(), 1);
+    assert!(snapshots[0].bars.is_empty());
+}
+
+#[test]
+fn application_snapshots_share_one_guarded_read() {
+    use rusqlite::functions::FunctionFlags;
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("apps.db");
+    let mut store = Store::open(&path).unwrap();
+    let (mut app, mut first) = simulation_bundle();
+    let Body::Simulation(sim) = &mut first.body else {
+        unreachable!()
+    };
+    sim.bars.push(
+        serde_json::from_value(serde_json::json!({
+            "symbol":"A","timestamp":1,"open":"1","high":"3","low":"1","close":"2","volume":"4"
+        }))
+        .unwrap(),
+    );
+    sim.cursor = 1;
+    let mut second = first.clone();
+    second.key.id = "another".into();
+    app.sources.push(SnapshotRef {
+        key: second.key.clone(),
+        revision: second.revision,
+        fields: vec!["bars.volume".into()],
+    });
+    put_simulation(&store, &first);
+    put_simulation(&store, &second);
+    commit(
+        &mut store,
+        0,
+        "publish",
+        ApplicationChange::Publish(app.clone()),
+    )
+    .unwrap();
+    commit(&mut store, 1, "save", save(1)).unwrap();
+
+    // Commit a new second source from another WAL connection during the first read.
+    let authority = Arc::new(());
+    let guard = Arc::downgrade(&authority);
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let observed = reads.clone();
+    let writer = Store::open(&path).unwrap();
+    second.revision = Revision(2);
+    store
+        .db
+        .create_scalar_function(
+            "observe_source",
+            1,
+            FunctionFlags::SQLITE_UTF8,
+            move |ctx| {
+                assert_eq!(guard.strong_count(), 2);
+                let raw: String = ctx.get(0)?;
+                let doc: Document = serde_json::from_str(&raw).unwrap();
+                let mut seen = observed.lock().unwrap();
+                seen.push(doc.key.id);
+                if seen.len() == 1 {
+                    put_simulation(&writer, &second);
+                }
+                Ok(raw)
+            },
+        )
+        .unwrap();
+    store
+        .db
+        .execute_batch(
+            "CREATE TEMP VIEW documents AS SELECT session,scope,resource,
+             observe_source(document) AS document FROM main.documents",
+        )
+        .unwrap();
+    let read = |revision| {
+        store.app_version_with_snapshots(&access(), "live", &key(), Revision(revision), || {
+            Ok(authority.clone())
+        })
+    };
+    assert!(matches!(
+        store.app_version_with_snapshots(&access(), "live", &key(), Revision(2), || Err::<(), _>(
+            WorkbenchError::Denied
+        )),
+        Err(WorkbenchError::Denied)
+    ));
+    assert!(matches!(read(3), Err(WorkbenchError::NotFound)));
+    assert!(reads.lock().unwrap().is_empty());
+    let (version, snapshots) = read(1).unwrap();
+    assert_eq!(Arc::strong_count(&authority), 1);
+    assert_eq!(version.revision, Revision(1));
+    assert_eq!(version.bundle, app);
+    assert_eq!(*reads.lock().unwrap(), ["chart", "another"]);
+    assert_eq!(
+        serde_json::to_value(snapshots).unwrap(),
+        serde_json::json!([
+            {"key":app.sources[0].key,"revision":"1","bars":[{"close":"2"}]},
+            {"key":app.sources[1].key,"revision":"1","bars":[{"volume":"4"}]}
+        ])
+    );
+    for revision in [1, 2] {
+        assert!(matches!(read(revision), Err(WorkbenchError::Invalid)));
+    }
+}
+
+#[test]
 fn application_versions_recheck_simulation_on_read_save_and_replay() {
     let mut store = Store::open(":memory:").unwrap();
     let (app, mut source) = simulation_bundle();
@@ -459,7 +594,7 @@ fn application_versions_recheck_simulation_on_read_save_and_replay() {
     assert!(!json.contains("private-market-data"));
     let check = |store: &mut Store| {
         assert!(store
-            .app_version(&access(), "live", &key(), Revision(1), || Ok(()))
+            .app_version_with_snapshots(&access(), "live", &key(), Revision(1), || Ok(()))
             .is_err());
         assert!(publish(store).is_err());
         assert!(commit(store, 1, "save", save(1)).is_err());
@@ -568,9 +703,10 @@ fn application_versions_isolate_projects_and_instances() {
         assert!(write(2, "update", ApplicationChange::Publish(bundle())).written);
         assert!(write(3, "fork", save(1)).written);
         for revision in [1, 2, 4] {
-            let version = store
-                .app_version(&scope, instance, &key(), Revision(revision), || Ok(()))
+            let (version, snapshots) = store
+                .app_version_with_snapshots(&scope, instance, &key(), Revision(revision), || Ok(()))
                 .unwrap();
+            assert!(snapshots.is_empty());
             assert_eq!(version.bundle, app);
             if revision != 1 {
                 assert_eq!(version.parent, Some(Revision(1)));
