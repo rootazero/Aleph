@@ -779,12 +779,10 @@ impl ChatState {
         }
     }
 
-    /// A new grant may reuse the transcript window, but never its selection notes.
+    /// Reuse selection notes only for sources whose grant is unchanged.
     pub fn bind_feedback_grant(&mut self, grant: String) {
         if self.feedback_grant != grant {
-            for message in &mut self.committed {
-                message.workspace_feedback = None;
-            }
+            feedback::retain_authorized(&mut self.committed, &self.feedback_grant, &grant);
             self.feedback_grant = grant;
         }
     }
@@ -1027,6 +1025,15 @@ impl ChatState {
                 .zip(&mut self.committed)
             {
                 self.evidence.restore_overlap(incoming, cached);
+                // An authorized reread may restore a revoked note on the same user message.
+                if cached.workspace_feedback.is_none()
+                    && cached.role == "user"
+                    && incoming.role == cached.role
+                    && incoming.content == cached.content
+                    && incoming.run_id == cached.run_id
+                {
+                    cached.workspace_feedback = incoming.workspace_feedback.take();
+                }
             }
             history.messages.truncate(index);
         }

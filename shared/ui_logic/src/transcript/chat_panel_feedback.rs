@@ -26,6 +26,47 @@ pub(super) struct Feedback {
     counts: Counts,
 }
 
+// Panel sends [sheet, {document, trade}] through the existing opaque string binding.
+#[derive(Deserialize)]
+struct Grants(Option<String>, Sources);
+
+#[derive(Deserialize)]
+struct Sources {
+    document: Option<String>,
+    trade: Option<String>,
+}
+
+impl Grants {
+    fn for_counts(&self, counts: Counts) -> Option<&str> {
+        match counts {
+            Counts::Sheet { .. } => self.0.as_deref(),
+            Counts::Source {
+                component: "paragraph",
+                ..
+            } => self.1.document.as_deref(),
+            Counts::Source {
+                component: "chart", ..
+            } => self.1.trade.as_deref(),
+            Counts::Source { .. } => None,
+        }
+    }
+}
+
+pub(super) fn retain_authorized(messages: &mut [Message], previous: &str, current: &str) {
+    // An opaque legacy grant can only be compared as a whole by the caller.
+    let previous = serde_json::from_str::<Grants>(previous).ok();
+    let current = serde_json::from_str::<Grants>(current).ok();
+    for message in messages {
+        if let Some(note) = &message.workspace_feedback {
+            let old = previous.as_ref().and_then(|g| g.for_counts(note.counts));
+            let new = current.as_ref().and_then(|g| g.for_counts(note.counts));
+            if old.is_none() || old != new {
+                message.workspace_feedback = None;
+            }
+        }
+    }
+}
+
 // Match Store::validate_selection_locators without retaining or resolving locators.
 pub(super) fn optional<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Feedback>, D::Error> {
     let raw = Value::deserialize(d)?;

@@ -2132,3 +2132,73 @@ fn workspace_feedback_v3_projects_only_authorized_component_counts() {
         }
     }
 }
+
+#[test]
+fn workspace_feedback_mixed_prefix_requires_fresh_overlap_after_regrant() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    let mut tail = paged_history(
+        None,
+        json!([{"message_id":"50","role":"user","content":"Tail"}]),
+        None,
+        Some("b"),
+        "ready",
+    );
+    tail["session_instance"] = json!("one");
+    let mut messages = Vec::new();
+    for (kind, component, range) in [
+        (
+            "document",
+            "paragraph",
+            json!({"type":"paragraph","block":"p"}),
+        ),
+        (
+            "simulation",
+            "chart",
+            json!({"type":"time","symbol":"s","start":"0","end":"7"}),
+        ),
+        (
+            "sheet",
+            "grid",
+            json!({"type":"cells","rows":["r"],"columns":["c"]}),
+        ),
+    ] {
+        let item = json!({"key":{"session":"s-1","kind":kind,"id":"private"},
+            "session_instance":"one","revision":"7","component":component,"range":range});
+        messages.push(
+            json!({"message_id":(42 + messages.len()).to_string(),"role":"user","content":kind,
+            "workspace_feedback":{"version":if kind == "sheet" {1} else {3},"items":[item]}}),
+        );
+    }
+    let mut page = paged_history(None, json!(messages), Some("b"), Some("a"), "ready");
+    page["session_instance"] = json!("one");
+    let grant =
+        |document: Option<&str>| json!(["sheet",{"document":document,"trade":"trade"}]).to_string();
+    model.bind_feedback_grant(grant(Some("first")));
+    model.replace_history(tail.clone(), Value::Null);
+    let older = model.prepend_history(page, "b".into());
+    assert_eq!(
+        older["rows"][0]["workspace_feedback"]["component"],
+        "paragraph"
+    );
+    for document in [None, Some("second")] {
+        model.bind_feedback_grant(grant(document));
+        let retained = model.replace_history(tail.clone(), Value::Null);
+        assert!(retained["rows"][0].get("workspace_feedback").is_none());
+        assert_eq!(
+            retained["rows"][1]["workspace_feedback"]["component"],
+            "chart"
+        );
+        assert_eq!(retained["rows"][2]["workspace_feedback"]["cells"], 1);
+    }
+    let mut overlap = paged_history(None, json!(messages), Some("a"), None, "ready");
+    overlap["session_instance"] = json!("one");
+    let refreshed = model.prepend_history(overlap, "a".into());
+    assert_eq!(refreshed["rows"], older["rows"]);
+    let interrupted = model.interrupt();
+    let updated = interrupted["upsert"].as_array().unwrap();
+    assert_eq!(updated.len(), 3);
+    assert!(updated
+        .iter()
+        .all(|row| row.get("workspace_feedback").is_none()));
+}

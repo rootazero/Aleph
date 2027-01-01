@@ -27161,12 +27161,16 @@ test("Project room rescue opens the confirmed independent conversation without s
   expect(rpcCalls(app, "agent.resume")).toBe(0);
 });
 
-for (const view of ["document", "trade", "legacy"]) test(`workspace selection v3 history respects ${view} grant`, async () => {
-  const paths = workspacePaths.slice();
-  const messages = ["document", "simulation"].map(kind => ({ role: "user", content: `Review ${kind}`,
+function historySourceMessages() {
+  return ["document", "simulation"].map(kind => ({ role: "user", content: `Review ${kind}`,
     workspace_feedback: { version: 3, items: [{ key: { session: "s-1", kind, id: "private" }, session_instance: "one",
       revision: "7", component: kind === "document" ? "paragraph" : "chart", range: kind === "document"
         ? { type: "paragraph", block: "private" } : { type: "time", symbol: "private", start: "0", end: "18446744073709551615" } }] } }));
+}
+
+for (const view of ["document", "trade", "legacy"]) test(`workspace selection v3 history respects ${view} grant`, async () => {
+  const paths = workspacePaths.slice();
+  const messages = historySourceMessages();
   const handlers = projectedChat(paths, {
     "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [...messages, { role: "assistant", content: "Earlier answer" }], total: messages.length + 1 }),
   });
@@ -27186,6 +27190,71 @@ for (const view of ["document", "trade", "legacy"]) test(`workspace selection v3
   await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
   await app.wait(180);
   expect(app.count("id:chat-source-reference")).toBe(0);
+});
+
+for (const scenario of ["document", "trade", "sheet", "late document"]) test(`workspace selection v3 mixed history · ${scenario}`, async () => {
+  const late = scenario === "late document";
+  const view = late ? "document" : scenario;
+  const paths = workspacePaths.slice();
+  const messages = [...historySourceMessages(), { role: "user", content: "Sheet", workspace_feedback: historySheetFeedback("s-1") },
+    { role: "assistant", content: "Earlier answer" }].map((message, index) => ({ ...message, message_id: String(50 + index) }));
+  const pending = deferredReply<void>();
+  const reads: (string | undefined)[] = [];
+  const handlers = answerWorkspace({
+    "chat.history": async params => {
+      const before = (params as { scrollback?: { before?: string } }).scrollback?.before;
+      reads.push(before);
+      if (before === "b") await pending.wait();
+      return { session_key: "s-1", session_instance: "one",
+        messages: before ? [{ message_id: before === "b" ? "42" : "41", role: "user", content: `Page ${before}`,
+          ...(late && { workspace_feedback: historySourceMessages()[0].workspace_feedback }) }]
+          : [...messages, ...reads.length > 1 ? [{ message_id: "54", role: "assistant", content: "Fresh tail" }] : []],
+        scrollback: { requested_before: before ?? null, next_before: !before ? "b" : before === "b" ? "a" : null, status: "ready" } };
+    },
+  }, true, paths);
+  const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...handlers["aleph.connection"](), live_events: true,
+    workspace_selection_v3: true, workspace_selection_v3_paragraph: true, workspace_selection_v3_time: true }) }, { width: 1320, reducedMotion: true });
+  await app.waitFor("Review simulation");
+  const visible = () => [app.shows("Paragraphs referenced at send time · 1"), app.shows("Market time ranges referenced at send time · 1"),
+    app.count("id:chat-sheet-reference") === 1];
+  expect(visible()).toEqual([true, true, true]);
+  const retained = ["document", "trade", "sheet"].map(source => source !== view);
+  const click = app.press("Load older messages");
+  await pending.started;
+  const [removed] = paths.splice(paths.findIndex(row => row[0] === view), 1);
+  try {
+    await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+    await app.wait(220);
+    if (late) {
+      paths.push(removed);
+      await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+      await app.wait(220);
+      expect(visible()).toEqual(retained);
+      await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+      await app.waitFor("Fresh tail");
+      expect(visible()).toEqual([true, true, true]);
+    }
+  } finally {
+    pending.resolve();
+    await click;
+  }
+  await app.waitFor("Page b");
+  if (late) {
+    expect(visible()).toEqual([true, true, true]);
+    expect(app.count("id:chat-source-reference")).toBe(2);
+    return;
+  }
+  expect(visible()).toEqual(retained);
+  paths.push(removed);
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.wait(220);
+  await app.press("Load older messages");
+  await app.waitFor("Page a");
+  expect(visible()).toEqual(retained);
+  expect(reads).toEqual([undefined, "b", "a"]);
+  await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+  await app.waitFor("Fresh tail");
+  expect(visible()).toEqual([true, true, true]);
 });
 
 test("workspace opens without permanent tabs on a restricted projection", async () => {
@@ -29746,7 +29815,8 @@ async function openSheetGrantChat(handlers: ReturnType<typeof projectedChat>, wi
       if (order === "first") await release(0, false);
       await release(1, true);
       if (grant === "other connection") {
-        await openModuleTab(app, "Sessions");
+        // The restored Chat layout exposes sessions directly in the new connection's sidebar.
+        await app.waitFor("label:Open chat Release notes");
         await app.press("label:Open chat Release notes");
         await app.waitFor("id:chat-sheet-reference");
       }

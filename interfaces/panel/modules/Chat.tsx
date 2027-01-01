@@ -1032,9 +1032,11 @@ export function Chat(props: {
       const view = component === "paragraph" ? "document" : component === "chart" ? "trade" : null;
       return view && sources[view] && sources[view] === active[view];
     };
-    return { ...history, messages: history.messages.map(message => ({ ...message,
+    // A late page must not hide newer rows. Bind visibility to the grants used to filter this snapshot.
+    const messages = history.messages.map(message => ({ ...message,
       ...(!allowed(message.workspace_feedback) && { workspace_feedback: null }), ...(!evidence && { tool_call: null }),
-    })) };
+    }));
+    return { history: { ...history, messages }, sources: active };
   }
   const readLatestHistory = async (key: string, room: string | null, cursor: string | null) => {
     let reserved = false;
@@ -1135,8 +1137,9 @@ export function Chat(props: {
         ? { run: prompt.run_id, text: prompt.content } : null;
       const observation = history.run_observation;
       const observed = observation?.status === "snapshot" || observation?.status === "changes" ? observation : undefined;
+      const bound = bindHistoryGrant(key, read);
       const snapshot = model.replaceHistory({
-        ...bindHistoryGrant(key, read),
+        ...bound.history,
         live_status_stale: liveRevision !== revision,
         terminal_run: terminalRun ?? null,
       }, null) as Snapshot | null;
@@ -1190,7 +1193,7 @@ export function Chat(props: {
         recovering.set(false);
         // A session switch can finish activating the workbench during the history read.
         feedbackOwner.set(workbench.scope()?.session === key ? sheetOwner() : null);
-        historySources.set(read.sources);
+        historySources.set(bound.sources);
         hidden = replace(snapshot, confirmation?.hidden);
         contextProgress.update((prior) => restoreContextProgress(prior, history.context_progress, key, progressAtRead));
         const terminal = liveRevision === revision ? readOutcome(history.outcome) : null;
@@ -1266,12 +1269,13 @@ export function Chat(props: {
       })) as History;
       if (!current() || before !== scrolling().nextBefore) return;
       if (history?.session_key !== key || !Array.isArray(history.messages)) throw new MessageError(props.t, { key: "chat.panel.history_invalid", args: undefined });
-      const snapshot = model.prependHistory(bindHistoryGrant(key, { history, grant, reviewGrant: review, sources }), before) as Snapshot | null;
+      const bound = bindHistoryGrant(key, { history, grant, reviewGrant: review, sources });
+      const snapshot = model.prependHistory(bound.history, before) as Snapshot | null;
       if (!snapshot) throw new MessageError(props.t, { key: "chat.panel.history_mismatch", args: undefined });
       rememberAuthors(history.messages);
       batch(() => {
         feedbackOwner.set(workbench.scope()?.session === key ? sheetOwner() : null);
-        historySources.set(sources);
+        historySources.set(bound.sources);
         replace(snapshot);
       });
       if (!snapshot.needsLatest) {
