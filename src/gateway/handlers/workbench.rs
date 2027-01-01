@@ -3,6 +3,7 @@ use crate::{
     capability::workbench,
     gateway::{
         caller_identity::{current_caller_role, current_caller_user},
+        event_emitter::workbench::{publish_directory, DirectoryKind},
         protocol::{
             JsonRpcRequest, JsonRpcResponse, INVALID_PARAMS, REVISION_CONFLICT, SERVICE_UNAVAILABLE,
         },
@@ -58,8 +59,11 @@ fn workbench_legacy_lists_hide_surfaces() {
 }
 
 fn command_kind(command: &Command) -> Result<Option<ResourceKind>, Error> {
-    Ok(match command {
-        Command::PublishApplication { .. } => return Err(Error::Denied),
+    let kind = match command {
+        Command::PublishApplication { key, .. } if key.kind == ResourceKind::Application => {
+            return Ok(Some(ResourceKind::Application));
+        }
+        Command::PublishApplication { .. } => return Err(Error::Invalid),
         Command::Import { key, .. }
         | Command::Export { key, .. }
         | Command::Get { key }
@@ -67,7 +71,11 @@ fn command_kind(command: &Command) -> Result<Option<ResourceKind>, Error> {
         Command::Apply { edit } => Some(edit.key.kind),
         Command::Create { document, .. } => Some(document.key.kind),
         Command::List { .. } => None,
-    })
+    };
+    if kind == Some(ResourceKind::Application) {
+        return Err(Error::Denied);
+    }
+    Ok(kind)
 }
 
 fn parse(method: &str, mut params: Value) -> Result<Command, Error> {
@@ -402,6 +410,8 @@ mod answer_sheet;
 #[cfg(test)]
 mod answer_sheet_authority_tests;
 mod application;
+#[cfg(test)]
+pub(in crate::gateway) use application::publication;
 mod design_review;
 mod evidence;
 mod query;
@@ -1413,11 +1423,12 @@ async fn execute(
     // Keep the permit across store operations. A history lookup below releases it
     // between reads and must revalidate the same session instance and scope.
     let session = access.session.clone();
-    // Tool calls inherit only catalog negotiation, never Panel presentation or write authority.
+    // Tool calls inherit the original peer's negotiation, never Panel write authority.
     use crate::gateway::execution_engine::LiveUserTurn;
+    let publishing = matches!(command, Command::PublishApplication { .. });
     let tool_turn = if origin.is_none()
         && presentation.is_none()
-        && matches!(kind, None | Some(ResourceKind::Surface))
+        && (publishing || matches!(kind, None | Some(ResourceKind::Surface)))
     {
         crate::tools::turn_context::current_user_turn().filter(|turn| {
             turn.principal() == actor
@@ -1476,12 +1487,26 @@ async fn execute(
     } else {
         source_access
     };
+    let publication_instance = if publishing {
+        let turn = tool_turn.as_ref().ok_or(Error::Denied)?;
+        let catalog = tool_catalog.as_ref().ok_or(Error::Denied)?;
+        if turn.replay_only()
+            || !catalog.origin.admits_workspace_apps()
+            || meta.parent_session_key.is_some()
+            || meta.scope_id.as_deref() != Some(turn.scope())
+        {
+            return Err(Error::Denied);
+        }
+        Some(catalog.instance.as_str())
+    } else {
+        None
+    };
     let history_instance = match &presentation {
         Some(PanelRequest::AnswerSheet(sheet)) => Some(sheet.instance.as_str()),
         Some(PanelRequest::DesignReview { request, .. }) => Some(request.instance.as_str()),
         Some(PanelRequest::Application(request)) => Some(request.instance.as_str()),
         Some(PanelRequest::Evidence(request)) => Some(request.instance.as_str()),
-        _ => None,
+        _ => publication_instance,
     };
     let mut read_authority = None;
     let checked_instance = if let Some(expected) = history_instance {
@@ -1495,15 +1520,17 @@ async fn execute(
         let (instance, _authority, live) = answer_guard(
             store.as_ref(),
             &key,
-            origin.as_ref().ok_or(Error::Denied)?,
+            origin.as_ref().or(tool_origin).ok_or(Error::Denied)?,
             &lease,
             InstanceCheck::VerifySheet(expected, &access),
         )
         .await?;
-        if matches!(
-            presentation,
-            Some(PanelRequest::DesignReview { .. } | PanelRequest::Application(_))
-        ) {
+        if publishing
+            || matches!(
+                presentation,
+                Some(PanelRequest::DesignReview { .. } | PanelRequest::Application(_))
+            )
+        {
             let session = live.ok_or(Error::Denied)?;
             if session.meta.owner_user_id != meta.owner_user_id
                 || session.meta.scope_id != meta.scope_id
@@ -1818,6 +1845,27 @@ async fn execute(
                         .transpose()?;
                     Ok::<_, Error>((peer, authority))
                 };
+                if publishing {
+                    let instance = instance.as_deref().ok_or(Error::Denied)?;
+                    let (receipt, written) = application::publish(
+                        &mut documents, &access, instance, command, || {
+                            let (Some(peer), Some(session)) = current()? else {
+                                return Err(Error::Denied);
+                            };
+                            // The turn can retire while acquiring the peer and session pins.
+                            let expected = tool_catalog.as_ref().ok_or(Error::Denied)?;
+                            let live = tool_turn.as_ref().and_then(LiveUserTurn::catalog).ok_or(Error::Denied)?;
+                            if !Arc::ptr_eq(expected, &live) {
+                                return Err(Error::Denied);
+                            }
+                            Ok((peer, session))
+                        },
+                    )?;
+                    if written {
+                        publish_directory(DirectoryKind::Application, &access.session, instance);
+                    }
+                    return Ok(receipt);
+                }
                 if let Some(PanelRequest::Application(request)) = &presentation {
                     let peer = origin.as_ref().ok_or(Error::Denied)?;
                     let local = matches!(peer.ingress(), crate::config::types::policies::PanelIngress::DesktopIpc);
@@ -1828,8 +1876,8 @@ async fn execute(
                         &mut documents, &access, request, current,
                     )?;
                     if written {
-                        crate::gateway::event_emitter::workbench::publish_design_review(
-                            &access.session, &request.instance,
+                        publish_directory(
+                            DirectoryKind::DesignReview, &access.session, &request.instance,
                         );
                     }
                     return Ok(value);

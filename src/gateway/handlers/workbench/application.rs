@@ -119,9 +119,128 @@ impl Request {
         Ok(json!({"session_instance":self.instance,"items":items}))
     }
 }
+pub(super) fn publish<G>(
+    store: &mut Store,
+    access: &Access,
+    instance: &str,
+    command: Command,
+    current: impl FnOnce() -> Result<G, Error>,
+) -> Result<(Value, bool), Error> {
+    let Command::PublishApplication {
+        key,
+        base_revision,
+        request_id,
+        bundle,
+    } = command
+    else {
+        return Err(Error::Denied);
+    };
+    let commit = store.commit_application(
+        access,
+        instance,
+        &key,
+        base_revision,
+        &request_id,
+        crate::workbench::ApplicationChange::Publish(bundle),
+        current,
+    )?;
+    Ok((serde_json::to_value(commit.receipt)?, commit.written))
+}
+
+#[cfg(test)]
+pub(in crate::gateway) fn publication(session: &str) -> Command {
+    use aleph_protocol::workbench::application::{AppBundle, Asset, MediaType, OutputKind};
+    Command::PublishApplication {
+        key: ResourceKey {
+            session: session.into(),
+            kind: ResourceKind::Application,
+            id: "chart".into(),
+        },
+        base_revision: Revision(0),
+        request_id: "publish".into(),
+        bundle: AppBundle {
+            entry: "index.html".into(),
+            assets: [(
+                "index.html".into(),
+                Asset {
+                    media_type: MediaType::Html,
+                    content: "<p>private</p>".into(),
+                },
+            )]
+            .into(),
+            summary: "Private chart".into(),
+            inputs: vec![],
+            outputs: vec![OutputKind::Quote],
+            sources: vec![],
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn application_publication_requires_application_key() {
+        let mut command = publication("session");
+        assert_eq!(
+            command_kind(&command).unwrap(),
+            Some(ResourceKind::Application)
+        );
+        let Command::PublishApplication { key, .. } = &mut command else {
+            unreachable!()
+        };
+        for ordinary in [
+            Command::Get { key: key.clone() },
+            Command::Receipt {
+                key: key.clone(),
+                request_id: "publish".into(),
+            },
+            Command::Apply {
+                edit: aleph_protocol::workbench::Edit {
+                    key: key.clone(),
+                    request_id: "change".into(),
+                    base_revision: Revision(1),
+                    ops: vec![],
+                },
+            },
+        ] {
+            assert!(matches!(command_kind(&ordinary), Err(Error::Denied)));
+        }
+        key.kind = ResourceKind::Surface;
+        assert!(command_kind(&command).is_err());
+    }
+
+    #[test]
+    fn application_publication_rechecks_even_replays_and_only_signals_new_writes() {
+        let mut store = Store::open(":memory:")
+            .unwrap()
+            .with_source_access(Default::default());
+        let access = Access {
+            subject: "owner".into(),
+            session: "session".into(),
+            project: None,
+            actions: [
+                crate::workbench::Action::Read,
+                crate::workbench::Action::Create,
+            ]
+            .into(),
+        };
+        let mut attempt = |current: Result<(), Error>| {
+            publish(&mut store, &access, "live", publication("session"), || {
+                current
+            })
+        };
+        assert!(matches!(attempt(Err(Error::Denied)), Err(Error::Denied)));
+        let (receipt, written) = attempt(Ok(())).unwrap();
+        assert!(written);
+        assert_eq!(
+            receipt,
+            json!({"key":{"session":"session","kind":"application","id":"chart"},"revision":"1","request_id":"publish"})
+        );
+        assert!(matches!(attempt(Err(Error::Denied)), Err(Error::Denied)));
+        assert_eq!(attempt(Ok(())).unwrap(), (receipt, false));
+    }
 
     #[test]
     fn application_budget_counts_raw_frame_and_envelope_id() {

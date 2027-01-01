@@ -15,7 +15,7 @@ pub mod trade;
 use aleph_protocol::workbench::{ExportReceipt, OfficeFormat, Receipt, Revision};
 pub(crate) use catalog_access::CatalogAccess;
 use std::collections::HashSet;
-pub(crate) use store::application::{ApplicationView, SummaryQuery};
+pub(crate) use store::application::{ApplicationChange, ApplicationView, SummaryQuery};
 pub use store::Store;
 pub(crate) use store::{answer, evidence, SourceAccess};
 
@@ -117,7 +117,7 @@ pub enum Command {
     Apply {
         edit: Edit,
     },
-    // Keep publication internal until negotiation and live authority are available.
+    // Only the internal agent path can submit publications.
     #[serde(skip)]
     #[schemars(skip)]
     PublishApplication {

@@ -687,3 +687,143 @@ async fn queued_meta(
     assert_eq!((*cost_usd, *total_tokens), (Some(0.25), Some(19)));
     assert_eq!(answer.is_some(), expect_answer);
 }
+
+#[tokio::test]
+async fn workbench_application_publish_requires_the_negotiated_live_turn() {
+    use crate::gateway::handlers::workbench::{agent, publication};
+    use crate::workbench::{Command, WorkbenchError};
+    use aleph_protocol::workbench::{
+        application::SnapshotRef, ResourceKey, ResourceKind, Revision,
+    };
+
+    if !crate::utils::test_process::in_fresh_test_process().await {
+        return;
+    }
+    let _home = crate::utils::paths::IsolatedAlephHome::new();
+    let host = ProjectionHost::mount(
+        crate::tools::registry::ToolHandlerRegistry::new(),
+        Arc::new(OwnershipTree::new()),
+    );
+    host.mount_gateway_resources().unwrap();
+    let permit = host.workbench.clone();
+    set_projection_host(host);
+    let bus = Arc::new(crate::gateway::event_bus::GatewayEventBus::new());
+    crate::gateway::event_emitter::team_fanout::set_team_event_bus(bus.clone());
+    let temp = tempfile::tempdir().unwrap();
+    let owners = panel_test_owners(&temp, Arc::new(AgentRegistry::new()));
+    let key = SessionKey::main("app-publish");
+    let session = key.to_key_string();
+    let check = boxed_scenario(|| async {
+        for negotiated in [false, true] {
+            let mut features = vec![
+                Feature::LiveEvents,
+                Feature::WorkspaceV1,
+                Feature::WorkspaceCatalogV1,
+                Feature::WorkspaceCatalogV2,
+            ];
+            if negotiated {
+                features.push(Feature::WorkspaceAppsV1);
+            }
+            let origin = workbench_test_origin_with_features("apps", features).await;
+            let request = gate_test_request(&key, &uuid::Uuid::new_v4().to_string());
+            let (meta, witness) = PANEL_SHELL_ORIGIN
+                .scope(
+                    Some(origin.clone()),
+                    prepare_catalog_session(
+                        owners.sessions.as_ref(),
+                        &request,
+                        None,
+                        owners.sessions.get_or_create(&key),
+                    ),
+                )
+                .await
+                .unwrap();
+            let message = accept_chat_message(&request, &meta, None, None)
+                .unwrap()
+                .bind_workbench_catalog(witness);
+            let context = TurnContext {
+                session_key: key.clone(),
+                run_id: request.run_id.clone(),
+                channel_id: String::new(),
+                conversation_id: String::new(),
+                caller_role: Some("operator".into()),
+                channel_tool_permissions: None,
+                unattended: false,
+                plan_gate: None,
+                side_question: false,
+                telecom_authority: None,
+            };
+            let run = boxed_scenario(|| async {
+                let live = LiveUserTurn::bind(&request).unwrap();
+                let grant = LiveUserTurn::grant(&request).unwrap();
+                let calls = boxed_scenario(|| async {
+                    let publish = || agent(owners.sessions.clone(), publication(&session));
+                    let mut events = bus.subscribe();
+                    if !negotiated {
+                        assert!(matches!(publish().await, Err(WorkbenchError::Denied)));
+                        assert!(events.try_recv().is_err());
+                        return;
+                    }
+                    assert!(USER_GRANT.scope(None, publish()).await.is_err());
+                    let mut forged = publication(&session);
+                    let Command::PublishApplication { bundle, .. } = &mut forged else {
+                        unreachable!()
+                    };
+                    bundle.sources.push(SnapshotRef {
+                        key: ResourceKey {
+                            session: session.clone(),
+                            kind: ResourceKind::Simulation,
+                            id: "market".into(),
+                        },
+                        revision: Revision(1),
+                        fields: vec!["bars.close".into()],
+                    });
+                    assert!(matches!(
+                        agent(owners.sessions.clone(), forged).await,
+                        Err(WorkbenchError::Denied)
+                    ));
+                    assert!(events.try_recv().is_err());
+                    let instance = owners.sessions.workbench_instance(&key).await.unwrap();
+                    let receipt = publish().await.unwrap();
+                    assert_eq!(receipt["revision"], "1");
+                    assert_eq!(publish().await.unwrap(), receipt);
+                    let event: Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+                    assert_eq!(event["topic"], "workbench.changed");
+                    assert_eq!(
+                        event["data"],
+                        json!({"kind":"application","session_key":session,"session_instance":instance})
+                    );
+                    let blocked = permit.lock().await;
+                    let mut late = Box::pin(publish());
+                    assert!(futures::poll!(&mut late).is_pending());
+                    drop(live);
+                    drop(blocked);
+                    assert!(matches!(late.await, Err(WorkbenchError::Denied)));
+                    assert!(events.try_recv().is_err());
+                });
+                TURN_CONTEXT
+                    .scope(context, USER_GRANT.scope(Some(grant), calls))
+                    .await;
+            });
+            PANEL_SHELL_ORIGIN
+                .scope(
+                    Some(origin),
+                    with_paired_shell_worker_fixture(&request, owners.clone(), message.scope(run)),
+                )
+                .await;
+        }
+    });
+    let user = OWNER_USER_ID.to_owned();
+    with_verified_caller_identity(
+        Some("operator".into()),
+        Some(user.clone()),
+        false,
+        None,
+        Some(user),
+        crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal(OWNER_USER_ID)),
+            check,
+        ),
+    )
+    .await;
+}

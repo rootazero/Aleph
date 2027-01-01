@@ -44,14 +44,10 @@ pub(crate) fn directory_event(kind: DirectoryKind, session: &str, instance: &str
     )
 }
 
-pub(crate) fn publish_design_review(session: &str, instance: &str) {
+pub(crate) fn publish_directory(kind: DirectoryKind, session: &str, instance: &str) {
     if let Some(bus) = super::gateway_event_bus() {
-        if let Err(error) = bus.publish_json(&directory_event(
-            DirectoryKind::DesignReview,
-            session,
-            instance,
-        )) {
-            tracing::warn!(%error, "failed to publish design review invalidation");
+        if let Err(error) = bus.publish_json(&directory_event(kind, session, instance)) {
+            tracing::warn!(%error, "failed to publish workbench directory invalidation");
         }
     }
 }
