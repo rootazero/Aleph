@@ -510,14 +510,14 @@ export function Chat(props: {
   const attachmentLimit = { key: "chat_shell.attachment_limit", args: undefined } as const;
   const attachments = createDraftAttachments(sdk.active, undefined,
     () => sdk.chatAttachmentReservations?.(sessionKey()) ?? [],
-    file => !("selection" in file) || confirmedFeedback(file.recoveryOwner),
+    file => !("recoveryOwner" in file) || confirmedFeedback(file.recoveryOwner),
     () => { if (!confirmedFeedback(draftOwner())) restoreComposerText(null); });
   // Discard only the original recovery. A pending picker and later edits belong to the current draft.
   function discardRecovery(discard: (owner: string) => boolean) {
     const owner = draftOwner();
     if (owner && discard(owner)) restoreComposerText(null);
     const retained = attachments.retained();
-    const keep = retained.filter(file => !("selection" in file && file.recoveryOwner && discard(file.recoveryOwner)));
+    const keep = retained.filter(file => !("recoveryOwner" in file && file.recoveryOwner && discard(file.recoveryOwner)));
     if (keep.length !== retained.length) attachments.retained.set(keep);
   }
   function discardOtherInstances(instance: string) {
@@ -2242,7 +2242,7 @@ export function Chat(props: {
           "selection" in file && isSheetSelection(file) && file.owner === sheetOwner() && eligible(file.recoveryOwner));
   }
   const failedFeedback = () => sdk.chatComposer(sessionKey())?.failedFeedback?.find(request =>
-    request.textOwner === feedbackTextOwner() && (!("files" in request) || feedbackMatches(request)));
+    request.textOwner === feedbackTextOwner() && (!("params" in request) || feedbackMatches(request)));
   const canRestoreFeedback = () => canRecoverDraft() && !targetBlocked() && !sdk.chatSendUnknown(sessionKey());
   function restoreFeedback() {
     const key = sessionKey(), request = failedFeedback();
@@ -2268,6 +2268,10 @@ export function Chat(props: {
       return current.length === originalFiles.length && current.every((file, index) => file === originalFiles[index]);
     };
     const submittedFiles = preserveDraft ? [] : [...originalFiles];
+    if (!canvasAttachments && submittedFiles.some(file => "expiredResearch" in file)) {
+      notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+      return "refused";
+    }
     const design = !canvasAttachments && submittedFiles.some(isDesignSelection);
     if (design && (submittedFiles.length !== 1 || text !== draft() || queueMode || taskId || text.trimStart().startsWith("/"))) {
       notice.set({ key: "workbench.panel.selection_separate", args: undefined });
@@ -4261,7 +4265,7 @@ export function Chat(props: {
                         accessibilityLabel={props.t("chat.panel.element_screenshot")} />
                     )}</If>
                     <Text class="flex-1 text-sm text-foreground">{draftAttachmentName(entry())}</Text>
-                    <If when={trayAvailable() && !("selection" in entry()) && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
+                    <If when={trayAvailable() && !("expiredResearch" in entry()) && !("selection" in entry()) && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
                       <PanelAction disabled={pinningDraft()}
                         accessibilityLabel={`${props.t("chat.panel.pin")} ${draftAttachmentName(entry())}`} onPress={() => void pinDraft(entry())}
                         label={props.t("chat.panel.pin")} />

@@ -3,7 +3,7 @@ import type { AppearanceReceipt } from "./appearance";
 import type { TradeMemory } from "../modules/chat/TradePanel";
 import type { SheetMemory } from "../modules/chat/workbenchDraft";
 import type { WorkspaceViewSpec } from "./view";
-import type { DraftFile } from "../modules/chat/draftAttachments";
+import type { DraftFile, ExpiredResearch } from "../modules/chat/draftAttachments";
 // The SDK one mounted Panel module gets. It is bound to one tab key and one
 // connection generation: after `dispose()` (the module went away) or once the
 // shell moved to a newer generation (a new socket), results of earlier calls
@@ -162,7 +162,7 @@ export type ChatComposerState = {
   transferred?: boolean;
   transferFiles?: (files: unknown[]) => void;
 };
-export type FailedFeedback = (FeedbackRequest & { textOwner: string }) | { text: string; textOwner: string };
+export type FailedFeedback = (FeedbackRequest & { textOwner: string }) | { text: string; textOwner: string; files: ExpiredResearch[] };
 export type FeedbackRequest = {
   textOwner: string | null;
   params: Record<string, unknown>; owner: string; binding: AgentBinding | null;

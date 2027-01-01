@@ -9,7 +9,7 @@ import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
 import { selectionView, type SelectionView } from "../modules/chat/workspaceSelection";
-import { draftAttachmentName, type DraftFile } from "../modules/chat/draftAttachments";
+import { draftAttachmentName, type DraftFile, type ExpiredResearch } from "../modules/chat/draftAttachments";
 import { graphemeEnds } from "../modules/chat/liveTextReveal";
 import { Chat } from "../modules/Chat";
 import { ChatAnswer, type OfflineAnswer } from "../modules/chat/ChatAnswer";
@@ -408,26 +408,31 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   const grantGenerations = { catalog: signal(0), sheet: signal(0), document: signal(0), trade: signal(0), research: signal(0) };
   const granted = (panel: PanelView | null, view: SelectionView) => !!panel?.workspace.some(row =>
     row.id === view && row.status === "enabled" && (view !== "catalog" || row.permissions?.includes("workbench.create")));
-  function feedbackText(request: FailedFeedback) {
-    return { text: request.text, textOwner: request.textOwner };
+  function revokedFiles(file: DraftFile, recoveryOwner: string): ExpiredResearch[] {
+    return selectionView(file) === "research"
+      ? [{ id: file.id, recoveryOwner, expiredResearch: props.i18n.t("workbench.panel.selection_unavailable") }] : [];
+  }
+  function revokedFeedback(request: FeedbackRequest & { textOwner: string }): FailedFeedback {
+    const { text, textOwner } = request;
+    return { text, textOwner, files: request.files.flatMap(file => revokedFiles(file, textOwner)) };
   }
   function recoverableFeedback(request: FeedbackRequest, revoked: boolean): FailedFeedback | null {
     if (!request.textOwner) return null;
     const owned = { ...request, textOwner: request.textOwner };
-    if (revoked) return feedbackText(owned);
+    if (revoked) return revokedFeedback(owned);
     // Editing the recovered text must not release the selection from its original owner.
     return { ...owned, files: owned.files.map(file => ({ ...file, recoveryOwner: owned.textOwner })) };
   }
   function invalidateFeedbackGrant(view: SelectionView) {
     const revoked = (file: DraftFile) => selectionView(file) === view;
     for (const [key, state] of chatComposers) {
-      // Only recovered feedback loses its attachments. Unsubmitted selections retain the stale-selection warning.
-      const files = (state.files as DraftFile[]).filter(file => !("selection" in file && file.recoveryOwner && revoked(file)));
-      if (files.length === state.files.length && !state.failedFeedback?.some(item => "files" in item && item.files.some(revoked))) continue;
-      const failedFeedback = state.failedFeedback?.flatMap<FailedFeedback>(item => {
-        if (!("files" in item) || !item.files.some(revoked)) return [item];
-        return [feedbackText(item)];
-      });
+      // Only recovered research requires explicit removal before a text-only retry.
+      const files = (state.files as DraftFile[]).flatMap<DraftFile>(file =>
+        "selection" in file && file.recoveryOwner && revoked(file) ? revokedFiles(file, file.recoveryOwner) : [file]);
+      if (files.length === state.files.length && files.every((file, index) => file === state.files[index]) &&
+          !state.failedFeedback?.some(item => item.files.some(revoked))) continue;
+      const failedFeedback = state.failedFeedback?.map(item =>
+        "params" in item && item.files.some(revoked) ? revokedFeedback(item) : item);
       chatComposers.set(key, { ...state, files, failedFeedback });
       composerSettlements.get(key)?.update(value => value + 1);
     }
@@ -826,7 +831,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       if (connection().state !== "connected" || sends.chatSendPending(id) || sends.chatSendUnknown(id) ||
           !current?.failedFeedback?.includes(request) || current.text || current.files.length) return;
       chatComposers.set(key, {
-        ...current, text: request.text, textOwner: request.textOwner, files: "files" in request ? request.files : [], revision: (current.revision ?? 0) + 1,
+        ...current, text: request.text, textOwner: request.textOwner, files: request.files, revision: (current.revision ?? 0) + 1,
         failedFeedback: current.failedFeedback.filter(item => item !== request),
       });
       composerSettlements.get(key)?.update(value => value + 1);
@@ -926,7 +931,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
             if (draft && current.revision === clearRevision && current.attachmentRevision === clearedAttachmentRevision &&
                 !current.text && !current.files.length && submitted.canRestoreFeedback?.(revoked)) {
               chatComposers.set(key, {
-                ...current, text: draft.text, textOwner: draft.textOwner, files: "files" in draft ? draft.files : [],
+                ...current, text: draft.text, textOwner: draft.textOwner, files: draft.files,
                 binding: submitted.binding, revision: current.revision + 1,
               });
             } else if (draft) {

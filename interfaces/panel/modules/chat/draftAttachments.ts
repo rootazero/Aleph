@@ -6,11 +6,13 @@ export const MAX_ATTACHMENT_COUNT = 10;
 export const MAX_ATTACHMENT_BYTES = 512 * 1024;
 
 export type DraftPayload = { name: string; mime_type: string; data: string };
-export type DraftFile = { id: number } & (
+export type ExpiredResearch = { id: number; expiredResearch: string; recoveryOwner: string };
+export type DraftFile = ExpiredResearch | { id: number } & (
   { selection: Omit<SelectionFeedback, "note">; owner: string; recoveryOwner?: string } | { file: File } | { capture: DesignCapture; view: "browser" | "design"; owner: string } | { encoded: DraftPayload; size: number }
 );
 
 export function draftAttachmentName(entry: DraftFile) {
+  if ("expiredResearch" in entry) return entry.expiredResearch;
   if ("selection" in entry) return entry.selection.summary;
   if ("file" in entry) return entry.file.name;
   if ("encoded" in entry) return entry.encoded.name;
@@ -23,7 +25,7 @@ export function draftAttachmentImage(entry: DraftFile) {
 }
 
 function attachmentBytes(entry: DraftFile) {
-  if ("selection" in entry) return 0;
+  if ("selection" in entry || "expiredResearch" in entry) return 0;
   if ("encoded" in entry) return entry.size;
   if ("file" in entry) return entry.file.size;
   const screenshot = entry.capture.screenshot;
@@ -51,7 +53,7 @@ export function encodeBase64(bytes: Uint8Array) {
 }
 
 export async function draftAttachmentPayload(entry: DraftFile): Promise<DraftPayload | null> {
-  if ("selection" in entry) return null;
+  if ("selection" in entry || "expiredResearch" in entry) return null;
   if ("encoded" in entry) return entry.encoded;
   if ("file" in entry) {
     const { file } = entry;
@@ -172,7 +174,9 @@ export function createDraftAttachments(active: () => boolean,
     restoreSubmitted: (restored: DraftFile[]) => untracked(() => {
       const current = retained();
       const missing = restored.filter((entry) => !current.some((file) => file.id === entry.id));
-      if (missing.length) retained.set([...current, ...missing]);
+      // Invalidation keeps the chip ID but must replace the recovered locator.
+      const next = current.map(file => restored.find(item => item.id === file.id && "expiredResearch" in item) ?? file);
+      if (missing.length || next.some((file, index) => file !== current[index])) retained.set([...next, ...missing]);
     }),
     available: () => remainingCount(files()) > 0 && remainingBytes(files()) > 0,
     capacity: () => remainingCount(files()) > 0 ? remainingBytes(files()) : -1,
@@ -193,7 +197,7 @@ export function createDraftAttachments(active: () => boolean,
       const saved = files();
       if (!isCurrent() || picking() || remainingCount(saved) <= 0) return false;
       if (selection.ref.key.kind === "research" ? saved.length > 0 :
-          saved.some(item => "selection" in item && item.selection.ref.key.kind === "research")) return false;
+          saved.some(item => "expiredResearch" in item || ("selection" in item && item.selection.ref.key.kind === "research"))) return false;
       edit([...saved, { id: ++nextId, selection, owner }]);
       return true;
     },

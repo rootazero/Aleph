@@ -125,7 +125,7 @@ export function selectionView(entry: DraftFile): SelectionView | undefined {
 }
 export const isSheetSelection = (entry: DraftFile) => selectionView(entry) === "sheet";
 export const isLineSelection = (entry: DraftFile) => selectionView(entry) === "catalog";
-export const isWorkspaceSelection = (entry: DraftFile) => !!selectionView(entry);
+export const isWorkspaceSelection = (entry: DraftFile) => "expiredResearch" in entry || !!selectionView(entry);
 
 function supportsSelection(state: ConnectionState, view: SourceView) {
   if (state.state !== "connected" || state.live_events !== true || !state.endpoint || !state.subject || state.workspace_v1 !== true) return false;
