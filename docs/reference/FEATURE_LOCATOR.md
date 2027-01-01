@@ -4643,7 +4643,7 @@ Linux 自动化等待连接超时时，用 [GTK 连接标签判断](../../qa/nsh
 
 [从回答进入表格](INTELLIGENT_UI_ANSWERS.md)时，“继续分析”列出关联成果。“打开最新表格”保留已有编辑，“另存为新表格”按当前试算创建独立快照。保存后可回到原消息。选区和说明先进入草稿，发送后历史只读显示当时的引用计数。入口见[关联与定位](../../interfaces/panel/modules/chat/AnswerSheets.tsx)、[选区与说明](../../interfaces/panel/modules/chat/SheetEditor.tsx)和[历史注记](../../interfaces/panel/modules/chat/TranscriptList.tsx)。
 
-在“打开”选“表单” → [模拟应用](INTELLIGENT_UI_APPLICATIONS.md)，查看已发布的摘要和版本，或从发布回执打开原版。
+在“打开”选“表单” → [模拟应用](INTELLIGENT_UI_APPLICATIONS.md)，只读查看摘要和版本，或从含原实例的完整发布回执打开原版。详情正文点“返回应用列表”，点“返回目录”切回表单，窄屏标题栏的“返回”回到对话。本机和远程均不能运行应用。
 
 [专业工作空间](INTELLIGENT_UI_WORKSPACE.md)说明如何切回原表、查看模拟风险、核对周报引用与副本、从研究结论返回证据、选择历史差异行及反馈设计稿。[组合视图](../../interfaces/panel/modules/chat/CatalogView.tsx)呈现获准来源，[Core](../../src/workbench/composition.rs)按来源取值。在“设计稿”点“比较方案”，按[三稿评审](INTELLIGENT_UI_WORKSPACE.md#三稿评审)完成取舍、批注、交互与合成。要将段落、模拟行情或单条研究证据带回对话，先核对[选区版本和来源授权](INTELLIGENT_UI_WORKSPACE.md#目录与发送边界)。
 

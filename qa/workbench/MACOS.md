@@ -1,6 +1,6 @@
 # macOS 工作台 M0 实测
 
-[M5 受管应用探针复测](#受管应用探针复测)独立使用已有环境。单独复测 M1 或 M2 时，先完成“固定环境与提交”，然后按目标跳至 [M1 结构化回答复测](#结构化回答复测)或 [M2 表格选区回传复测](#表格选区回传复测)。下文 M0 的连续操作要求仅适用于 M0。
+M5 的[发布与只读降级复测](#模拟应用发布与只读降级复测)使用下方 Python 环境和配套服务，[受管应用探针复测](#受管应用探针复测)独立使用已有环境。单独复测 M1 或 M2 时，先完成“固定环境与提交”，然后按目标跳至 [M1 结构化回答复测](#结构化回答复测)或 [M2 表格选区回传复测](#表格选区回传复测)。下文 M0 的连续操作要求仅适用于 M0。
 
 本流程只给出复现方法。Desktop IPC 本机窗口和 Gateway 配对的 Chrome 分开判定，Windows 另需硬件加速交互桌面。[宿主边界](../../docs/reference/DESKTOP_SHELL.md)与[功能入口](../../docs/reference/FEATURE_LOCATOR.md#对话右栏工作台)供人工核对。
 
@@ -401,6 +401,25 @@ done
 **归档复核。** `answer-*` 目录保留截图和选区操作前的 `history-0.json`、`history-1.json`。成功报告中的 `feedback_calls`、`web_history_matched`、`history_ranges`、`history_cells` 是核验摘要。报告不含完整往返帧、提供方请求或反馈后的历史。人工逐项核对请求范围、历史响应和重进结果时，须在运行期间另行采集相关帧、请求与历史，或独立交互复测。采集资料仅在本地保留，分享前脱敏。
 
 另测移除或取消不发送、预检中移除再恢复、换主体或会话实例、撤权、旧响应迟到、版本变化和未知回执。检查原请求不会重复入队。旧服务明确拒绝时草稿应保留，提供方反馈请求为零。上述负例不能由一次成功发送替代。
+
+## 模拟应用发布与只读降级复测
+
+在仓库根目录使用上面的 Python 环境，保留断言。准备与检出版本一致的 `aleph-server`，下面以本地 release 路径为例。使用新的输出目录，另记二进制来源和摘要。`result.json` 的 `commit` 记录脚本所在检出的 HEAD。
+
+```bash
+set -e
+server="$PWD/target/release/aleph-server"
+test -x "$server"
+mkdir -p target/qa/m5
+out=$(mktemp -d target/qa/m5/applications-XXXXXX)
+shasum -a 256 "$server" > "$out/server.sha256"
+python3 qa/workbench_dual.py "$server" "$out" --case applications
+cat "$out/result.json"
+```
+
+[脚本](../workbench_dual.py)在隔离配置下启动一个 Core，同一主体经 Desktop IPC 和配对 Gateway 各连两次，每端一条协商应用、一条不协商。中途为请求预算等待 62 秒。核对退出码 0、`passed` 为真、`runs[0].peers` 四个不同连接及 `runs[0].steps` 六步结果。失败时另查本次输出目录中的 `result.json`。依次为新建、跨端重放、两次未协商拒绝、更新和旧基版冲突。累计版本数应为 1、1、1、1、2、2。核对[回执](applications.py)的 `session_instance`、键、请求和版本，检查数据库、历史、追踪、迟到通知、本机 `runtime_unavailable` 与远程 `remote_read_only`。`5a8b1ed54c` 对 `4c554efe5322` 在实例回执断言失败，旧冒烟通过不满足这项检查。
+
+界面另按[查看已发布的版本](../../docs/reference/INTELLIGENT_UI_APPLICATIONS.md#查看已发布的版本)操作。用已有多版样本在 390、1320 宽分别切换中英文，核对列表、目录、最近项和窄屏标题栏各自的返回目标。观察重开旧版只增加一次该版读取，返回对话不增加读取，全程不发送。协议脚本不操作原生或 Web 窗口，也不执行应用。
 
 ## 受管应用探针复测
 
