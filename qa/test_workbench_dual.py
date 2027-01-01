@@ -91,7 +91,7 @@ class WorkbenchEditingTest(unittest.TestCase):
 
     def test_all_cases_in_order(self):
         from workbench_dual import ALL_CASES
-        self.assertEqual(list(ALL_CASES), 'baseline negotiation legacy resources editing design sheet report export ledger trade-mode trade catalog'.split())
+        self.assertEqual(list(ALL_CASES), 'baseline negotiation legacy resources editing design sheet report export ledger trade-mode trade catalog applications'.split())
 
     def test_baseline_discover_legacy_views_after_split(self):
         from workbench.baseline import source_scope
@@ -312,3 +312,107 @@ class DesignDisconnectTest(unittest.TestCase):
             self.assertEqual(actual['revision'], 4)
             self.assertEqual(actual['key'], keys[0])
             self.assertEqual(events[3:5], [('close', '0'), ('open', '4')])
+
+
+class ApplicationTest(unittest.TestCase):
+    def setUp(self):
+        from workbench.applications import PublicationCheck
+        self.key = dict(session='room', kind='application', id='app')
+        self.check = PublicationCheck(self.key, 'original')
+        self.first = self.check.command(0)
+        self.check.writes.append(self.first)
+
+    def test_exact_receipt_and_distinct_errors(self):
+        receipt = dict(key=self.key, session_instance='original', revision='1', request_id=self.first['request_id'])
+        for change in ({}, {'revision': '2'}, {'session_instance': 'other'}, {'request_id': 'other'}):
+            wrong = receipt | change
+            if not change:
+                del wrong['session_instance']
+            with self.assertRaises(AssertionError):
+                self.check.result(self.first, dict(content=json.dumps(wrong)), 'replay')
+        self.check.result(self.first, dict(content=json.dumps(receipt)), 'replay')
+        conflict = dict(is_error=True, content='revision conflict at Revision(1)')
+        self.check.result(self.first, conflict, 'conflict')
+        with self.assertRaises(AssertionError):
+            self.check.result(self.first, conflict, 'denied')
+        with self.assertRaises(AssertionError):
+            self.check.result(self.first, dict(is_error=True, content='unavailable'), 'conflict')
+
+    def test_trace_and_notifications_are_nonempty_exact_and_private(self):
+        call = dict(tool_name='workspace_document', tool_id='x', input=dict(action='publish_application'))
+        frames = [dict(method='stream.agent_trace', params=dict(run_id='run', event=dict(kind=kind, call=call)))
+                  for kind in ('tool_call_started', 'tool_call_completed')]
+        change = dict(params=dict(topic='workbench.changed', data=dict(
+            kind='application', session_key='room', session_instance='original')))
+        self.check.events(frames, 'run', False)
+        self.check.events(frames + [change], 'run', True)
+        for events, modern in [([change], True), (frames, True), (frames + [change], False),
+                               (frames + [change, change], True), (frames[:1], False),
+                               (frames + [dict(params=dict(body=self.first['bundle']))], False)]:
+            with self.assertRaises(AssertionError):
+                self.check.events(events, 'run', modern)
+        call['input']['extra'] = True
+        with self.assertRaises(AssertionError):
+            self.check.events(frames, 'run', False)
+
+    def test_directory_requires_keys_and_excludes_applications(self):
+        page = dict(session_instance='original', keys=[])
+        self.check.directory(page)
+        for invalid in (dict(session_instance='original', items=[]), dict(page, keys=[self.key]),
+                        dict(page, session_instance='changed'), dict(page, extra=self.first['bundle'])):
+            with self.assertRaises(AssertionError):
+                self.check.directory(invalid)
+
+    def test_summary_and_database_match_original_writes(self):
+        import sqlite3
+        from contextlib import closing
+        item = dict(key=self.key, summary=self.first['bundle']['summary'], revision='1', runnable=False,
+                    reason='remote_read_only')
+        page = dict(session_instance='original', items=[item])
+        self.check.summary(page, 'remote_read_only')
+        with self.assertRaises(AssertionError):
+            self.check.summary(page, 'runtime_unavailable')
+        item['bundle'] = {}
+        with self.assertRaises(AssertionError):
+            self.check.summary(page, 'remote_read_only')
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.execute('CREATE TABLE application_versions(session,instance,app_id,revision,request,version)')
+            for rev in (1, 2):
+                if rev == 2:
+                    self.check.writes.append(self.check.command(1))
+                write = self.check.writes[-1]
+                version = dict(key=self.key, revision=str(rev), parent=None if rev == 1 else '1',
+                               bundle=write['bundle'], config={})
+                db.execute('INSERT INTO application_versions VALUES(?,?,?,?,?,?)',
+                           ('room', 'original', 'app', rev, write['request_id'], json.dumps(version)))
+                self.check.database(db)
+            db.execute('UPDATE application_versions SET version=? WHERE revision=1', (json.dumps(version),))
+            with self.assertRaises(AssertionError):
+                self.check.database(db)
+            db.execute('DELETE FROM application_versions')
+            with self.assertRaises(AssertionError):
+                self.check.database(db)
+
+    def test_case_reports_failure_without_payload(self):
+        from unittest.mock import Mock, patch
+        from workbench_dual import ALL_CASES, run_case
+        self.assertIn('applications', ALL_CASES)
+        Path('target/qa/m5').mkdir(parents=True, exist_ok=True)
+        with (tempfile.TemporaryDirectory(dir='target/qa/m5') as folder, patch('tempfile.tempdir', tempfile.tempdir),
+              patch('workbench_dual.desktop_profile') as profile, patch('workbench_dual.start_desktop') as core,
+              patch('workbench_dual.native_endpoint'), patch('workbench_dual.toggle'),
+              patch('workbench_dual.fixture_env'), patch('workbench_dual.desktop_rpc') as ipc):
+            output = Path(folder).resolve()
+            (output / 'config.toml').write_text('network_enabled = true')
+            profile.return_value.__enter__.return_value = (output, 1)
+            core.return_value.__enter__.return_value = (None, Mock())
+            host = Mock(hello=dict(connection_id='ipc', subject='owner', features=['private-marker']))
+            ipc.return_value.__enter__.return_value = host
+            with self.assertRaises(AssertionError):
+                run_case('applications', Path(__file__), output, 'fixture')
+            for resource in (ipc, core, profile):
+                resource.return_value.__exit__.assert_called_once()
+            self.assertFalse(profile.call_args.args[0].exists())
+            text = (output / 'result.json').read_text()
+            self.assertNotIn('private-marker', text)
+            self.assertFalse(json.loads(text)['passed'])
