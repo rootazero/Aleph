@@ -1,6 +1,6 @@
 //! User commands enter through the authenticated connection, never a model tool.
 
-use crate::capability::research;
+use crate::capability::{research, workbench};
 use crate::gateway::{
     caller_identity::{
         current_caller_conn_id, current_caller_role, current_caller_user,
@@ -11,9 +11,10 @@ use crate::gateway::{
     },
     router::SessionKey,
     server::connection::dispatch::{current_panel_shell_origin, PanelShellGuard, PanelShellOrigin},
-    session_store::{types::SessionMetadata, SessionStore},
+    session_store::{file_backend::ChannelShellSession, types::SessionMetadata, SessionStore},
     visibility,
 };
+use crate::sandbox::shell_lifecycle::ShellEffectDenied;
 use crate::sync_primitives::Arc;
 use serde_json::{json, Value};
 
@@ -43,7 +44,11 @@ fn request_key(method: &str, params: &Value) -> Option<SessionKey> {
     SessionKey::from_key_string(fields.get("session_key")?.as_str()?)
 }
 
-async fn authorized_owner(store: &dyn SessionStore, key: &SessionKey) -> Option<SessionMetadata> {
+async fn authorized_owner(
+    store: &dyn SessionStore,
+    key: &SessionKey,
+    capture: bool,
+) -> Option<StudySession> {
     let caller = current_caller_user()?;
     if crate::tools::turn_context::TURN_CONTEXT
         .try_with(|_| ())
@@ -57,9 +62,9 @@ async fn authorized_owner(store: &dyn SessionStore, key: &SessionKey) -> Option<
     {
         return None;
     }
-    let meta = store.get_metadata(key).await.ok()??;
-    let owner = visibility::effective_owner(&meta);
-    (visibility::session_visible(&meta) && caller == owner).then_some(meta)
+    let session = StudySession::observe(store, key, capture).await?;
+    let owner = visibility::effective_owner(&session.meta);
+    (visibility::session_visible(&session.meta) && caller == owner).then_some(session)
 }
 
 fn selection_origin(method: &str, meta: &SessionMetadata) -> Option<PanelShellOrigin> {
@@ -85,9 +90,69 @@ fn selection_origin(method: &str, meta: &SessionMetadata) -> Option<PanelShellOr
     origin.into_catalog_origin()
 }
 
-fn selection_guard(origin: &PanelShellOrigin) -> Option<PanelShellGuard<'_>> {
-    let guard = origin.try_effect_guard().ok()?;
-    (current_caller_role().as_deref() == Some(guard.role_at_effect()?.wire_role())).then_some(guard)
+fn selection_guard(origin: &PanelShellOrigin) -> Result<PanelShellGuard<'_>, ShellEffectDenied> {
+    let guard = origin.try_effect_guard()?;
+    let role = guard.role_at_effect().ok_or(ShellEffectDenied::Stale)?;
+    if current_caller_role().as_deref() != Some(role.wire_role()) {
+        return Err(ShellEffectDenied::Stale);
+    }
+    Ok(guard)
+}
+
+struct StudySession {
+    meta: SessionMetadata,
+    witness: Option<ChannelShellSession>,
+}
+
+impl StudySession {
+    async fn observe(store: &dyn SessionStore, key: &SessionKey, capture: bool) -> Option<Self> {
+        // Observe the original authority with its metadata. SQLite has no retirement witness.
+        if capture {
+            if let Some((meta, witness)) = store.capture_channel_shell_session(key).await {
+                return Some(Self {
+                    meta,
+                    witness: Some(witness),
+                });
+            }
+        }
+        Some(Self {
+            meta: store.get_metadata(key).await.ok()??,
+            witness: None,
+        })
+    }
+
+    fn disclose(
+        &self,
+        id: Option<Value>,
+        mut value: Value,
+        now: &SessionMetadata,
+        instance: Option<&str>,
+        current_instance: Option<&str>,
+        allow_selection: bool,
+    ) -> JsonRpcResponse {
+        let original = &self.meta;
+        let owner = visibility::effective_owner(original);
+        if instance != current_instance
+            || now.key != original.key
+            || now.created_at != original.created_at
+            || now.owner_user_id != original.owner_user_id
+            || now.scope_id != original.scope_id
+            || !visibility::session_visible_to(now, owner)
+        {
+            return visibility::not_found_response(id);
+        }
+        // Pin the original authority through response construction. Equal metadata cannot revive it.
+        let pin = self
+            .witness
+            .as_ref()
+            .and_then(|witness| witness.try_pin_for_panel(owner));
+        if !allow_selection || instance.is_none() || pin.is_none() {
+            if let Some(fields) = value.as_object_mut() {
+                fields.remove("selection_source_ids");
+            }
+        }
+        JsonRpcResponse::success(id, value)
+    }
 }
 
 fn failure(id: Option<Value>, message: String) -> JsonRpcResponse {
@@ -134,16 +199,40 @@ async fn execute(
     let Ok(lease) = research::acquire() else {
         return JsonRpcResponse::error(id, INTERNAL_ERROR, "Research unavailable");
     };
-    let Some(meta) = authorized_owner(store.as_ref(), &key).await else {
+    let workbench = (method == "research.get"
+        && current_panel_shell_origin().is_some_and(|peer| peer.admits_selection(4)))
+    .then(workbench::acquire)
+    .and_then(Result::ok);
+    let permit = match &workbench {
+        Some(lease) => Some(lease.enter().await),
+        None => None,
+    };
+    let Some(read) = authorized_owner(store.as_ref(), &key, permit.is_some()).await else {
         return visibility::not_found_response(id);
     };
-    let actor = visibility::effective_owner(&meta).to_owned();
-    let origin = selection_origin(&method, &meta);
+    let actor = visibility::effective_owner(&read.meta).to_owned();
+    let origin = selection_origin(&method, &read.meta);
+    let instance = if origin.is_some() && permit.is_some() && read.meta.key == key.to_key_string() {
+        store.workbench_instance(&key).await.ok()
+    } else {
+        None
+    };
+    drop(permit);
     if params["action"]["kind"] == "resume" && runs.is_none() {
         return failure(id, "research run manager unavailable".into());
     }
     params["session_key"] = Value::String(key.to_key_string());
-    let project = origin.as_ref().and_then(selection_guard).is_some();
+    let project = match origin.as_ref().map(selection_guard) {
+        Some(Ok(_guard)) => {
+            instance.is_some()
+                && read.witness.is_some()
+                && workbench
+                    .as_ref()
+                    .is_some_and(|lease| lease.validate().is_ok())
+        }
+        None | Some(Err(ShellEffectDenied::Busy)) => false,
+        Some(Err(_)) => return visibility::not_found_response(id),
+    };
     match tokio::task::spawn_blocking(move || {
         let result = lease.with_current(|| {
             if project {
@@ -157,27 +246,35 @@ async fn execute(
     .await
     {
         Ok((lease, Ok(Ok(mut value)))) => {
-            if project {
-                // Neither the session nor the authenticated Panel is pinned across the blocking read.
-                let current = authorized_owner(store.as_ref(), &key)
-                    .await
-                    .is_some_and(|now| {
-                        now.key == meta.key
-                            && now.created_at == meta.created_at
-                            && now.owner_user_id == meta.owner_user_id
-                            && now.scope_id == meta.scope_id
-                            && visibility::session_visible_to(
-                                &now,
-                                visibility::effective_owner(&meta),
-                            )
-                    });
-                let guard = origin.as_ref().and_then(selection_guard);
-                if !current || guard.is_none() || lease.validate().is_err() {
-                    if let Some(fields) = value.as_object_mut() {
-                        fields.remove("selection_source_ids");
-                    }
-                }
-                return JsonRpcResponse::success(id, value);
+            if let Some(origin) = origin {
+                let _permit = match &workbench {
+                    Some(workbench) => Some(workbench.enter().await),
+                    None => None,
+                };
+                let Some(now) = authorized_owner(store.as_ref(), &key, false).await else {
+                    return visibility::not_found_response(id);
+                };
+                let current_instance = if instance.is_some() {
+                    store.workbench_instance(&key).await.ok()
+                } else {
+                    None
+                };
+                let guard = match selection_guard(&origin) {
+                    Ok(guard) => Some(guard),
+                    Err(ShellEffectDenied::Busy) => None,
+                    Err(_) => return visibility::not_found_response(id),
+                };
+                let allow = guard.is_some()
+                    && lease.validate().is_ok()
+                    && workbench.is_some_and(|lease| lease.validate().is_ok());
+                return read.disclose(
+                    id,
+                    value,
+                    &now.meta,
+                    instance.as_deref(),
+                    current_instance.as_deref(),
+                    allow,
+                );
             }
             if let Some(message) = value
                 .as_object_mut()
@@ -246,15 +343,17 @@ mod tests {
                 Some(caller.into()),
                 false,
                 connection.map(str::to_owned),
-                authorized_owner(&store, &key),
+                authorized_owner(&store, &key, false),
             )
             .await;
             assert_eq!(
-                actor.as_ref().map(visibility::effective_owner),
+                actor
+                    .as_ref()
+                    .map(|session| visibility::effective_owner(&session.meta)),
                 allowed.then_some("alice")
             );
         }
-        assert!(authorized_owner(&store, &key).await.is_none());
+        assert!(authorized_owner(&store, &key, false).await.is_none());
 
         // A tool turn cannot reuse an inherited operator connection for approvals.
         use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
@@ -275,7 +374,7 @@ mod tests {
             Some("alice".into()),
             true,
             Some("desktop".into()),
-            TURN_CONTEXT.scope(turn, authorized_owner(&store, &key)),
+            TURN_CONTEXT.scope(turn, authorized_owner(&store, &key, false)),
         )
         .await;
         assert!(actor.is_none());
@@ -333,14 +432,14 @@ mod tests {
                     let origin = selection_origin("research.get", &meta);
                     assert_eq!(origin.is_some(), negotiated);
                     if let Some(origin) = origin {
-                        assert!(selection_guard(&origin).is_some());
+                        assert!(selection_guard(&origin).is_ok());
                         if let Some(table) = table {
                             table.write().await.get_mut("study").unwrap().caller_user =
                                 Some("another".into());
                         } else {
                             peer.disconnected.cancel();
                         }
-                        assert!(selection_guard(&origin).is_none());
+                        assert!(selection_guard(&origin).is_err());
                     }
                 };
                 let request = PANEL_SHELL_ORIGIN.scope(
@@ -388,3 +487,6 @@ mod tests {
         assert_eq!(error.data.unwrap()["revision"], "9007199254740993");
     }
 }
+
+#[cfg(test)]
+mod session_tests;
