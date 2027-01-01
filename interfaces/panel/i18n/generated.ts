@@ -1395,6 +1395,7 @@ export type Args = {
   "chat.panel.no_tasks": undefined;
   "chat.panel.notes_exec_tier": undefined;
   "chat.panel.notes_mode": undefined;
+  "chat.panel.numbered_reference": { "index": string, "name": string };
   "chat.panel.office_editor_cannot_read_sheet": undefined;
   "chat.panel.office_editor_correct_or_remove_the_rejected_edit": undefined;
   "chat.panel.office_editor_from_sheet": undefined;
@@ -15090,6 +15091,13 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "Execution permissions govern approvals. Mode changes apply from the next turn.";
           case "zh-Hans": return "执行权限决定审批。模式从下一轮生效。";
+        }
+        throw new RangeError("Unknown locale");
+      case "chat.panel.numbered_reference":
+        if (!args || Object.keys(args).length !== 2 || !Object.hasOwn(args, "index") || typeof args["index"] !== "string" || !Object.hasOwn(args, "name") || typeof args["name"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Reference " + String(args["index"]) + " · " + String(args["name"]);
+          case "zh-Hans": return "引用 " + String(args["index"]) + " · " + String(args["name"]);
         }
         throw new RangeError("Unknown locale");
       case "chat.panel.office_editor_cannot_read_sheet":

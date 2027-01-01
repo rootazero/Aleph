@@ -1226,7 +1226,7 @@ async function openChatView(app: Awaited<ReturnType<typeof open>>, view: string)
 }
 
 async function openReport(delay?: Promise<void>, rejectTable = false, files = false, loseImport = false,
-  feedback?: { granted: boolean; width?: number; mixed?: boolean; readOnly?: boolean }) {
+  feedback?: { granted: boolean; width?: number; mixed?: boolean; secondReport?: boolean; readOnly?: boolean }) {
   const grant = feedback?.granted, width = feedback?.width ?? 1300;
   let unavailableExport = false;
   const source = { instance: "one", duplicate: false, value: "999" };
@@ -1240,7 +1240,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
   const imports: any[] = [], checks: any[] = [];
   const writes: any[] = [], sends: any[] = [];
   let reads = 0;
-  let doc: any;
+  let doc: any, copy: any;
   const app = await open("../../App.tsx", { platform: "macos", width, height: 800,
     storage: { [`aleph.panel.layout.v1:${endpoint}:${subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
     host: { handlers: {
@@ -1259,7 +1259,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
           case "artifacts.summary": return ok({ session_key: "s", items: [
             { id: "source", filename: "report.md", size: 16 }, { id: "published", filename: "report.html", size: 50 }
           ] });
-          case "workbench.list": return ok({ session_instance: "one", keys: doc ? [key, doc.key] : [key], exports: doc ? Array.from({ length: source.duplicate ? 2 : 1 }, () => ({ artifact_id: "published", key: doc.key, revision: "1" })) : [] });
+          case "workbench.list": return ok({ session_instance: "one", keys: doc ? [key, doc.key, ...(copy ? [copy.key] : [])] : [key], exports: doc ? Array.from({ length: source.duplicate ? 2 : 1 }, () => ({ artifact_id: "published", key: doc.key, revision: "1" })) : [] });
           case "workbench.receipt":
             checks.push(params);
             return ok(imports.find(r => r.request_id === params.request_id && r.key.id === params.key.id) ? { ...params, revision: "1" } : null);
@@ -1269,6 +1269,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
             if (feedback?.mixed) doc.body.blocks.push({ id: "t", kind: "title", text: "private title" },
               { id: "l", kind: "list", items: ["private item"] }, { id: "blank", kind: "paragraph", text: " " },
               { id: "e4cd5f11-b336-4575-8951-fe4557fd71de", kind: "paragraph", text: "Second nonempty" });
+            if (feedback?.secondReport) copy = { ...doc, key: { ...doc.key, id: "weekly-copy" } };
             if (loseImport && imports.length === 1) return { error: { code: -32000, message: "Lost response" } };
             return ok({ key: doc.key, revision: doc.revision, request_id: params.request_id });
           case "workbench.export":
@@ -1283,7 +1284,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
           case "workbench.get": {
             if (params.key.kind !== "sheet") {
               reads++;
-              return ok({ session_instance: source.instance, document: doc, can_edit: !feedback?.readOnly });
+              return ok({ session_instance: source.instance, document: params.key.id === copy?.key.id ? copy : doc, can_edit: !feedback?.readOnly });
             }
             const sheet = presentation(String(++sheetRevision));
             sheet.document.body.cells = { r: { c: source.value } };
@@ -2016,6 +2017,46 @@ for (const granted of [true, false]) test(`workspace feedback paragraph grant ${
     { key, session_instance: "one", revision: "1", component: "paragraph", range: { type: "paragraph", block: "e4cd5f11-b336-4575-8951-fe4557fd71de" } },
   ] } });
   expect([reads(), writes.length]).toEqual([3, 0]);
+});
+
+test("workspace feedback keeps distinct paragraph names without numbering", async () => {
+  const { app } = await openReport(undefined, false, true, false, { granted: true, mixed: true, secondReport: true });
+  await app.press("label:Return paragraph 1 to chat");
+  await app.waitFor("label:Remove Paragraph 1 · v1");
+  await openChatView(app, "Documents");
+  await app.press("weekly-copy");
+  await app.waitFor("label:Return paragraph 3 to chat");
+  await app.press("label:Return paragraph 3 to chat");
+  await app.waitFor("label:Remove Paragraph 3 · v1");
+  expect(app.shows("label:Remove Paragraph 1 · v1")).toBe(true);
+});
+
+for (const remove of [1, 2]) test(`workspace feedback duplicate paragraph removes reference ${remove}`, async () => {
+  const { app, sends, reads, key } = await openReport(undefined, false, true, false,
+    { granted: true, mixed: true, secondReport: true, width: remove === 1 ? 540 : 1300 });
+  const attach = "label:Return paragraph 3 to chat";
+  await app.press(attach);
+  await app.waitFor("label:Remove Paragraph 3 · v1");
+  await openChatView(app, "Documents");
+  await app.press("weekly-copy");
+  await app.waitFor(attach);
+  const beforeAttach = reads();
+  await app.press(attach);
+  for (const index of [1, 2]) {
+    await app.waitFor(`Reference ${index} · Paragraph 3 · v1`);
+    expect(app.shows(`label:Remove Reference ${index} · Paragraph 3 · v1`)).toBe(true);
+  }
+  const beforeRemoval = reads();
+  expect(beforeRemoval - beforeAttach).toBe(1);
+  await app.press(`label:Remove Reference ${remove} · Paragraph 3 · v1`);
+  await app.waitFor("label:Remove Paragraph 3 · v1");
+  expect([app.count("Paragraph 3 · v1"), reads()]).toEqual([1, beforeRemoval]);
+  await app.press("Send");
+  await app.waitUntil(() => sends.length === 1);
+  expect(sends[0].message).toEqual({ type: "workspace_feedback", text: "Keep draft", selection: { version: 3, items: [
+    { key: remove === 1 ? { ...key, id: "weekly-copy" } : key, session_instance: "one", revision: "1",
+      component: "paragraph", range: { type: "paragraph", block: "e4cd5f11-b336-4575-8951-fe4557fd71de" } },
+  ] } });
 });
 
 test("workspace feedback hides paragraph while composing on narrow editor", async () => {

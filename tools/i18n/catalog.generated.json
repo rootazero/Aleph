@@ -1754,6 +1754,10 @@
     "chat.panel.no_tasks": {},
     "chat.panel.notes_exec_tier": {},
     "chat.panel.notes_mode": {},
+    "chat.panel.numbered_reference": {
+      "index": "string",
+      "name": "string"
+    },
     "chat.panel.office_editor_cannot_read_sheet": {},
     "chat.panel.office_editor_correct_or_remove_the_rejected_edit": {},
     "chat.panel.office_editor_from_sheet": {},

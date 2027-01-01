@@ -129,6 +129,7 @@
     "attachment_limit": "每条消息限 512 KiB",
     "element_screenshot": "已选元素截图",
     "pin": "固定",
+    "numbered_reference": "引用 {index} · {name}",
     "remove_name": "移除 {name}",
     "remove": "移除",
     "queue_size": "待发送 {count} 条",

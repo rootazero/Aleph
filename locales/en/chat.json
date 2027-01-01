@@ -130,6 +130,7 @@
     "attachment_limit": "512 KiB per message",
     "element_screenshot": "Selected element screenshot",
     "pin": "Pin",
+    "numbered_reference": "Reference {index} · {name}",
     "remove_name": "Remove {name}",
     "remove": "Remove",
     "queue_size": "Queued follow-ups ({count})",

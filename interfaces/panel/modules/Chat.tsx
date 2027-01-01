@@ -512,6 +512,14 @@ export function Chat(props: {
     () => sdk.chatAttachmentReservations?.(sessionKey()) ?? [],
     file => !("recoveryOwner" in file) || confirmedFeedback(file.recoveryOwner),
     () => { if (!confirmedFeedback(draftOwner())) restoreComposerText(null); });
+  function attachmentDisplayName(entry: DraftFile) {
+    const name = draftAttachmentName(entry);
+    if (!("selection" in entry)) return name;
+    const references = attachments.files().filter(file => "selection" in file);
+    if (!references.some(file => file.id !== entry.id && file.selection.summary === name)) return name;
+    const index = references.findIndex(file => file.id === entry.id) + 1;
+    return props.t("chat.panel.numbered_reference", { index: String(index), name });
+  }
   // Discard only the original recovery. A pending picker and later edits belong to the current draft.
   function discardRecovery(discard: (owner: string) => boolean) {
     const owner = draftOwner();
@@ -4264,13 +4272,13 @@ export function Chat(props: {
                       <Image src={src()} class="h-12 w-16 rounded" style={{ objectFit: "contain" }}
                         accessibilityLabel={props.t("chat.panel.element_screenshot")} />
                     )}</If>
-                    <Text class="flex-1 text-sm text-foreground">{draftAttachmentName(entry())}</Text>
+                    <Text class="flex-1 text-sm text-foreground">{attachmentDisplayName(entry())}</Text>
                     <If when={trayAvailable() && !("expiredResearch" in entry()) && !("selection" in entry()) && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
                       <PanelAction disabled={pinningDraft()}
                         accessibilityLabel={`${props.t("chat.panel.pin")} ${draftAttachmentName(entry())}`} onPress={() => void pinDraft(entry())}
                         label={props.t("chat.panel.pin")} />
                     </If>
-                    <PanelAction tone="quiet" disabled={attachments.picking()} accessibilityLabel={props.t("chat.panel.remove_name", { name: String(draftAttachmentName(entry())) })}
+                    <PanelAction tone="quiet" disabled={attachments.picking()} accessibilityLabel={props.t("chat.panel.remove_name", { name: String(attachmentDisplayName(entry())) })}
                       onPress={() => attachments.remove(entry().id)} label={props.t("chat.panel.remove")} />
                   </View>
                 )}
