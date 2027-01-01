@@ -811,6 +811,50 @@ class AdaptiveTests(unittest.TestCase):
                    'source': 12, 'position': 22, 'target': 22, 'frames': [[30_000_000, 22]]}
         self.assertFalse(summarize_run([row], 1)['passed'])
 
+    def test_required_hosts_cannot_fallback(self):
+        from adaptive import HOSTS, application_passes
+        fallback = dict(executed=False, displayed_revision='9007199254740993', summary_readable=True,
+                        reason='runtime_unavailable', frames_after_close=0, duplicate_writes=0, active_leases=0,
+                        implicit_sends=0, saves=0, skipped=False, simulated=False)
+        actual = dict(fallback, executed=True, reason='', saves=1, curve_changed=True, chart_switched=True,
+                      draft_attached=True, source_cleared=True, account_cleared=True, hidden_paused=True,
+                      hang_terminated=True, recovered=True, history_readable=True, reopened_without_replay=True,
+                      cycles_released=True)
+        for host in HOSTS:
+            self.assertTrue(application_passes(host, actual))
+            self.assertEqual(application_passes(host, fallback), host not in ('windows', 'macos'))
+        self.assertTrue(application_passes('remote', dict(fallback, reason='remote_read_only')))
+        for key in ('frames_after_close', 'duplicate_writes', 'active_leases', 'implicit_sends', 'saves'):
+            self.assertFalse(application_passes('macos', dict(actual, **{key: 2})))
+        for host in ('unknown', None, []):
+            self.assertFalse(application_passes(host, actual))
+        for row in (None, [], {}, dict(passed=True), dict(actual, executed=False), dict(fallback, reason='  '),
+                    dict(actual, reason='unknown'), dict(actual, shot='missing.png')):
+            self.assertFalse(application_passes('web', row))
+        for revision in (1, True, '', '0', '01', '１', '-1', '1.0', '1\n', str(2**64)):
+            self.assertFalse(application_passes('windows', dict(actual, displayed_revision=revision)))
+        for row in (actual, fallback):
+            for key, value in row.items():
+                with self.subTest(key=key, executed=row['executed']):
+                    missing = row.copy()
+                    del missing[key]
+                    self.assertFalse(application_passes('web', missing))
+                    for bad in (None, 1.0, False if type(value) is int else 0, not value, 'unknown'):
+                        self.assertFalse(application_passes('web', dict(row, **{key: bad})))
+
+    def test_stage_three_capture_records_missing_application_adapter(self):
+        from unittest.mock import patch
+        from adaptive import capture
+        with temporary() as tmp, patch('adaptive.sys.platform', 'win32'), redirect_stdout(StringIO()), \
+                patch('adaptive.archive', side_effect=RuntimeError('unexpected build')) as archive:
+            folder = Path(tmp)
+            self.assertNotEqual(capture('HEAD', 'windows', 3, folder), 0)
+            run = json.loads((folder / 'run.json').read_text(encoding='utf-8'))
+            self.assertFalse(run['complete'])
+            self.assertFalse(run['passed'])
+            self.assertIn('应用', ' '.join(run['errors']))
+            archive.assert_not_called()
+
     def test_off_host_capture_cannot_pass_or_report_desktop_drag_for_mobile(self):
         from adaptive import capture
         with temporary() as tmp:
@@ -894,6 +938,25 @@ class AdaptiveTests(unittest.TestCase):
             self.assertEqual(receipt['latency']['warm']['p95_ms'], {'ratio': 2, 'gap_100x': 98})
             self.assertEqual(receipt['lines'], {'legacy': -40, 'new': 5, 'total': -35, 'gap_half_lines': 10})
             self.assertEqual(receipt['burst'][0], {'writes': 100, 'notifications': None, 'driver_notifications': 100, 'reads': 4})
+            originals = [(folder, json.loads((folder / 'run.json').read_text(encoding='utf-8')))
+                         for folder in (before, after)]
+            for stage, application in ((2, None), (3, None), (3, []), (3, {'passed': True}), (True, None), (3.0, None)):
+                with self.subTest(stage=stage, application=application):
+                    for folder, original in originals:
+                        candidate = dict(original, conditions=dict(original['conditions'], stage=stage))
+                        if application is not None:
+                            candidate['application'] = application
+                        save(folder / 'run.json', candidate)
+                    if type(stage) is int and stage == 2:
+                        validated(after)
+                        self.assertEqual(compare(before, after, out), 0)
+                    else:
+                        self.assertNotEqual(compare(before, after, out), 0)
+                        for reviewing in (False, True):
+                            with self.assertRaises(ValueError):
+                                validated(after, reviewing=reviewing)
+            for folder, original in originals:
+                save(folder / 'run.json', original)
             burst = next(r for r in rows if r['scenario'] == 'burst')
             edit = next(r for r in rows if r['scenario'] == 'edit')
             warm = next(r for r in rows if r['scenario'] == 'warm')

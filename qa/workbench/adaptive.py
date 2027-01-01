@@ -704,8 +704,43 @@ def validate_open_frame(row, image, title, host, cache):
             raise ValueError('最近表格正文与归档截图不符')
 
 
+def application_passes(host: str, row: dict) -> bool:
+    """Check normalized observations only. A row cannot authenticate a capture."""
+    if type(host) is not str or host not in HOSTS or type(row) is not dict:
+        return False
+    revision = row.get('displayed_revision')
+    if (type(revision) is not str or not re.fullmatch(r'[1-9][0-9]{0,19}', revision)
+            or int(revision) >= 2**64):
+        return False
+    executed = row.get('executed')
+    if type(executed) is not bool:
+        return False
+    expected = dict(executed=executed, displayed_revision=revision, summary_readable=True,
+                    frames_after_close=0, duplicate_writes=0, active_leases=0, implicit_sends=0,
+                    skipped=False, simulated=False)
+    if executed:
+        expected.update(reason='', saves=1, curve_changed=True, chart_switched=True, draft_attached=True,
+                        source_cleared=True, account_cleared=True, hidden_paused=True, hang_terminated=True,
+                        recovered=True, history_readable=True, reopened_without_replay=True, cycles_released=True)
+    else:
+        reason = row.get('reason')
+        if host in ('windows', 'macos') or reason not in ('remote_read_only', 'runtime_unavailable'):
+            return False
+        expected.update(reason=reason, saves=0)
+    return row == expected and all(type(row[key]) is type(value) for key, value in expected.items())
+
+
+def require_stage_adapter(stage):
+    if type(stage) is not int or stage not in (1, 2, 3):
+        raise ValueError('无效采集阶段')
+    if stage == 3:
+        # Reopen only with host observations and independent per-scene artifact checks.
+        raise ValueError('阶段三缺少真实应用采集和场景截图复核适配器')
+
+
 def validated(folder, *, reviewing=False):
     run = read(folder / 'run.json')
+    require_stage_adapter(run['conditions'].get('stage'))
     if run.get('review_pending') and not reviewing:
         raise ValueError('采样待复核')
     if run.get('errors') or not run['rows']:
@@ -715,7 +750,7 @@ def validated(folder, *, reviewing=False):
         raise ValueError('缺少有效读取计数')
     conditions = run['conditions']
     if (conditions['load'] != LOAD or conditions['build'] != 'release' or
-            not all(conditions.get(k) for k in ('window', 'stage', 'platform', 'device', 'host', 'scope', 'observer', 'connection'))):
+            not all(conditions.get(k) for k in ('window', 'platform', 'device', 'host', 'scope', 'observer', 'connection'))):
         raise ValueError('构建或负载不符')
     if conditions['observer'] != digest(Path(__file__)) or conditions['scope'] != digest(HERE / 'host_scope.json'):
         raise ValueError('观测脚本或计量范围已变化，需同版重采')
@@ -803,12 +838,13 @@ def capture(revision: str, host: str, stage: int, out: Path) -> int:
     run = {'run': uuid.uuid4().hex, 'conditions': conditions, 'rows': [], 'errors': [], 'passed': False}
     try:
         run['revision'] = resolve(revision)
+        if host == 'remote':
+            run.update(client_version=None, server_version=None, link=None)
+        if host == 'mobile':
+            run.update(capabilities=None, fallback=None)
+            conditions.pop('load')
+        require_stage_adapter(stage)
         if not darwin and (host not in ('windows', 'web') or sys.platform != 'win32'):
-            if host == 'remote':
-                run.update(client_version=None, server_version=None, link=None)
-            if host == 'mobile':
-                run.update(capabilities=None, fallback=None)
-                conditions.pop('load')
             raise RuntimeError(f'{host} 缺少已验证的真实宿主和观测适配器')
         fresh = not (out / 'source').exists()
         release_dir = Path(os.environ.get('ALEPH_QA_MACOS_RELEASE', out)).resolve() if darwin else out
