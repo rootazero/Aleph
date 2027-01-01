@@ -23,6 +23,8 @@ FLAGS = 0x200 | 0x2000  # JOB_MEMORY | KILL_ON_JOB_CLOSE
 TIMEOUT = 35
 NATURAL_SECONDS = 2
 DRAIN_SECONDS = 3
+CLEANUP_SECONDS = 1
+CLEANUP_RETRIES = 20
 STOP_CODE = 123
 # The gate is the first job member. It cannot spawn the probe before assignment.
 GATE = '''import subprocess, sys
@@ -238,14 +240,7 @@ def observe(job, out, owner, command, env, kill, report):
                 proc.stdin.close()
             owned()
             preserve(directory, out)
-        owned()
-        # Reject reparse points throughout the tree, including inside Chromium data.
-        for parent, dirs, files in os.walk(root, onerror=raise_walk_error):
-            for name in dirs + files:
-                checked_stat(Path(parent) / name)
-        owned()
-        shutil.rmtree(root)
-        report['cleaned'] = True
+        cleanup_private(root, owned, report)
 
     if report['errors']:
         return
@@ -270,6 +265,38 @@ def observe(job, out, owner, command, env, kill, report):
     else:
         require(report['root_exit'] == report['exit_after_stop'] == 0, 'probe failed')
         report['experiment'] = runtime.validate(out, rows, pid, members, report['duration_us'])
+
+
+def cleanup_private(root, owned, report):
+    started = time.monotonic()
+    deadline = started + CLEANUP_SECONDS
+    report['cleanup_retries'] = 0
+    try:
+        for attempt in range(CLEANUP_RETRIES + 1):
+            require(time.monotonic() < deadline, 'cleanup deadline exceeded')
+            owned()
+            # A partial removal can leave a different tree on each attempt.
+            for parent, dirs, files in os.walk(root, onerror=raise_walk_error):
+                for name in dirs + files:
+                    checked_stat(Path(parent) / name)
+            owned()
+            require(time.monotonic() < deadline, 'cleanup deadline exceeded')
+            report['cleanup_retries'] = attempt
+            try:
+                shutil.rmtree(root)
+            except OSError as exc:
+                remaining = deadline - time.monotonic()
+                if (getattr(exc, 'winerror', None) != 32 or attempt == CLEANUP_RETRIES
+                        or remaining <= .05):
+                    raise
+                time.sleep(.05)
+            else:
+                report['cleaned'] = True
+                return
+    finally:
+        report['cleanup_ms'] = (time.monotonic() - started) * 1000
+        if report['cleaned'] and report['cleanup_ms'] > CLEANUP_SECONDS * 1000:
+            report['errors'].append('cleanup completed after deadline')
 
 
 def raise_walk_error(error):

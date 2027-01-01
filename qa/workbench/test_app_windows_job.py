@@ -52,13 +52,16 @@ class WindowsJobTest(unittest.TestCase):
         self.proc.stdin.write.side_effect = release
         return self.proc
 
-    def observe(self, expected=1, kill=True):
+    def run_probe(self, kill=True):
         args = ['--out', str(self.out), '--probe', str(self.probe)]
         with (patch.object(runner, 'Job', return_value=self.job),
               patch.object(runner, 'windows_host', return_value=True),
               patch.object(runner.subprocess, 'Popen', self.launch),
               patch.dict(os.environ, ALEPH_BROWSER_LIVE_CHROME_PATH=str(self.probe))):
-            result = runner.main(args + (['--stop-after-frame'] if kill else []))
+            return runner.main(args + (['--stop-after-frame'] if kill else []))
+
+    def observe(self, expected=1, kill=True):
+        result = self.run_probe(kill)
         report = json.loads((self.out / 'job.json').read_text())
         self.assertEqual(result, expected, report['errors'])
         self.assertEqual(report['qualification'], 'unsupported')
@@ -292,3 +295,122 @@ class WindowsJobTest(unittest.TestCase):
     def test_nonempty_corrupt_screenshot_fails(self):
         self.job.stop.side_effect = lambda: (self.directory / 'before.png').write_bytes(b'image')
         self.observe()
+
+    def simulate_cleanup(self, action):
+        self.now = 0
+        self.remove = runner.shutil.rmtree
+        self.enterContext(patch.object(runner.time, 'monotonic', lambda: self.now))
+        self.enterContext(patch.object(runner.time, 'sleep', self.advance))
+        return self.enterContext(patch.object(runner.shutil, 'rmtree', side_effect=action))
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    @staticmethod
+    def permission_error(code):
+        exc = PermissionError(13, 'LOCK')
+        exc.winerror = code
+        return exc
+
+    def test_sharing_violation_after_partial_cleanup(self):
+        def remove(root):
+            self.assertEqual(root, self.directory.parent)
+            self.assertTrue((self.out / 'events.jsonl').exists())
+            if delete.call_count == 1:
+                (self.directory / 'events.jsonl').unlink()
+                raise self.permission_error(32)
+            self.remove(root)
+        delete = self.simulate_cleanup(remove)
+        report = self.observe(2)
+        self.assertEqual(report['cleanup_retries'], 1)
+        self.assertGreater(report['cleanup_ms'], 0)
+        self.assertTrue(report['cleaned'])
+        self.assertFalse(self.directory.parent.exists())
+
+    def test_persistent_sharing_violation_is_bounded(self):
+        delete = self.simulate_cleanup(self.permission_error(32))
+        report = self.observe()
+        self.assertGreater(delete.call_count, 1)
+        self.assertLessEqual(delete.call_count, 21)
+        self.assertEqual(report['cleanup_retries'], delete.call_count - 1)
+        self.assertLessEqual(report['cleanup_ms'], 1000)
+        self.assertFalse(report['cleaned'])
+        self.assertTrue(self.directory.exists())
+
+    def test_other_permission_error_does_not_retry(self):
+        delete = self.simulate_cleanup(self.permission_error(5))
+        report = self.observe()
+        delete.assert_called_once()
+        self.assertEqual(report['cleanup_retries'], 0)
+        self.assertFalse(report['cleaned'])
+
+    def test_private_directory_replaced_before_retry(self):
+        def replace(root):
+            root.rename(self.base / 'original')
+            root.mkdir()
+            raise self.permission_error(32)
+        delete = self.simulate_cleanup(replace)
+        report = self.observe()
+        self.assertIn('replaced directory', str(report['errors']))
+        delete.assert_called_once()
+        self.assertTrue(self.directory.parent.exists())
+
+    def test_nested_link_inserted_before_retry(self):
+        def replace(root):
+            (self.directory / '.tmpABC' / 'outside').symlink_to(self.base, target_is_directory=True)
+            raise self.permission_error(32)
+        delete = self.simulate_cleanup(replace)
+        report = self.observe()
+        self.assertIn('link or reparse point', str(report['errors']))
+        delete.assert_called_once()
+        self.assertTrue(self.probe.exists())
+
+    def test_late_retry_success_is_incomplete(self):
+        def remove(root):
+            if delete.call_count == 1:
+                raise self.permission_error(32)
+            self.remove(root)
+            self.advance(1)
+        delete = self.simulate_cleanup(remove)
+        report = self.observe()
+        self.assertTrue(report['cleaned'])
+        self.assertGreater(report['cleanup_ms'], 1000)
+        self.assertIn('deadline', str(report['errors']))
+
+    def test_output_replaced_before_retry(self):
+        def replace(root):
+            original = self.base / 'original'
+            self.out.rename(original)
+            self.out.mkdir()
+            (original / root.name).rename(root)
+            raise self.permission_error(32)
+        delete = self.simulate_cleanup(replace)
+        self.assertEqual(self.run_probe(), 1)
+        delete.assert_called_once()
+        self.assertGreater(self.now, 0)
+        self.assertTrue(self.directory.exists())
+        self.assertFalse((self.out / 'job.json').exists())
+
+    def test_sleep_crossing_deadline_prevents_retry(self):
+        delete = self.simulate_cleanup(self.permission_error(32))
+        self.enterContext(patch.object(runner.time, 'sleep', lambda _: self.advance(1.01)))
+        report = self.observe()
+        delete.assert_called_once()
+        self.assertEqual(report['cleanup_retries'], 0)
+        self.assertGreater(report['cleanup_ms'], 1000)
+        self.assertFalse(report['cleaned'])
+
+    def test_reparse_point_inserted_before_retry(self):
+        original = Path.lstat
+
+        def lstat(path):
+            if delete.call_count and path.name == '.tmpABC':
+                return Mock(st_mode=original(path).st_mode,
+                            st_file_attributes=runner.stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            return original(path)
+        delete = self.simulate_cleanup(self.permission_error(32))
+        with patch.object(Path, 'lstat', lstat):
+            report = self.observe()
+        self.assertIn('link or reparse point', str(report['errors']))
+        delete.assert_called_once()
+        self.assertTrue(self.directory.exists())
