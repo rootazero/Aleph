@@ -9,9 +9,9 @@ fn decimal_revision(resource: &JsonValue) -> bool {
     )
 }
 
-fn decode_event(mut event: JsonValue) -> Option<WorkspaceEvent> {
+fn decode_event(mut event: JsonValue, decimal: bool) -> Option<WorkspaceEvent> {
     let application = event.pointer("/key/kind").and_then(JsonValue::as_str) == Some("application");
-    if decimal_revision(&event) {
+    if decimal {
         for path in ["/result/revision", "/revision"] {
             if let Some(value) = event.pointer_mut(path) {
                 if application {
@@ -59,14 +59,16 @@ impl WorkbenchModel {
 
     /// Dispatches a workspace event and returns the shared model effect.
     pub fn dispatch(&mut self, event: JsonValue) -> JsonValue {
-        let effect = match decode_event(event) {
+        // Legacy positional keys and map variants expect numeric revisions in replies.
+        let decimal = decimal_revision(&event);
+        let effect = match decode_event(event, decimal) {
             Some(event) => self.state.reduce(event),
             None => WorkspaceEffect::Explain {
                 reason: "invalid_event",
             },
         };
         let mut response = serde_json::json!(effect);
-        if decimal_revision(&response["resource"]) {
+        if decimal {
             for path in ["/resource/revision", "/viewport/base_revision"] {
                 if let Some(value) = response.pointer_mut(path) {
                     *value = JsonValue::String(value.to_string());
@@ -224,6 +226,60 @@ mod tests {
             model.dispatch(json!({"type":"open","scope":scope,"key":["s","canvas","doc"]}));
         let show = model.dispatch(json!({"type":"resolve","scope":scope,"key":{"session":"s","kind":{"canvas":null},"id":"doc"},"request":pending["request"],"result":{"status":"granted","revision":1},"activity":idle()}));
         assert_eq!(show["resource"]["revision"], 1);
+    }
+
+    #[test]
+    fn workbench_dispatch_preserves_revision_types_across_save_and_reopen() {
+        let scope = json!({"endpoint":"ipc","subject":"me","connection":"1","project":"p","project_generation":1,"session":"s","run":"r","generation":1});
+        for kind in [
+            "canvas",
+            "document",
+            "sheet",
+            "surface",
+            "research",
+            "simulation",
+        ] {
+            let canonical = if kind == "canvas" {
+                json!(17)
+            } else {
+                json!("17")
+            };
+            for (key, expected) in [
+                (json!(["s", kind, "doc"]), json!(17)),
+                (
+                    json!({"session":"s","kind":{(kind):null},"id":"doc"}),
+                    json!(17),
+                ),
+                (json!({"session":"s","kind":kind,"id":"doc"}), canonical),
+            ] {
+                let mut model = WorkbenchModel::new();
+                model.dispatch(json!({"type":"switch","scope":scope,"workspace":[{"id":"canvas","status":"enabled","documentKind":kind,"accepts":[]}]}));
+                let open = |model: &mut WorkbenchModel| {
+                    let pending = model.dispatch(json!({"type":"open","scope":scope,"key":key}));
+                    model.dispatch(json!({
+                        "type":"resolve", "scope":scope, "key":key, "request":pending["request"],
+                        "result":{"status":"granted","revision":17}, "activity":idle()
+                    }))
+                };
+                let first = open(&mut model);
+                let saved = model.dispatch(json!({
+                    "type":"save", "scope":scope, "key":key, "revision":17,
+                    "viewport":{"draft":"mine","scroll":5,"zoom":1.0}
+                }));
+                assert_eq!(saved["effect"], "keep", "{key}");
+                let reopened = open(&mut model);
+                assert_eq!(reopened["viewport"]["draft"], "mine", "{key}");
+                assert_eq!(
+                    [
+                        &first["resource"]["revision"],
+                        &reopened["resource"]["revision"],
+                        &reopened["viewport"]["base_revision"]
+                    ],
+                    [&expected; 3],
+                    "{key}"
+                );
+            }
+        }
     }
 
     fn idle() -> serde_json::Value {
