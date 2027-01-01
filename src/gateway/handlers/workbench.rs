@@ -401,6 +401,7 @@ struct ReviewRequest {
 mod answer_sheet;
 #[cfg(test)]
 mod answer_sheet_authority_tests;
+mod application;
 mod design_review;
 mod evidence;
 mod query;
@@ -441,6 +442,7 @@ fn answer_sheet_origin(origin: PanelShellOrigin) -> Result<PanelShellOrigin, Err
 
 enum PanelRequest {
     AnswerSheet(answer_sheet::Request),
+    Application(application::Request),
     Evidence(evidence::Request),
     DesignReview {
         canvases: Arc<crate::canvas::CanvasStore>,
@@ -503,7 +505,8 @@ fn is_design_review(request: &JsonRpcRequest) -> bool {
 pub(crate) fn check_desktop_request(request: &JsonRpcRequest, text: &str) -> Result<(), Error> {
     // Decoding loses whitespace, escape spelling and extra envelope fields.
     if text.len() > aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize
-        && (is_design_review(request)
+        && (request.method == application::METHOD
+            || is_design_review(request)
             || (matches!(
                 request.method.as_str(),
                 "workbench.create" | "workbench.get" | "workbench.apply"
@@ -515,7 +518,7 @@ pub(crate) fn check_desktop_request(request: &JsonRpcRequest, text: &str) -> Res
 }
 
 fn check_panel_request(request: &JsonRpcRequest) -> Result<(), Error> {
-    if has_evidence(request) || is_design_review(request) {
+    if request.method == application::METHOD || has_evidence(request) || is_design_review(request) {
         crate::workbench::composition::check_wire_budget(request)?;
     }
     Ok(())
@@ -665,6 +668,7 @@ pub async fn handle_directory(
     store: Arc<dyn SessionStore>,
     canvases: Option<Arc<crate::canvas::CanvasStore>>,
 ) -> JsonRpcResponse {
+    let application = request.method == application::METHOD;
     let review = is_design_review(&request);
     let budget = check_panel_request(&request);
     let id = request.id;
@@ -683,13 +687,27 @@ pub async fn handle_directory(
         }
         budget?;
         let mut params = request.params.unwrap_or_default();
-        let (command, presentation) = if review {
-            if !design
-                || !catalog
-                || !versions.v2
-                || crate::gateway::caller_identity::current_session_control_user().as_deref()
-                    != Some(origin.user_id())
-            {
+        if (application || review || params.get("evidence").is_some())
+            && crate::gateway::caller_identity::current_session_control_user().as_deref()
+                != Some(origin.user_id())
+        {
+            return Err(Error::Denied);
+        }
+        let (command, presentation) = if application {
+            if !origin.admits_workspace_apps() {
+                return Err(Error::Denied);
+            }
+            origin = origin.into_catalog_origin().ok_or(Error::Denied)?;
+            let request = application::Request::parse(params)?;
+            (
+                Command::List {
+                    session: request.session.clone(),
+                    include_catalog: false,
+                },
+                Some(PanelRequest::Application(request)),
+            )
+        } else if review {
+            if !design || !catalog || !versions.v2 {
                 return Err(Error::Denied);
             }
             let request = design_review::Request::parse(
@@ -709,12 +727,7 @@ pub async fn handle_directory(
                 }),
             )
         } else if params.get("evidence").is_some() {
-            if !catalog
-                || !versions.v2
-                || !origin.admits_chat_answer()
-                || crate::gateway::caller_identity::current_session_control_user().as_deref()
-                    != Some(origin.user_id())
-            {
+            if !catalog || !versions.v2 || !origin.admits_chat_answer() {
                 return Err(Error::Denied);
             }
             origin = origin.into_catalog_origin().ok_or(Error::Denied)?;
@@ -873,7 +886,8 @@ pub async fn handle_directory(
         let exact_time = trade_time
             && request.method == "workbench.get"
             && matches!(&command, Command::Get { key } if key.kind == ResourceKind::Simulation);
-        let bounded = review
+        let bounded = application
+            || review
             || matches!(&presentation, Some(PanelRequest::Query(query)) if query.is_cells())
             || matches!(&presentation, Some(PanelRequest::Evidence(_)));
         let mut result = execute(
@@ -916,7 +930,7 @@ pub async fn handle_directory(
         }
         Err(error) => (id, error),
     };
-    match error {
+    let response = match error {
         Error::Denied | Error::NotFound => visibility::not_found_response(id),
         Error::Conflict { current } => JsonRpcResponse::error_with_data(
             id,
@@ -935,7 +949,11 @@ pub async fn handle_directory(
         ),
         e @ Error::Unavailable(_) => JsonRpcResponse::error(id, SERVICE_UNAVAILABLE, e.to_string()),
         e => JsonRpcResponse::error(id, INVALID_PARAMS, e.to_string()),
+    };
+    if application && check_panel_response(&response, true).is_err() {
+        return JsonRpcResponse::error(None, INVALID_PARAMS, Error::TooLarge.to_string());
     }
+    response
 }
 
 pub(in crate::gateway) struct TurnCatalog {
@@ -1447,25 +1465,31 @@ async fn execute(
                     .unwrap_or_default()
             })
         });
+    let source_access = if matches!(presentation, Some(PanelRequest::Application(_))) {
+        let peer = origin.as_ref().ok_or(Error::Denied)?.source_access();
+        let panel = source_access.ok_or(Error::Denied)?;
+        Some(SourceAccess {
+            sheets: peer.sheets && panel.sheets,
+            documents: peer.documents && panel.documents,
+            trade: peer.trade && panel.trade,
+        })
+    } else {
+        source_access
+    };
     let history_instance = match &presentation {
         Some(PanelRequest::AnswerSheet(sheet)) => Some(sheet.instance.as_str()),
-        Some(PanelRequest::DesignReview { request, .. }) => {
-            if meta.owner_user_id.as_deref() != Some(actor.as_str()) || meta.scope_id.is_none() {
-                return Err(Error::Denied);
-            }
-            Some(request.instance.as_str())
-        }
-        Some(PanelRequest::Evidence(request)) => {
-            if meta.owner_user_id.as_deref() != Some(actor.as_str()) || meta.scope_id.is_none() {
-                return Err(Error::Denied);
-            }
-            Some(request.instance.as_str())
-        }
+        Some(PanelRequest::DesignReview { request, .. }) => Some(request.instance.as_str()),
+        Some(PanelRequest::Application(request)) => Some(request.instance.as_str()),
+        Some(PanelRequest::Evidence(request)) => Some(request.instance.as_str()),
         _ => None,
     };
-    let mut review_authority = None;
+    let mut read_authority = None;
     let checked_instance = if let Some(expected) = history_instance {
-        if !key.is_interactive() {
+        if !key.is_interactive()
+            || (!matches!(presentation, Some(PanelRequest::AnswerSheet(_)))
+                && (meta.owner_user_id.as_deref() != Some(actor.as_str())
+                    || meta.scope_id.is_none()))
+        {
             return Err(Error::Denied);
         }
         let (instance, _authority, live) = answer_guard(
@@ -1476,14 +1500,17 @@ async fn execute(
             InstanceCheck::VerifySheet(expected, &access),
         )
         .await?;
-        if matches!(presentation, Some(PanelRequest::DesignReview { .. })) {
+        if matches!(
+            presentation,
+            Some(PanelRequest::DesignReview { .. } | PanelRequest::Application(_))
+        ) {
             let session = live.ok_or(Error::Denied)?;
             if session.meta.owner_user_id != meta.owner_user_id
                 || session.meta.scope_id != meta.scope_id
             {
                 return Err(Error::Denied);
             }
-            review_authority = Some(AnswerSheetAuthority {
+            read_authority = Some(AnswerSheetAuthority {
                 session,
                 history: None,
             });
@@ -1492,7 +1519,7 @@ async fn execute(
     } else {
         None
     };
-    let review_context = review_authority
+    let review_context = read_authority
         .as_ref()
         .and_then(|_| origin.clone().map(|peer| (key.clone(), peer)));
     let (
@@ -1505,7 +1532,7 @@ async fn execute(
         source,
         command,
         evidence_plan,
-        review_authority,
+        read_authority,
         review_plan,
     ) = tokio::task::spawn_blocking(move || {
         lease.validate().map_err(unavailable)?;
@@ -1523,7 +1550,7 @@ async fn execute(
                 ShellEffectDenied::Busy => Error::AuthorityBusy,
                 _ => Error::Denied,
             })?;
-            let _session = review_authority
+            let _session = read_authority
                 .as_ref()
                 .ok_or(Error::Denied)?
                 .try_pin(review_key, &access.subject)?;
@@ -1555,7 +1582,7 @@ async fn execute(
             source,
             command,
             evidence_plan,
-            review_authority,
+            read_authority,
             review_plan,
         ))
     })
@@ -1786,11 +1813,16 @@ async fn execute(
                 };
                 let current = || {
                     let peer = current()?;
-                    let authority = evidence_authority.as_ref().or(review_authority.as_ref())
+                    let authority = evidence_authority.as_ref().or(read_authority.as_ref())
                         .map(|authority| authority.try_pin(&key, &actor))
                         .transpose()?;
                     Ok::<_, Error>((peer, authority))
                 };
+                if let Some(PanelRequest::Application(request)) = &presentation {
+                    let peer = origin.as_ref().ok_or(Error::Denied)?;
+                    let local = matches!(peer.ingress(), crate::config::types::policies::PanelIngress::DesktopIpc);
+                    return request.execute(&documents, &access, local, current);
+                }
                 if let Some(PanelRequest::DesignReview { request, .. }) = &presentation {
                     let (value, written) = resolved_review.ok_or(Error::Denied)?.execute(
                         &mut documents, &access, request, current,
