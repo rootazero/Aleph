@@ -164,3 +164,143 @@ test("application displays a long summary as literal text", async () => {
   await app.press("查看 A");
   await app.waitFor("Current");
 });
+
+for (const accept of [true, false]) test(`application snapshots delayed queries, original response ${accept}`, async () => {
+  const query = { ...versions, id: "A", before: "9" };
+  const result = { ...row, key: { ...key, id: accept ? "A" : "B" }, revision: accept ? "8" : "15" };
+  let release!: (result: unknown) => void;
+  const sdk = reader(new Promise(resolve => { release = resolve; }));
+  const request = readApplications(sdk, context, query);
+  expect(sdk.calls).toEqual([{ method: "workbench.application", params: { ...context, action: "versions", key, before: "9" } }]);
+  query.id = "B";
+  query.before = "20";
+  release(page(result));
+  if (accept) expect((await request)[0].revision).toBe("8");
+  else await rejected(request);
+});
+
+test("application snapshots head cursor and exact revision", async () => {
+  const list = { ...heads, after: "A" };
+  const one = { ...exact, revision: "8" };
+  const fromList = readApplications(reader(page(row)), context, list);
+  const fromExact = readApplications(reader(page(row)), context, one);
+  list.after = "0";
+  one.revision = "9";
+  await rejected(fromList);
+  await rejected(fromExact);
+});
+
+for (const field of ["summary", "session", "instance"]) test(`application matches Rust Unicode whitespace for ${field}`, async () => {
+  for (const value of ["\u0085", "\uFEFF"]) {
+    const owner = field === "summary" ? context : { ...context, [field]: value };
+    const item = { ...row, key: { ...key, session: owner.session }, summary: field === "summary" ? value : "Summary" };
+    const sdk = reader({ session_instance: owner.instance, items: [item] });
+    const request = readApplications(sdk, owner, heads);
+    if (value === "\u0085") {
+      await rejected(request);
+      if (field !== "summary") expect(sdk.calls.length).toBe(0);
+    } else expect((await request)[0].summary).toBe(item.summary);
+  }
+});
+
+const fixture = () => open("./ApplicationView.fixture.tsx", { platform: "macos", width: 1100, height: 900, locale: "en-US" });
+for (const change of ["grant", "generation"]) test(`application drops old response after ${change}`, async () => {
+  const app = await fixture();
+  await app.waitFor("Head");
+  await app.press("delay");
+  await app.waitFor("2 reads");
+  if (change === "grant") await app.press("revoke");
+  await app.press(change);
+  await app.waitFor("3 reads");
+  await app.waitFor("Head");
+  await app.press("release");
+  expect(app.shows("Late")).toBe(false);
+  expect(app.shows("Head")).toBe(true);
+});
+
+for (const label of ["Back", "Version history", "Older versions", "Retry", "More applications", "View A"]) {
+  test(`application ignores old ${label} after renewed authorization`, async () => {
+    const app = await fixture();
+    const list = label === "More applications" || label === "View A";
+    const history = label === "Older versions" || label === "Retry";
+    await app.waitFor("Head");
+    if (!list) await app.press("View A");
+    for (const renewed of [false, true]) {
+      if (renewed) {
+        await app.press("revoke");
+        await app.press("grant");
+      }
+      await app.waitFor(list ? "Head" : "Current");
+      if (history) {
+        await app.press("Version history");
+        await app.waitFor("Older versions");
+        if (label === "Retry") {
+          await app.press("fail next");
+          await app.press("Older versions");
+          await app.waitFor("Retry");
+        }
+      }
+      if (!renewed) await app.press(`save ${label}`);
+    }
+    const reads = list ? 2 : !history ? 3 : label === "Retry" ? 7 : 5;
+    await app.waitFor(`${reads} reads`);
+    await app.press("replay");
+    expect(app.shows(`${reads} reads`)).toBe(true);
+    expect(app.shows(label)).toBe(true);
+    await app.press(label);
+    await app.waitFor(`${reads + 1} reads`);
+  });
+}
+
+test("application retries history page with original before and keeps selected version", async () => {
+  const app = await fixture();
+  await app.waitFor("Head");
+  await app.press("View A");
+  await app.waitFor("Current");
+  await app.press("Version history");
+  await app.waitFor("history 3");
+  await app.press("fail next");
+  await app.press("Older versions");
+  await app.waitFor("Retry");
+  expect(app.shows("versions 3")).toBe(true);
+  expect(app.shows("history 3")).toBe(true);
+  await app.press("Retry");
+  await app.waitFor("Earlier");
+  expect(app.shows("versions 3")).toBe(true);
+  expect(app.shows("5 reads")).toBe(true);
+  expect(app.shows("Current")).toBe(true);
+});
+
+test("application ignores back retained across instance replacement", async () => {
+  const app = await fixture();
+  await app.waitFor("Head");
+  await app.press("View A");
+  await app.waitFor("Current");
+  await app.press("save Back");
+  await app.press("replace");
+  await app.waitFor("3 reads");
+  await app.waitFor("Current");
+  await app.press("replay");
+  expect(app.shows("Current")).toBe(true);
+  expect(app.shows("3 reads")).toBe(true);
+  await app.press("Back");
+  await app.waitFor("Head");
+});
+
+test("application consumes each retry only once even for a repeated failure", async () => {
+  const app = await fixture();
+  await app.waitFor("Head");
+  await app.press("error");
+  await app.waitFor("Retry");
+  await app.press("save Retry");
+  await app.press("fail next");
+  await app.press("Retry");
+  await app.waitFor("3 reads");
+  await app.waitFor("Retry");
+  await app.press("replay");
+  expect(app.shows("3 reads")).toBe(true);
+  expect(app.shows("Retry")).toBe(true);
+  await app.press("Retry");
+  await app.waitFor("Head");
+  expect(app.shows("4 reads")).toBe(true);
+});
