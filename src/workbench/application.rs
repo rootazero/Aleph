@@ -1,6 +1,12 @@
 //! Pure projections for a caller-authorized application revision.
+use super::{Access, Action, WorkbenchError};
 use aleph_browser_provider_ipc::RuntimeSupport;
-use aleph_protocol::workbench::application::{AppSummary, AppSummaryReason, AppVersion};
+use aleph_protocol::workbench::{
+    application::{
+        validate_version, AppSummary, AppSummaryReason, AppVersion, Snapshot, SnapshotBar,
+    },
+    Body, Document,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AppAvailability {
@@ -46,6 +52,65 @@ pub fn app_summary(
     };
     summary.validate()?;
     Ok(Some(summary))
+}
+
+/// The caller must check the instance and source permissions and load the exact
+/// document in the same authorized Store transaction. This only projects it.
+pub fn snapshot_for(
+    access: &Access,
+    version: &AppVersion,
+    source: &Document,
+) -> Result<Snapshot, WorkbenchError> {
+    access.authorize(Action::Read, &source.key)?;
+    if version.key.session != access.session
+        || version
+            .bundle
+            .sources
+            .iter()
+            .any(|s| s.key.session != access.session)
+    {
+        return Err(WorkbenchError::Denied);
+    }
+    // Validation also rejects duplicate source keys and unknown or repeated fields.
+    validate_version(version).map_err(|_| WorkbenchError::Invalid)?;
+    let declaration = version
+        .bundle
+        .sources
+        .iter()
+        .find(|s| s.key == source.key && s.revision == source.revision)
+        .ok_or(WorkbenchError::Invalid)?;
+    let Body::Simulation(sim) = &source.body else {
+        return Err(WorkbenchError::Invalid);
+    };
+    let cursor = usize::try_from(sim.cursor).map_err(|_| WorkbenchError::Invalid)?;
+    let visible = sim.bars.get(..cursor).ok_or(WorkbenchError::Invalid)?;
+    if let (Some(last), Some(next)) = (visible.last(), sim.bars.get(cursor)) {
+        if last.timestamp == next.timestamp {
+            return Err(WorkbenchError::Invalid);
+        }
+    }
+    let mut bars = Vec::with_capacity(visible.len());
+    for bar in visible {
+        let mut row = SnapshotBar::default();
+        for field in &declaration.fields {
+            match field.as_str() {
+                "bars.symbol" => row.symbol = Some(bar.symbol.clone()),
+                "bars.timestamp" => row.timestamp = Some(bar.timestamp),
+                "bars.open" => row.open = Some(bar.open),
+                "bars.high" => row.high = Some(bar.high),
+                "bars.low" => row.low = Some(bar.low),
+                "bars.close" => row.close = Some(bar.close),
+                "bars.volume" => row.volume = Some(bar.volume),
+                _ => return Err(WorkbenchError::Invalid),
+            }
+        }
+        bars.push(row);
+    }
+    Ok(Snapshot {
+        key: source.key.clone(),
+        revision: source.revision,
+        bars,
+    })
 }
 
 #[cfg(test)]
@@ -117,3 +182,7 @@ mod tests {
             .is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "application_snapshot_tests.rs"]
+mod snapshot_tests;

@@ -257,6 +257,32 @@ impl TryFrom<String> for OutputKind {
     }
 }
 
+/// Outbound projection only. Never accept a snapshot as a source of authority.
+#[derive(Debug, Serialize)]
+pub struct Snapshot {
+    pub key: ResourceKey,
+    pub revision: Revision,
+    pub bars: Vec<SnapshotBar>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct SnapshotBar {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open: Option<super::trade::Units>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high: Option<super::trade::Units>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low: Option<super::trade::Units>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub close: Option<super::trade::Units>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume: Option<super::trade::Units>,
+}
+
 workbench_object! {
     #[derive(JsonSchema)]
     pub struct SnapshotRef {
