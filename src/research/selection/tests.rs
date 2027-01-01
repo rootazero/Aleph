@@ -2,9 +2,26 @@ use super::*;
 use crate::research::state::{Action, Report, State, Study};
 use serde_json::json;
 
-fn captured() -> Study {
+fn fetch(s: &mut Study, id: &str, url: &str, content: &str) {
+    s.reserve(id, "web_fetch", &json!({"url": url})).unwrap();
+    s.finish_call(
+        s.generation,
+        id,
+        "web_fetch",
+        Some(&json!({"title":"Sales","url":url,"content":content})),
+    );
+}
+
+fn running_with_sources() -> Study {
     let mut s = Study::new("room", "run", "secret brief", "", false);
     s.owner = "owner".into();
+    fetch(&mut s, "first", "https://example.org/a", "sibling");
+    fetch(&mut s, "second", "https://example.org/b", " 四月 8 ");
+    s
+}
+
+fn captured() -> Study {
+    let mut s = running_with_sources();
     s.state = State::Complete;
     s.reports.push(Report {
         id: "report".into(),
@@ -13,16 +30,6 @@ fn captured() -> Study {
         private: false,
         stale: false,
     });
-    for (url, content) in [
-        ("https://example.org/a", "sibling"),
-        ("https://example.org/b", " 四月 8 "),
-    ] {
-        s.observe(
-            "web_fetch",
-            url,
-            &json!({"title":"Sales","url":url,"content":content}),
-        );
-    }
     s
 }
 
@@ -99,14 +106,15 @@ fn only_selected_capture_fits_exact_byte_budget_and_identity() {
 fn captured_digest_covers_full_body_and_replacement_invalidates_history() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("db");
-    let mut s = captured();
-    let url = "https://example.org/b";
+    let mut s = running_with_sources();
     let prefix = "a".repeat(1024);
-    s.observe(
-        "web_fetch",
+    fetch(
+        &mut s,
         "next",
-        &json!({"url":url,"content":format!("{prefix}tail")}),
+        "https://example.org/b",
+        &format!("{prefix}tail"),
     );
+    s.state = State::Complete;
     let mut db = save(&path, &s);
     let old = selection(&s);
     assert_eq!(old.read_at(&path, 1024), None);
@@ -137,6 +145,12 @@ fn rejects_unavailable_ambiguous_or_inconsistent_stored_evidence_without_recover
         |s| s.sources[1].excluded = true,
         |s| s.sources[1].observed_ms = None,
         |s| s.sources[1].call_id.clear(),
+        |s| s.calls.clear(),
+        |s| {
+            assert!(s.calls.remove(&s.sources[1].call_id));
+            assert!(s.calls.contains(&s.sources[0].call_id));
+        },
+        |s| s.sources[1].call_id.push(' '),
         |s| s.sources[1].excerpt = " \t".into(),
         |s| s.sources[1].excerpt = "a".repeat(1025),
         |s| s.sources[1].locator = "file:///tmp/x".into(),

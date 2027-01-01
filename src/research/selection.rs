@@ -67,6 +67,7 @@ impl EvidenceSelection<'_> {
             || source.private
             || source.observed_ms.is_none()
             || source.call_id.trim().is_empty()
+            || !study.calls.contains(&source.call_id)
             || source.file_version.is_some()
             || canonical_web_locator(&source.locator)? != source.locator
             || !study.permits_locator(&source.locator)
