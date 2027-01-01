@@ -84,6 +84,62 @@ def complete_evidence(folder, run):
 
 
 class AdaptiveTests(unittest.TestCase):
+    def test_open_sessions_visible_routes(self):
+        import os
+        from unittest.mock import Mock
+        from adaptive import WebPanel, mac
+        from workspace_composition import open_sample
+        chrome = os.getenv('ALEPH_BROWSER_LIVE_CHROME_PATH', mac.CHROME if sys.platform == 'darwin' else
+                           'C:/Program Files/Google/Chrome/Application/chrome.exe')
+        if not Path(chrome).is_file():
+            self.skipTest('requires Chrome')
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest('requires Playwright')
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=chrome)
+            panel = WebPanel.__new__(WebPanel)
+            panel.check = Mock()
+            page = panel.page = browser.new_page()
+            page.set_default_timeout(1500)
+            for route in [['sample'], ['Open sessions', 'sample'], ['More', 'More: Sessions', 'sample'],
+                          ['More', 'More: Chat', 'sample'], ['More', 'sample'],
+                          ['Chat tools and pages', 'More: Chat', 'sample'],
+                          ['聊天工具与页面', '更多：聊天', '返回会话列表', 'sample'],
+                          ['More', 'More: Chat', 'Back to sessions']]:
+                with self.subTest(route=route):
+                    zh = route[0] == '聊天工具与页面'
+                    sample = ('打开聊天 ' if zh else 'Open chat ') + '工作空间样本'
+                    page.set_content('<button style="width:0;height:0;border:0;padding:0">More: Chat</button>')
+                    page.evaluate("""([route, sample]) => {
+                        const compete = route[0] === 'Chat tools and pages' || route.length < 3;
+                        window.hits = [];
+                        function show() {
+                            const name = route.shift();
+                            if (!name) { document.body.innerHTML = '<span>固定工作空间内容</span>'; return; }
+                            const button = document.createElement('button');
+                            button.innerText = name === 'sample' ? sample : name;
+                            button.onclick = () => { hits.push(name); button.remove(); setTimeout(show, 60); };
+                            document.body.append(button);
+                            if (name === 'sample' && compete) {
+                                for (const label of ['Back to sessions', 'More: Chat', 'Open sessions']) {
+                                    const other = document.createElement('button');
+                                    other.innerText = label;
+                                    other.onclick = () => hits.push(label);
+                                    document.body.prepend(other);
+                                }
+                            }
+                        }
+                        show();
+                    }""", [route, sample])
+                    if route[-1] == 'sample':
+                        open_sample(panel, zh)
+                    else:
+                        panel.open_sessions()
+                    self.assertEqual(page.evaluate('hits'), route)
+            browser.close()
+
     def test_sheet_feedback_scope_tracks_only_the_frozen_callback_and_its_rename(self):
         from adaptive import HERE, read
         name = 'interfaces/panel/modules/chat/SheetEditor.tsx'

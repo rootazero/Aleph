@@ -99,6 +99,38 @@ class SheetFeedbackTest(unittest.TestCase):
                 self.assertIs(caught.exception, failure)
                 self.assertEqual(feedback.safe_error(failure), f'{stage} RuntimeError')
 
+    def test_reopen_web_client_keeps_only_trusted_stage_and_error_type(self):
+        from unittest.mock import MagicMock
+        class BrowserError(Exception):
+            pass
+
+        api = MagicMock(Error=BrowserError)
+        driver = api.sync_playwright.return_value.__enter__.return_value
+        context = driver.chromium.launch_persistent_context.return_value
+        page = context.pages[0]
+        page.goto.side_effect = lambda url: page.on.call_args.args[1](Mock(status=204, url=url + '/v1/session'))
+        panel = Mock(pid=1, created_filetime=2, page=page)
+        with patch.dict('sys.modules', {'playwright.sync_api': api}), patch.object(qa.a.sys, 'platform', 'darwin'), \
+                patch.object(qa.a.sp, 'check_output', return_value='spki'), patch.object(qa.a, 'WebPanel', return_value=panel), \
+                patch.object(qa.a, 'position_chrome'), patch.object(qa.a, 'web_profile'), patch.object(qa.a, 'save'), \
+                patch('nsh_s2_shell.run.pairing_ticket', return_value='private input'), \
+                patch.object(qa, 'open_sample', side_effect=BrowserError('secret message and private input')), \
+                self.assertRaises(Exception) as caught:
+            with qa.a.web_client(None, None, Path(), {}, 1234, Path(), {'conditions': {}}, 'composition',
+                                 diagnostics=False) as client:
+                qa.reopen_sheet(client, False, Mock(), Mock(), Mock(), Mock())
+        self.assertEqual(feedback.safe_error(caught.exception), '打开样本 BrowserError')
+        self.assertNotIn('private input', str(caught.exception))
+        context.close.assert_called_once()
+
+    def test_reopen_propagates_cancellation(self):
+        from asyncio import CancelledError
+        panel = Mock()
+        panel.page.reload.side_effect = CancelledError()
+        with self.assertRaises(CancelledError) as caught:
+            qa.reopen_sheet(panel, False, Mock(), Mock(), Mock(), Mock())
+        self.assertFalse(hasattr(caught.exception, '_sheet_reopen_stage'))
+
     def test_blur_before_action_stops_without_click(self):
         panel = Mock()
         panel.check.side_effect = RuntimeError('blur')

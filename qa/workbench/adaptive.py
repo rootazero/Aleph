@@ -1997,33 +1997,48 @@ class WebPanel(Panel):
 
     def open_sessions(self, sample=None):
         self.check()
+
         def button(pattern):
-            return self.page.get_by_role('button', name=re.compile(pattern)).first
+            return self.page.get_by_role('button', name=re.compile(pattern))
+
+        def click_visible_control(*controls, wait=True):
+            # DOM order can put an outgoing menu ahead of the session list.
+            if wait:
+                available = controls[0]
+                for control in controls[1:]:
+                    available = available.or_(control)
+                if sample is not None:
+                    available = available.or_(sample)
+                available.filter(visible=True).first.wait_for(state='visible')
+                self.check()
+            if sample is not None and sample.is_visible():
+                return None
+            for control in controls:
+                if control.first.is_visible():
+                    self.click_locator(control.first)
+                    return control
+            if wait:
+                # During layout changes a hidden duplicate may precede the visible button.
+                for control in controls:
+                    target = control.filter(visible=True).first
+                    if target.is_visible():
+                        self.click_locator(target)
+                        return control
+                raise RuntimeError('会话导航目标已变化')
 
         row = button(r'^(Open sessions|会话)$')
         switcher = button(r'^(Chat tools and pages|聊天工具与页面)$')
         more = button(r'^(?:More(?:,|$)|更多(?:，|$))')
-        if sample is not None:
-            sample.or_(row).or_(switcher).or_(more).first.wait_for(state='visible')
-            self.check()
-            if sample.is_visible():
-                return
-        if row.is_visible():
-            self.click_locator(row)
+        target = click_visible_control(row, switcher, more, wait=sample is not None)
+        if target is None or target is row:
             return
-        if switcher.is_visible() or more.is_visible():
-            self.click_locator(switcher if switcher.is_visible() else more)
+        self.check()
+        legacy = button(r'^(More: Sessions|更多：会话)$')
+        chat = button(r'^(More: Chat|更多：对话|更多：聊天)$')
+        target = click_visible_control(legacy, chat)
+        if target is chat:
             self.check()
-            legacy = button(r'^(More: Sessions|更多：会话)$')
-            chat = button(r'^(More: Chat|更多：对话|更多：聊天)$')
-            legacy.or_(chat).first.wait_for(state='visible')
-            self.check()
-            if legacy.is_visible():
-                self.click_locator(legacy)
-            else:
-                self.click_locator(chat)
-                self.check()
-                self.click_locator(button(r'^(Back to sessions|返回会话列表)$'))
+            click_visible_control(button(r'^(Back to sessions|返回会话列表)$'))
 
     def activate(self, rect, names):
         self.check()
@@ -2313,6 +2328,9 @@ def web_client(gateway, server, root, env, port, folder, run, group, *, viewport
             yield panel
             panel.check_input()
         except Error as exc:
+            from sheet_feedback import CheckFailed, ReopenStage, safe_error
+            if isinstance(getattr(exc, '_sheet_reopen_stage', None), ReopenStage):
+                raise CheckFailed(safe_error(exc)) from None
             if diagnostics and 'progress' in locals() and not page.is_closed():
                 progress['controls'] = [n['name'] for n in panel.tree() if n['name']][:25]
                 save(diag, progress)
