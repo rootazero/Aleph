@@ -176,6 +176,7 @@ async fn serve_peer(
                 state.middleware_chain.selection_methods_mounted(),
                 state.middleware_chain.research_queries_mounted(),
                 state.middleware_chain.design_review_methods_mounted(),
+                state.middleware_chain.application_queries_mounted(),
                 true,
             ),
             crate::Config::first_ai_required(),

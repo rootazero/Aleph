@@ -60,6 +60,10 @@ impl MiddlewareChain {
         self.handlers.selection_methods_mounted()
     }
 
+    pub(crate) fn application_queries_mounted(&self) -> bool {
+        self.handlers.application_queries_mounted()
+    }
+
     pub(crate) fn research_queries_mounted(&self) -> bool {
         self.handlers.research_queries_mounted()
     }

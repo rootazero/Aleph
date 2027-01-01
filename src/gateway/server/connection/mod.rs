@@ -426,6 +426,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "chat.abort",
     "workbench.list",
     "workbench.get",
+    "workbench.application",
     "workbench.review",
     "workbench.create",
     "workbench.import",
@@ -661,6 +662,7 @@ fn workbench_v1_keeps_admin_workspace_separate() {
     for (method, lane) in [
         ("workbench.list", Lane::Query),
         ("workbench.get", Lane::Query),
+        ("workbench.application", Lane::Query),
         ("workbench.review", Lane::Query),
         ("workbench.receipt", Lane::Query),
         ("workbench.create", Lane::Mutate),
@@ -950,6 +952,44 @@ fn v1_trace_reads_are_limited_to_one_settled_thought_run() {
 }
 
 #[test]
+fn application_hello_requires_mount_and_client_dependencies() {
+    use aleph_protocol::system_hello::{negotiate_features, Feature::*};
+    let requested = [
+        WorkspaceAppsV1,
+        WorkspaceV1,
+        WorkspaceCatalogV1,
+        WorkspaceCatalogV2,
+        LiveEvents,
+    ];
+    let request = JsonRpcRequest::with_id(
+        "connect",
+        Some(serde_json::json!({"workspace_hello": {
+            "protocol":{"major":1,"minor":0},
+            "client":{"name":"test","version":"1","platform":"macos","ui_runtime":"nsh"},
+            "features":requested,
+        }})),
+        serde_json::json!(1),
+    );
+    let (_, legacy) = remote_workspace_hello(&request, "remote");
+    assert!(legacy.contains(&WorkspaceV1));
+    assert!(!legacy.contains(&WorkspaceAppsV1));
+    for desktop in [false, true] {
+        let absent = mounted_v1_features(false, false, false, false, desktop);
+        let ready = mounted_v1_features(false, false, false, true, desktop);
+        assert_eq!(negotiate_features(&requested, &absent), requested[1..]);
+        assert_eq!(negotiate_features(&requested, &ready), requested);
+        for missing in 0..requested.len() {
+            let mut subset = requested.to_vec();
+            subset.remove(missing);
+            assert_eq!(
+                negotiate_features(&subset, &ready),
+                negotiate_features(&subset, &absent)
+            );
+        }
+    }
+}
+
+#[test]
 fn design_review_handshake_on_both_transports() {
     use aleph_protocol::system_hello::{negotiate_features, Feature::*};
     let requested = [
@@ -971,9 +1011,9 @@ fn design_review_handshake_on_both_transports() {
     assert!(!granted.contains(&WorkspaceDesignReviewV1));
     for desktop in [false, true] {
         for selection in [false, true] {
-            let current = mounted_v1_features(selection, false, false, desktop);
+            let current = mounted_v1_features(selection, false, false, false, desktop);
             assert!(!current.contains(&WorkspaceDesignReviewV1));
-            let ready = mounted_v1_features(selection, false, true, desktop);
+            let ready = mounted_v1_features(selection, false, true, false, desktop);
             let mut offered = requested.to_vec();
             offered.push(Unknown("workspace_design_review_v2".into()));
             let (_, granted) = crate::gateway::handlers::system_hello::negotiate(
@@ -1012,6 +1052,7 @@ fn research_selection_hello_fits_wire_budget_on_both_transports() {
             WorkspaceSelectionV3,
             WorkspaceSelectionV4,
             WorkspaceDesignReviewV1,
+            WorkspaceAppsV1,
             DesktopLongHistory,
         ]);
         let (normal, inflight) = if desktop {
@@ -1038,7 +1079,7 @@ fn research_selection_hello_fits_wire_budget_on_both_transports() {
                     max_inflight_requests: inflight,
                 },
                 Some("b".repeat(32)),
-                &mounted_v1_features(true, true, true, desktop),
+                &mounted_v1_features(true, true, true, true, desktop),
                 true,
             );
             let bytes = serde_json::to_vec(&reply).unwrap();
@@ -1047,6 +1088,7 @@ fn research_selection_hello_fits_wire_budget_on_both_transports() {
             assert!(granted.contains(&WorkspaceSelectionV4));
             assert!(granted.contains(&WorkspaceSelectionV3));
             assert!(granted.contains(&WorkspaceDesignReviewV1));
+            assert!(granted.contains(&WorkspaceAppsV1));
             assert_eq!(granted.contains(&DesktopLongHistory), desktop);
         }
     }
@@ -1087,7 +1129,7 @@ fn selection_hello_requires_live_methods_on_both_transports() {
                         max_inflight_requests: 1,
                     },
                     None,
-                    &mounted_v1_features(mounted, research, false, desktop),
+                    &mounted_v1_features(mounted, research, false, false, desktop),
                     false,
                 );
                 assert_eq!(
@@ -1220,6 +1262,7 @@ fn mounted_v1_features(
     selection_methods_mounted: bool,
     research_queries_mounted: bool,
     design_review_methods_mounted: bool,
+    application_queries_mounted: bool,
     desktop: bool,
 ) -> Vec<aleph_protocol::system_hello::Feature> {
     use aleph_protocol::system_hello::Feature;
@@ -1232,6 +1275,9 @@ fn mounted_v1_features(
     }
     if design_review_methods_mounted {
         features.push(Feature::WorkspaceDesignReviewV1);
+    }
+    if application_queries_mounted {
+        features.push(Feature::WorkspaceAppsV1);
     }
     if desktop {
         features.push(Feature::DesktopLongHistory);

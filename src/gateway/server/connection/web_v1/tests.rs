@@ -1372,6 +1372,7 @@ async fn research_selection_hello_requires_paired_web_authority() {
             "chat.history",
             "workbench.list",
             "workbench.get",
+            "workbench.application",
             "research.list",
             "research.get",
         ] {
@@ -1436,6 +1437,7 @@ async fn research_selection_hello_requires_paired_web_authority() {
             WorkspaceSelectionV2,
             WorkspaceSelectionV3,
             WorkspaceSelectionV4,
+            WorkspaceAppsV1,
         ];
         let hello = json!({"jsonrpc":"2.0","id":0,"method":"system.hello","params":{
             "protocol":{"major":1,"minor":0},"client":{"name":"research","version":"1","platform":"test","ui_runtime":"test"},"features":features}});
@@ -1446,7 +1448,7 @@ async fn research_selection_hello_requires_paired_web_authority() {
         for feature in features {
             assert_eq!(
                 granted.contains(&json!(feature)),
-                paired || feature != WorkspaceSelectionV4,
+                paired || !matches!(feature, WorkspaceSelectionV4 | WorkspaceAppsV1),
                 "{reply}"
             );
         }

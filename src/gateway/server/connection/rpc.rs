@@ -106,7 +106,7 @@ pub(super) fn prepare(
         || is_queue_mutation
         || catalog
         || structured_message.is_some();
-    // Core receipts and review pages require fresh ownership and snapshot checks on every replay.
+    // Core receipts, review pages and app queries require fresh ownership and snapshot checks on every replay.
     let uses_core_receipt = matches!(
         req.method.as_str(),
         DESKTOP_ACT_METHOD
@@ -138,6 +138,7 @@ pub(super) fn prepare(
             | "workbench.import"
             | "workbench.export"
             | "workbench.trade"
+            | "workbench.application"
             | "pr.delegation.manage"
             | "chat.switch_agent"
     );
@@ -501,7 +502,7 @@ impl RpcExecutor {
 
 #[cfg(test)]
 #[test]
-fn workbench_writes_skip_transport_response_caching() {
+fn workbench_writes_skip_transport_response_caching_and_application_reads_stay_fresh() {
     let caller = crate::gateway::server::connection::dispatch::CallerSnapshot {
         role: Some("member".into()),
         user: Some("alice".into()),
@@ -510,6 +511,7 @@ fn workbench_writes_skip_transport_response_caching() {
         remote_workspace: Default::default(),
     };
     for method in [
+        "workbench.application",
         "workbench.create",
         "workbench.apply",
         "workbench.import",
@@ -527,7 +529,14 @@ fn workbench_writes_skip_transport_response_caching() {
             );
             let plan = prepare(&req, &caller, true).unwrap();
             assert!(plan.key.is_none());
-            assert_eq!(plan.lane, Lane::Mutate);
+            assert_eq!(
+                plan.lane,
+                if method == "workbench.application" {
+                    Lane::Query
+                } else {
+                    Lane::Mutate
+                }
+            );
         }
     }
 }

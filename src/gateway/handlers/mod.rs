@@ -1754,6 +1754,17 @@ impl HandlerRegistry {
             })
     }
 
+    pub(crate) fn application_queries_mounted(&self) -> bool {
+        ["workbench.list", "workbench.application"]
+            .iter()
+            .all(|method| {
+                matches!(
+                    self.handlers.get(*method),
+                    Some(RegisteredHandler::Plain(_))
+                )
+            })
+    }
+
     pub(crate) fn research_queries_mounted(&self) -> bool {
         ["research.list", "research.get"].iter().all(|method| {
             matches!(
@@ -2117,6 +2128,29 @@ mod tests {
             JsonRpcResponse::success(req.id, req.params.unwrap()["message"].clone())
         });
         assert_eq!(registry.handle(&request).await.result, Some(json!("hello")));
+    }
+
+    #[test]
+    fn application_requires_plain_list_and_application_only() {
+        let mut registry = HandlerRegistry::empty();
+        let handler = |req: JsonRpcRequest| async move {
+            JsonRpcResponse::success(req.id, serde_json::Value::Null)
+        };
+        for method in ["workbench.application", "workbench.list"] {
+            registry.register(method, handler);
+        }
+        for method in ["workbench.application", "workbench.list"] {
+            assert!(registry.application_queries_mounted());
+            let Some(RegisteredHandler::Plain(real)) = registry.handlers.remove(method) else {
+                panic!("expected plain handler")
+            };
+            assert!(!registry.application_queries_mounted());
+            registry
+                .handlers
+                .insert(method.into(), RegisteredHandler::Placeholder(real));
+            assert!(!registry.application_queries_mounted());
+            registry.register(method, handler);
+        }
     }
 
     #[test]

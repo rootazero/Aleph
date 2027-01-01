@@ -27,6 +27,7 @@ pub(in crate::commands::start) fn register_session_handlers(
         "workbench.list",
         "workbench.create",
         "workbench.get",
+        "workbench.application",
         "workbench.apply",
     ] {
         let sessions = Arc::clone(session_store);

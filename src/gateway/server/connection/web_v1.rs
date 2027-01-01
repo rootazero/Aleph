@@ -1076,6 +1076,8 @@ async fn serve(
                     && gateway.middleware_chain.research_queries_mounted(),
                 matches!(&binding, WebAuthority::Device(_))
                     && gateway.middleware_chain.design_review_methods_mounted(),
+                matches!(&binding, WebAuthority::Device(_))
+                    && gateway.middleware_chain.application_queries_mounted(),
                 false,
             ),
             false,
