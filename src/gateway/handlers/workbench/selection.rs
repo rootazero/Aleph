@@ -160,20 +160,20 @@ fn disclose_history(
     evidence: std::collections::HashSet<usize>,
     mut disclose: impl FnMut(usize, Selection),
 ) -> bool {
-    let mut remaining = crate::gateway::handlers::chat::MAX_HISTORY_FEEDBACK_BYTES;
+    let picks =
+        crate::gateway::handlers::chat::budgeted_feedback(feedback, |position, selection| {
+            let allowed = match selection.version {
+                1 | 3 => true,
+                2 => matches!(current, HistoryPin::Recovery(_)),
+                4 => evidence.contains(&position),
+                _ => false,
+            };
+            allowed && origin.admits_selection_source(selection)
+        });
     let mut disclosed = false;
-    for (position, (index, selection, bytes)) in feedback.into_iter().enumerate() {
-        let allowed = match selection.version {
-            1 | 3 => true,
-            2 => matches!(current, HistoryPin::Recovery(_)),
-            4 => evidence.contains(&position),
-            _ => false,
-        };
-        if allowed && origin.admits_selection_source(&selection) && bytes <= remaining {
-            remaining -= bytes;
-            disclose(index, selection);
-            disclosed = true;
-        }
+    for (index, selection, _) in picks {
+        disclose(index, selection);
+        disclosed = true;
     }
     disclosed
 }

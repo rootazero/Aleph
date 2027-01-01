@@ -32,9 +32,7 @@ pub(super) fn history_feedback(
     }
     let mut scratch = Vec::new();
     let mut picks = Vec::new();
-    // Bound pending research independently so stale sources cannot evict legacy rows.
-    let mut legacy = MAX_HISTORY_FEEDBACK_BYTES;
-    let mut research = MAX_HISTORY_FEEDBACK_BYTES;
+    // Removing the row on first use bounds candidates to one size-limited marker per page row.
     for record in events.iter().rev() {
         if rows.is_empty() {
             break;
@@ -82,14 +80,6 @@ pub(super) fn history_feedback(
             continue;
         }
         let bytes = writer.position() as usize + br#","workspace_feedback":"#.len();
-        let remaining = if raw.get("version").and_then(|v| v.as_u64()) == Some(4) {
-            &mut research
-        } else {
-            &mut legacy
-        };
-        let Some(left) = remaining.checked_sub(bytes) else {
-            continue;
-        };
         let Ok(selection) = Selection::deserialize(raw) else {
             continue;
         };
@@ -101,10 +91,27 @@ pub(super) fn history_feedback(
         {
             continue;
         }
-        *remaining = left;
         picks.push((index, selection, bytes));
     }
     picks
+}
+
+// Keep original positions for research matches. Only authorized rows consume wire bytes.
+pub(in crate::gateway::handlers) fn budgeted_feedback(
+    picks: Vec<(usize, Selection, usize)>,
+    allowed: impl Fn(usize, &Selection) -> bool,
+) -> impl Iterator<Item = (usize, Selection, usize)> {
+    let mut remaining = MAX_HISTORY_FEEDBACK_BYTES;
+    picks
+        .into_iter()
+        .enumerate()
+        .filter_map(move |(position, pick)| {
+            if !allowed(position, &pick.1) {
+                return None;
+            }
+            remaining = remaining.checked_sub(pick.2)?;
+            Some(pick)
+        })
 }
 
 #[cfg(test)]

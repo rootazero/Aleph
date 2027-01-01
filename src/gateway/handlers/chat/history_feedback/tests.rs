@@ -182,6 +182,7 @@ fn history_feedback_bounds_escaped_wire_bytes_newest_first() {
         .collect();
     let page: Vec<_> = (1..=20).map(|seq| row(seq, None)).collect();
     let picks = history_feedback(&events, &page, "alice", "s", "i", false);
+    let picks: Vec<_> = budgeted_feedback(picks, |_, _| true).collect();
     assert_eq!(picks[0].0, 19);
     let added = json!({"workspace_feedback":large["selection"]})
         .to_string()
@@ -203,17 +204,73 @@ fn stale_research_candidates_cannot_spend_the_legacy_page_budget() {
     events.extend((2..=64).map(|seq| event(seq, vec![stale.clone()], None)));
     let page: Vec<_> = (1..=64).map(|seq| row(seq, None)).collect();
     let picks = super::history_feedback(&events, &page, "alice", "s", "i", false, |_| true);
+    assert_eq!(picks.len(), page.len());
     assert_eq!(picks[0].0, 63);
-    assert!(picks.len() < page.len());
     assert_eq!(picks.last().unwrap().0, 0);
     assert!(picks.iter().map(|p| p.2).sum::<usize>() > MAX_HISTORY_FEEDBACK_BYTES);
-    assert!(
-        picks
-            .iter()
-            .filter(|p| p.1.version == 4)
-            .map(|p| p.2)
-            .sum::<usize>()
-            <= MAX_HISTORY_FEEDBACK_BYTES
+    let visible: Vec<_> = budgeted_feedback(picks, |_, pick| pick.version != 4).collect();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].0, 0);
+
+    let research = super::history_feedback(&events, &page, "alice", "s", "i", false, |pick| {
+        pick.version == 4
+    });
+    let bytes = research[0].2;
+    let oldest: Vec<_> = budgeted_feedback(research.clone(), |position, _| position == 62)
+        .map(|pick| pick.0)
+        .collect();
+    assert_eq!(oldest, [1]);
+    let visible: Vec<_> = budgeted_feedback(research, |_, _| true).collect();
+    assert_eq!(visible[0].0, 63);
+    assert_eq!(visible.len(), MAX_HISTORY_FEEDBACK_BYTES / bytes);
+    assert!(visible.len() < page.len());
+    assert!(visible.iter().map(|p| p.2).sum::<usize>() <= MAX_HISTORY_FEEDBACK_BYTES);
+}
+
+fn sized_marker(mut block: Value, bytes: usize) -> Value {
+    block["selection"]["items"][0]["key"]["id"] = json!("");
+    let overhead = json!({"workspace_feedback": block["selection"]})
+        .to_string()
+        .len()
+        - 1;
+    block["selection"]["items"][0]["key"]["id"] = json!("x".repeat(bytes - overhead));
+    block
+}
+
+#[test]
+fn live_research_leaves_room_for_smaller_older_feedback_after_skipping_a_large_row() {
+    let evidence = json!({"type":"workspace_feedback","selection":{"version":4,"items":[{
+        "key":{"session":"s","kind":"research","id":"study"},"revision":"7",
+        "session_instance":"i","component":"evidence","range":{"type":"evidence",
+        "run_id":"run","source_id":"source","digest":"b".repeat(64)}
+    }]}});
+    let mut events = vec![
+        event(1, vec![sized_marker(marker(), 300)], None),
+        event(2, vec![sized_marker(marker(), 1024)], None),
+    ];
+    // 15 * 17 KiB = 255 KiB, leaving 674 bytes after the newest evidence.
+    events.extend((3..=17).map(|seq| event(seq, vec![sized_marker(marker(), 17 * 1024)], None)));
+    events.push(event(18, vec![sized_marker(evidence, 350)], None));
+    let page: Vec<_> = (1..=18).map(|seq| row(seq, None)).collect();
+    let picks = super::history_feedback(&events, &page, "alice", "s", "i", false, |_| true);
+    assert_eq!(picks[0].2, 350);
+    assert_eq!(picks.last().unwrap().0, 0);
+    let visible: Vec<_> = budgeted_feedback(picks, |_, _| true).collect();
+    let expected: Vec<_> = (2..=17).rev().chain([0]).collect();
+    assert_eq!(
+        visible.iter().map(|pick| pick.0).collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(
+        visible.iter().map(|pick| pick.2).sum::<usize>(),
+        MAX_HISTORY_FEEDBACK_BYTES - 374
+    );
+    let legacy = history_feedback(&events, &page, "alice", "s", "i", false);
+    let legacy: Vec<_> = budgeted_feedback(legacy, |_, _| true).collect();
+    assert_eq!(legacy.last().unwrap().0, 1);
+    assert_eq!(
+        legacy.iter().map(|pick| pick.2).sum::<usize>(),
+        MAX_HISTORY_FEEDBACK_BYTES
     );
 }
 
