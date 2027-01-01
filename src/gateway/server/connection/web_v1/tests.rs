@@ -1353,6 +1353,107 @@ async fn call(
 }
 
 #[tokio::test]
+async fn research_selection_hello_requires_paired_web_authority() {
+    use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse};
+    use aleph_protocol::system_hello::Feature::*;
+    use serde_json::json;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_tungstenite::{client_async, tungstenite::client::IntoClientRequest};
+
+    let package = tempfile::tempdir().unwrap();
+    std::fs::write(package.path().join("index.html"), "NSH fixture").unwrap();
+    for paired in [false, true] {
+        let (mut gateway, _, manager) = fixture(paired);
+        gateway.config.panel_web_dir = Some(package.path().to_path_buf());
+        let handler =
+            |req: JsonRpcRequest| async move { JsonRpcResponse::success(req.id, json!({})) };
+        gateway.handlers_mut().register_engine_chat_send(handler);
+        for method in [
+            "chat.history",
+            "workbench.list",
+            "workbench.get",
+            "research.list",
+            "research.get",
+        ] {
+            gateway.handlers_mut().register(method, handler);
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = CancellationToken::new();
+        let app = gateway.network_router(gateway.build_shared_state(), stop.clone(), paired, addr);
+        let host = if paired {
+            "localhost:8443".to_owned()
+        } else {
+            addr.to_string()
+        };
+        let origin = format!("{}://{host}", if paired { "https" } else { "http" });
+        let mut request = format!("ws://{host}/v1/ws").into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert(header::ORIGIN, origin.parse().unwrap());
+        request.headers_mut().insert(
+            header::SEC_WEBSOCKET_PROTOCOL,
+            super::SUBPROTOCOL.parse().unwrap(),
+        );
+        if paired {
+            let ticket = manager
+                .create_bootstrap_ticket(None, Some("member-fixture"))
+                .unwrap();
+            let response = exchange(
+                app.clone(),
+                Some(&origin),
+                json!({"bootstrap_ticket":ticket}),
+            )
+            .await;
+            let cookie = response.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap();
+            request
+                .headers_mut()
+                .insert(header::COOKIE, cookie.parse().unwrap());
+        }
+        let task = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let (mut socket, _) = client_async(request, TcpStream::connect(addr).await.unwrap())
+            .await
+            .unwrap();
+        let features = [
+            WorkspaceV1,
+            WorkspaceCatalogV1,
+            WorkspaceCatalogV2,
+            LiveEvents,
+            ChatTranscript,
+            WorkspaceDocumentV1,
+            WorkspaceSelectionV2,
+            WorkspaceSelectionV3,
+            WorkspaceSelectionV4,
+        ];
+        let hello = json!({"jsonrpc":"2.0","id":0,"method":"system.hello","params":{
+            "protocol":{"major":1,"minor":0},"client":{"name":"research","version":"1","platform":"test","ui_runtime":"test"},"features":features}});
+        let reply = call(&mut socket, hello).await;
+        stop.cancel();
+        task.abort();
+        let granted = reply["result"]["features"].as_array().unwrap();
+        for feature in features {
+            assert_eq!(
+                granted.contains(&json!(feature)),
+                paired || feature != WorkspaceSelectionV4,
+                "{reply}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn model_policy_web_v1_admin_only() {
     use serde_json::json;
     use tokio::net::{TcpListener, TcpStream};

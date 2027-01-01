@@ -1072,7 +1072,8 @@ async fn serve(
                 .and_then(|store| system_hello::subject_for(store, binding.user())),
             &super::mounted_v1_features(
                 gateway.middleware_chain.selection_methods_mounted(),
-                gateway.middleware_chain.research_queries_mounted(),
+                matches!(&binding, WebAuthority::Device(_))
+                    && gateway.middleware_chain.research_queries_mounted(),
                 matches!(&binding, WebAuthority::Device(_))
                     && gateway.middleware_chain.design_review_methods_mounted(),
                 false,
