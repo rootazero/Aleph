@@ -240,6 +240,28 @@ fn wire_round_trip_and_office_isolation() {
     // Only catalog references and published application snapshots may read simulations.
     let mut schema = serde_json::to_value(schemars::schema_for!(Command)).unwrap();
     use serde_json::json;
+    // Removing the allowed fields below is safe only if no pointer can alias them.
+    fn assert_direct_refs(value: &serde_json::Value) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                if let Some(reference) = fields.get("$ref") {
+                    let name = reference
+                        .as_str()
+                        .and_then(|path| path.strip_prefix("#/$defs/"))
+                        .unwrap_or_default();
+                    assert!(
+                        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                        "unexpected schema reference: {reference}"
+                    );
+                }
+                fields.values().for_each(assert_direct_refs);
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(assert_direct_refs),
+            _ => {}
+        }
+    }
+    assert_direct_refs(&schema);
     let mut publications = schema["oneOf"]
         .as_array_mut()
         .unwrap()
