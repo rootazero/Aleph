@@ -181,6 +181,8 @@ export function CatalogPanel(props: PanelProps) {
     return entry && entry.grant === grant() ? { session, instance: entry.instance } : null;
   };
   let request = 0;
+  // Keep the last authorized identity during manual refresh, without keeping the entry open.
+  let listedInstance: string | undefined;
   let revokedInstance: string | undefined;
   cleanup(() => { ++request; });
   async function list(owner = grant()) {
@@ -201,6 +203,7 @@ export function CatalogPanel(props: PanelProps) {
       keys.set(result.keys.filter(k => k.kind === "surface" && k.session === session));
       message.set(keys().length ? { key: "chat.panel.catalog_open", args: undefined } : { key: "chat.panel.catalog_start", args: undefined });
       if (owner && validApplicationInstance(instance) && (history === undefined || history === instance)) {
+        listedInstance = instance;
         directory.set({ grant: owner, instance });
       }
     } catch {
@@ -210,6 +213,7 @@ export function CatalogPanel(props: PanelProps) {
     }
   }
   function resetDirectory(owner: ReturnType<typeof grant>, id = props.id) {
+    listedInstance = undefined;
     application.set(null);
     keys.set([]);
     message.set({ key: "chat.panel.catalog_loading", args: undefined });
@@ -218,23 +222,21 @@ export function CatalogPanel(props: PanelProps) {
   }
   effect(() => {
     const owner = grant(), id = props.id;
-    untracked(() => resetDirectory(owner, id));
-  });
-  effect(() => {
-    const owner = context();
-    if (!browsing() || !owner) return;
-    return sdk.on("workbench.changed", ({ topic, data }) => {
+    const stop = owner ? sdk.on("workbench.changed", ({ topic, data }) => {
       const event = data as { kind?: string; session_key?: string; session_instance?: string };
       if (topic !== "workbench.changed" || event?.kind !== "application" || event.session_key !== session ||
-          !validApplicationInstance(event.session_instance) || context()?.instance !== owner.instance) return;
-      if (event.session_instance === owner.instance) {
-        update.update(value => value + 1);
+          !validApplicationInstance(event.session_instance) || grant() !== owner) return;
+      const instance = listedInstance ?? props.applicationSession()?.instance;
+      if (event.session_instance === instance) {
+        if (browsing() && context()) update.update(value => value + 1);
         return;
       }
-      // A replacement notification revokes the old instance. Only a fresh directory can authorize the next one.
-      revokedInstance = owner.instance;
-      resetDirectory(grant());
-    });
+      // Even the first directory read can predate a replacement. Never authorize from the event.
+      if (instance) revokedInstance = instance;
+      resetDirectory(owner);
+    }) : undefined;
+    untracked(() => resetDirectory(owner, id));
+    return stop;
   });
   return <If when={browsing() && context()} else={<Scroll scrollbar class="flex-1 min-h-0" onScroll={({ offset }) => { if (offset.y) props.interact?.(); }}><View class="gap-2 p-2">
     <If when={!props.id}><Text class="text-foreground">{resolveMessage(props.t, message())}</Text>

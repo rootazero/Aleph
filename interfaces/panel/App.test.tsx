@@ -31615,3 +31615,61 @@ test("catalog application replacement with no history instance uses fresh direct
   await app.waitFor("No applications available");
   expect(rpcParams(app, "workbench.application").map(p => p.instance)).toEqual(["one", "three"]);
 });
+
+for (const stage of ["initial list", "refresh", "forms", "first summary"]) test(`catalog application standalone replacement during ${stage}`, async () => {
+  const old = deferredReply<void>(), fresh = deferredReply<void>();
+  let instance = "one", lists = 0, returned = false;
+  const app = await openChat(applicationChat(true, {
+    "workbench.list": async () => {
+      const owner = instance;
+      ++lists;
+      if (owner === "three") await fresh.wait();
+      else if (stage === "initial list" || (stage === "refresh" && lists === 2)) {
+        await old.wait();
+        returned = true;
+      }
+      return { session_instance: owner, keys: [{ session: "s-1", kind: "surface", id: `form-${owner}` }] };
+    },
+    "workbench.application": async params => {
+      const owner = (params as { instance: string }).instance;
+      if (owner === "one") {
+        await old.wait();
+        returned = true;
+      }
+      return { session_instance: owner, items: [{ key: { session: "s-1", kind: "application", id: "loan" },
+        revision: "1", summary: `summary-${owner}`, runnable: true }] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  const notify = (session_instance: string, session_key = "s-1", kind = "application") =>
+    app.host.send("aleph.event", { topic: "workbench.changed", data: { kind, session_key, session_instance } });
+  await openChatView(app, "Forms");
+  if (stage !== "initial list") await app.waitFor("form-one");
+  if (stage === "refresh") await app.press("Refresh catalog");
+  if (stage === "first summary") await app.press("Simulated applications");
+  if (stage !== "forms") await app.waitUntil(old.hasStarted);
+  await notify("two", "other");
+  await notify("two", "s-1", "design_review");
+  if (stage === "forms" || stage === "refresh") {
+    await notify("one");
+    expect(app.shows("form-one")).toBe(true);
+  }
+  const prior = stage === "refresh" ? 2 : 1;
+  expect(lists).toBe(prior);
+  instance = "three";
+  await notify("two");
+  expect(fresh.hasStarted()).toBe(true);
+  expect(app.shows("form-one")).toBe(false);
+  expect(app.shows("Simulated applications")).toBe(false);
+  old.resolve();
+  if (stage !== "forms") await app.waitUntil(() => returned);
+  await notify("two", "other");
+  expect(app.shows("form-one")).toBe(false);
+  expect(app.shows("summary-one")).toBe(false);
+  fresh.resolve();
+  await app.waitFor("form-three");
+  expect(lists).toBe(prior + 1);
+  expect(rpcParams(app, "workbench.application")).toHaveLength(stage === "first summary" ? 1 : 0);
+  await app.press("Simulated applications");
+  await app.waitFor("summary-three");
+  expect(rpcParams(app, "workbench.application").map(p => p.instance)).toEqual(stage === "first summary" ? ["one", "three"] : ["three"]);
+});
