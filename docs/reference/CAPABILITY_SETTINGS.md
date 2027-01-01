@@ -28,6 +28,8 @@ Shared NSH Settings → Network uses `gateway:network`, backed by Runtime Resour
 
 [结构化回答](INTELLIGENT_UI_ANSWERS.md)沿用工作台能力。`workspace_catalog_v1` 和 `workspace_catalog_v2` 同时获准才支持 v2。协商只表明客户端能解释内容，`workspace_document` 的 `present_answer` 仍由 Core 按当前轮授权，消息内试算无成果写权限。
 
+[模拟应用](INTELLIGENT_UI_APPLICATIONS.md#发布与查询)由 Core 按连接、会话实例和模拟来源复核。摘要授权不提供执行权限。
+
 [比较方案与选区反馈](INTELLIGENT_UI_WORKSPACE.md#目录与发送边界)依赖当前连接和各来源的实际授权。能打开设计稿不等于可创建评审。段落和模拟行情分别检查文档、交易与时间范围权限。研究证据另需 [Core 复核可引用资格](INTELLIGENT_UI_WORKSPACE.md#研究证据)，重授后重新读取来源并选择。
 
 [从回答进入表格](INTELLIGENT_UI_ANSWERS.md#从回答进入表格)沿用工作台的表格权限。打开已有成果、另存和修改各由 Core 校验。选区回传还须有当前主体在该会话实例的有效读取授权。Core 在交给模型前重新读取指定修订的范围，任一项失效即拒绝整批。撤权后不再显示受限的选区注记，恢复权限也不能沿用已失效的发送凭据。

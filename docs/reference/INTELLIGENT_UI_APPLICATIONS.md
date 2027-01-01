@@ -1,0 +1,39 @@
+# 模拟应用的发布与只读查看
+
+截至 `9e32220983`，M0 至 M5 均未整体验收。当前实现可发布版本和查看获准摘要。**本机和远程都不能在产品中运行应用。** 没有应用删除、草稿、配置另存或确认执行入口。以下操作按当前源码和分项测试说明，正式双端验收仍按[路线图](../superpowers/plans/2026-12-29-intelligent-ui-roadmap.md)与[隔离应用计划](../superpowers/plans/2026-12-26-adaptive-workspace-03-apps.md)执行。
+
+## 查看已发布的版本
+
+以下以标识为 `loan` 的应用和第 1 版为例。
+
+1. 在原会话点“打开” → “表单”，在“表单与仪表盘”目录点“模拟应用”。[目录](../../interfaces/panel/modules/chat/CatalogView.tsx)在你选择后才读取摘要。点“查看 loan”选中应用，用“更多应用”翻页。“暂无可用应用”表示本次没有可显示的应用。
+2. [只读摘要](../../interfaces/panel/modules/chat/ApplicationView.tsx)显示版本和说明。本机提示“只读 · 运行环境不可用”，远程提示“远程连接只读”。在“版本历史”点“查看版本 1”，用“更早版本”翻页。选旧版不会改写最新版。点“返回目录”可回到原有表单。
+3. 再点“打开”，[菜单前部](../../interfaces/panel/modules/chat/Workbench.tsx)的最近项按“loan · 版本 1”列出。选择后复核原会话实例和该版权限。固定只影响布局。若提示“此版本已失效或不可访问”，失效的版本从最近项移除，其他有效版本仍可选。要看当前版，请回目录重新选择。读取出错时可重试，切到别处后迟到的响应不会把你带回去。
+4. 发布成功后点“查看模拟应用 · 原版本 1”。回看旧消息时点“查看成果”，Panel 按轮次和调用标识重新读取完整成功回执。回执必须能绑定原实例和确切版本。同名会话重建、输出缺失或截断、冲突、撤权时可能没有入口或无法打开，不会自动改看最新版。
+
+[历史回执](../../interfaces/panel/modules/chat/workspaceReferences.ts)的冲突保护适用于工作台历史成果。已到达的冲突地址拒绝到当前历史窗口重置，即使实时缓存已淘汰该项也不解除。对先发现冲突、历史消息还没到的地址，[聊天窗口](../../interfaces/panel/modules/Chat.tsx)最多暂存 200 对轮次和调用标识。再溢出时，将最早待处理地址所属的整轮列入拒绝集合，连同轮其他调用也可能不可用。已拒绝 200 轮后若再次需要腾出地址，则拒绝当前窗口全部历史成果恢复，直到窗口请求重置并清空记录。这不会删除版本，也不封锁独立的目录查询。
+
+## 发布与查询
+
+- 请助手在获准的实时主轮次发布。模型通过 [workspace_document](../../src/builtin_tools/workbench.rs) 使用 `publish_application`，提交 `key`（`session`、`kind: "application"`、`id`）、`request_id`、十进制字符串 `base_revision` 和 [bundle](../../shared/protocol/src/workbench/application.rs)。入口为 `index.html`，只收声明的 HTML、CSS、JavaScript 文本，最多 64 个文件，解码后合计至多 2 MiB。摘要至多 2048 字节，输入至多 32 项，来源至多 8 个，限显式选列的 `simulation` 只读快照。
+- [Core](../../src/gateway/handlers/workbench.rs) 从原轮次取得项目、会话实例和有效连接的目录授权，核对会话控制权和来源，在提交事务内复核。切换模式无法授予权限。[存储](../../src/workbench/store/application.rs)按项目、会话、实例、应用分开追加不可变版本。新建以 `"0"` 为基版，更新必须匹配实际头版本，过期则冲突。相同请求重放仍要授权，只返回原 `key`、`revision`、`request_id` 和 `session_instance`。
+- 新写入才发 `workbench.changed`，仅带 `kind: "application"`、`session_key`、`session_instance`。入队和写出复核资格，收到提示后重新查询。通知不带应用标识、版本、摘要或包，也不能为新实例授权。
+- 从 `workbench.list` 获取 `session_instance`。[workbench.application](../../src/gateway/handlers/workbench/application.rs) 每次按 `session` 和 `instance` 重新核权，只有两个读取动作。`summary` 不带键时按标识升序列实际头，续页传 `after`。带 `key` 和 `revision` 时精确读一版。`versions` 带 `key` 按修订倒序读取，续页传 `before`。每页最多 16 条可见摘要。若实际头的来源失效，目录不把仍可访问的旧版提升为头。
+
+## 连接与内容边界
+
+Desktop IPC、设备远程与 Gateway Web 使用[握手](../../shared/protocol/src/system_hello.rs)。服务须挂载列表和应用方法，本机所有者或已认证设备需与服务端协商 `workspace_v1`、`workspace_catalog_v1`、`workspace_catalog_v2`、`live_events` 和 `workspace_apps_v1`。仍需当前连接、会话实例及来源有效。旧端缺扩展、断连或授权失效时不提供应用入口，原有表单和文档按各自权限工作。
+
+普通工具的列表和读写、普通工作台列表及广播不提供应用包，专用查询也只给摘要。[工具追踪](../../src/gateway/trace_protocol.rs)对 `workspace_document` 的发布参数只显示动作，带包却无法确认动作时隐藏参数。范围包括实时开始、完成和旧记录读取投影，不清除原始执行参数或历史数据库。旧服务 `e179e846e83f` 曾在发布被拒后仍向四条连接的追踪发送包，修复分项检查不能代替新服务四连接复验。
+
+## 样本与执行资格
+
+[提供程序](../../crates/aleph-browser-provider/src/application.rs)的正式启动返回 `Unsupported`。[运行契约](../../crates/aleph-browser-provider-ipc/src/application.rs)要求同时保证隔离、禁网、限额和可终止。初始预算为单实例 256 MiB、启动 5 秒、无响应 2 秒。摘要协商、受控 RPC、浏览器画面和编译成功都无法证明这些保证。
+
+- `342092575d` 在 macOS Chrome 159 与 Windows-test Chromium 145 独立无头加载[均线样本](../../qa/workbench/fixtures/strategy/index.html)。两端分别核对中英文两种尺寸共 12 个键盘、切图及拖动状态，另测 12 次非法输入和 6 次边界值。Mac 进程树 `phys_footprint` 为 272.74、282.74 MiB，Windows 独占驻留量（USS）为 123.99、146.03 MiB。
+- [受管 Chromium 探针](../../crates/aleph-browser-provider/src/application/tests/managed_strategy.rs) `754270e001` 配[外部监督](../../qa/workbench/app_runtime.py)检查曲线变化、暂停后计数恢复、模拟卡顿停止和已发现后代回收。macOS 用 `19c3033439` 监督，`mac271f/g` 的物理内存占用 `phys_footprint` 峰值下界为 356.72、352.53 MiB，均超过预算，前者有进程全程缺样。页面仍隐藏时计数恢复不能证明可见帧恢复。
+- Windows-test 两次读取 USS 遭拒。`82bff67504` 监督同版探针，`win271f/g` 改测进程私有提交量，峰值下界为 175.76、185.79 MiB，各有一次退出时枚举缺样。提交量包含未驻留的私有提交内存，不能替代 USS 或与 Mac 物理占用横比。探针退出 0，监督退出 2，资格仍为 `unsupported`。
+
+两端均未证明完整后代回收、系统禁网、硬限额和正式超时策略。`419f94eaf2` → `fd12e35dda` 用替身连接测 360 组摘要读取，偏差由 58 降至 0。`d4917d9d05` 在 Windows-test 通过 53 项协议和 648 项 Core 筛选测试，包含修正的模拟来源断言。以上均未完成正式产品双端实机执行验证。
+
+复核时先按[测试环境说明](../../qa/workbench/MACOS.md)准备 Python 依赖。在仓库根目录运行 `python3 -m unittest discover -s qa/workbench -p test_app_runtime.py` 检查监督脚本，运行 `nsh test interfaces/panel/modules/chat/ApplicationView.test.tsx` 检查摘要交互。`981b547e21` 的 Web 源码和生成物各 4096 组、设备远程 2052 组协商检查中，各有 34 组获准查看应用。重放协商组合没有启动应用，旧端缺扩展也无需更改协议版本号。

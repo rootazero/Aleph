@@ -1,6 +1,6 @@
 # 专业工作空间的操作和验证
 
-截至 `aceba9cf71`，M0 至 M4 均未验收，上游没有合格交接，M5 仍在预研。以下为分项结果。切换[模式](../../src/config/types/policies/session_mode.rs)保存后续轮次偏好。实际入口取决于当前会话、项目、连接授权和已有来源。
+截至 `9e32220983`，M0 至 M5 均未整体验收。M5 已接入[模拟应用发布和只读查看](INTELLIGENT_UI_APPLICATIONS.md)，正式运行仍不可用。以下为专业工作空间的分项结果。切换[模式](../../src/config/types/policies/session_mode.rs)保存后续轮次偏好。实际入口取决于当前会话、项目、连接授权和已有来源。
 
 ## 切换与恢复
 
