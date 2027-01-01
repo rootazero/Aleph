@@ -58,6 +58,25 @@ pub(super) fn setup() -> (TempDir, Store) {
 }
 
 #[test]
+fn application_keys_stay_out_of_ordinary_documents() {
+    let (_dir, mut store) = setup();
+    let app = ResourceKey {
+        kind: ResourceKind::Application,
+        ..key()
+    };
+    let mut doc = document();
+    doc.key = app.clone();
+    assert!(store.create(&access(), doc, "app").is_err());
+    store.db.execute(
+        "INSERT INTO documents(session,scope,resource,document) SELECT session,scope,?,document FROM documents",
+        [serde_json::to_string(&app).unwrap()],
+    ).unwrap();
+    assert_eq!(store.list(&access()).unwrap(), vec![key()]);
+    assert!(store.get(&access(), &app).is_err());
+    assert!(store.receipt(&access(), &app, "new").is_err());
+}
+
+#[test]
 fn same_base_one_commit() {
     let (dir, store) = setup();
     let barrier = Arc::new(Barrier::new(2));

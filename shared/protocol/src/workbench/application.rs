@@ -27,27 +27,52 @@ workbench_object! {
     }
 }
 
+workbench_object! {
+    pub struct AppVersion {
+        #[serde(deserialize_with = "deserialize_application_key")]
+        pub key: ResourceKey,
+        pub revision: Revision,
+        pub parent: Option<Revision>,
+        pub bundle: AppBundle,
+        #[serde(deserialize_with = "deserialize_config")]
+        pub config: BTreeMap<String, String>,
+    }
+}
+
 fn deserialize_assets<'de, D: Deserializer<'de>>(
     d: D,
 ) -> Result<BTreeMap<String, Asset>, D::Error> {
-    struct Assets;
-    impl<'de> de::Visitor<'de> for Assets {
-        type Value = BTreeMap<String, Asset>;
+    unique_map(d, MAX_FILES)
+}
+
+fn deserialize_config<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    unique_map(d, MAX_INPUTS)
+}
+
+fn unique_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+    limit: usize,
+) -> Result<BTreeMap<String, T>, D::Error> {
+    struct Entries<T>(usize, std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> de::Visitor<'de> for Entries<T> {
+        type Value = BTreeMap<String, T>;
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("an object of unique asset paths")
+            f.write_str("an object with unique keys")
         }
         fn visit_map<M: de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-            let mut assets = BTreeMap::new();
-            while let Some(path) = map.next_key::<String>()? {
-                if assets.contains_key(&path) || assets.len() >= MAX_FILES {
-                    return Err(de::Error::custom("duplicate path or too many assets"));
+            let mut entries = BTreeMap::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if entries.contains_key(&key) || entries.len() >= self.0 {
+                    return Err(de::Error::custom("duplicate key or too many entries"));
                 }
-                assets.insert(path, map.next_value()?);
+                entries.insert(key, map.next_value()?);
             }
-            Ok(assets)
+            Ok(entries)
         }
     }
-    d.deserialize_map(Assets)
+    d.deserialize_map(Entries(limit, std::marker::PhantomData))
 }
 
 workbench_object! {
@@ -161,14 +186,25 @@ impl TryFrom<String> for OutputKind {
 
 workbench_object! {
     pub struct SnapshotRef {
-        #[serde(deserialize_with = "deserialize_key")]
+        #[serde(deserialize_with = "deserialize_simulation_key")]
         pub key: ResourceKey,
         pub revision: Revision,
         pub fields: Vec<String>,
     }
 }
 
-fn deserialize_key<'de, D: Deserializer<'de>>(d: D) -> Result<ResourceKey, D::Error> {
+fn deserialize_application_key<'de, D: Deserializer<'de>>(d: D) -> Result<ResourceKey, D::Error> {
+    typed_key(d, ResourceKind::Application)
+}
+
+fn deserialize_simulation_key<'de, D: Deserializer<'de>>(d: D) -> Result<ResourceKey, D::Error> {
+    typed_key(d, ResourceKind::Simulation)
+}
+
+fn typed_key<'de, D: Deserializer<'de>>(
+    d: D,
+    expected: ResourceKind,
+) -> Result<ResourceKey, D::Error> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Key {
@@ -177,12 +213,15 @@ fn deserialize_key<'de, D: Deserializer<'de>>(d: D) -> Result<ResourceKey, D::Er
         id: String,
     }
     let Object(Key { session, kind, id }) = Object::<Key>::deserialize(d)?;
-    if kind != "simulation" {
-        return Err(de::Error::custom("expected simulation key"));
+    if !matches!(
+        (expected, kind.as_str()),
+        (ResourceKind::Simulation, "simulation") | (ResourceKind::Application, "application")
+    ) {
+        return Err(de::Error::custom("unexpected resource kind"));
     }
     Ok(ResourceKey {
         session,
-        kind: ResourceKind::Simulation,
+        kind: expected,
         id,
     })
 }
@@ -281,6 +320,22 @@ pub fn validate_bundle(bundle: &AppBundle) -> Checked<()> {
         }
     }
     Ok(())
+}
+
+/// Core checks ownership and whether the referenced parent exists.
+pub fn validate_version(version: &AppVersion) -> Checked<()> {
+    if version.key.kind != ResourceKind::Application
+        || !valid_name(&version.key.session)
+        || !valid_name(&version.key.id)
+    {
+        return Err("invalid application key");
+    }
+    match (version.revision.0, version.parent) {
+        (1, None) => {}
+        (revision, Some(Revision(parent))) if parent > 0 && parent < revision => {}
+        _ => return Err("invalid application history"),
+    }
+    validate_config(&version.bundle, &version.config)
 }
 
 /// Omitted inputs retain their declared defaults.

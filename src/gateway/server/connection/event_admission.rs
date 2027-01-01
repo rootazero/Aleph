@@ -344,6 +344,7 @@ async fn admit_with_presentation(
                             .and_then(|v| u32::try_from(v).ok())
                             .is_some_and(|v| access.allows(v))
                     }
+                    Some("application") => false,
                     Some("simulation") => trade || remote.contains(&Feature::WorkspaceTradeV1),
                     Some("document") => documents || remote.contains(&Feature::WorkspaceDocumentV1),
                     _ => true,
@@ -1906,6 +1907,12 @@ mod tests {
                 ),
                 negotiated
             );
+            let mut application = frame.clone();
+            application["data"]["kind"] = json!("application");
+            assert!(!matches!(
+                feed.admit(&fixture.ctx, Ok(application.to_string())).await,
+                Some(V1Event::Send(_))
+            ));
             let mut surface = frame.clone();
             surface["data"]["kind"] = json!("surface");
             assert!(!matches!(
@@ -1927,7 +1934,7 @@ mod tests {
             admit(&fixture, "alice", &frame).await,
             EventVerdict::Send(_)
         ));
-        for kind in ["document", "simulation", "surface"] {
+        for kind in ["document", "simulation", "surface", "application"] {
             let mut restricted = frame.clone();
             restricted["data"]["kind"] = json!(kind);
             assert_eq!(

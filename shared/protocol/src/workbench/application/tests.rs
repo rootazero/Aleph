@@ -295,3 +295,92 @@ fn raw_wire_requires_utf8_and_preserves_the_strategy() {
     wire[start] = 0xff;
     assert!(serde_json::from_slice::<AppBundle>(&wire).is_err());
 }
+
+fn version() -> Value {
+    json!({"key":{"session":"session:1","kind":"application","id":"app-1"},
+        "revision":"1","parent":null,"bundle":sample(),"config":{"period":"3"}})
+}
+
+#[test]
+fn application_version_round_trip_and_legacy_schema() {
+    let first: AppVersion = serde_json::from_value(version()).unwrap();
+    validate_version(&first).unwrap();
+    assert_eq!(first.key.kind, ResourceKind::Application);
+    assert_eq!(serde_json::to_value(&first).unwrap(), version());
+    let mut fork = first.clone();
+    fork.parent = Some(first.revision);
+    fork.revision = Revision(u64::MAX);
+    fork.config.insert("period".into(), "4".into());
+    validate_version(&fork).unwrap();
+    assert_eq!(
+        serde_json::from_str::<AppVersion>(&serde_json::to_string(&fork).unwrap()).unwrap(),
+        fork
+    );
+    let schema = serde_json::to_string(&schemars::schema_for!(ResourceKey)).unwrap();
+    assert!(schema.contains("document") && schema.contains("sheet"));
+    assert!(!schema.contains("simulation") && !schema.contains("application"));
+}
+
+#[test]
+fn application_version_checks_key_history_bundle_and_config() {
+    let mut value: AppVersion = serde_json::from_value(version()).unwrap();
+    for (revision, parent) in [
+        (0, None),
+        (1, Some(1)),
+        (2, None),
+        (2, Some(0)),
+        (2, Some(2)),
+        (2, Some(3)),
+    ] {
+        value.revision = Revision(revision);
+        value.parent = parent.map(Revision);
+        assert!(validate_version(&value).is_err());
+    }
+    value.parent = Some(Revision(1));
+    validate_version(&value).unwrap();
+    value.key.kind = ResourceKind::Document;
+    assert!(validate_version(&value).is_err());
+    for (path, invalid) in [
+        ("/key/session", json!(" ")),
+        ("/key/id", json!("x\n")),
+        ("/key/id", json!("x".repeat(257))),
+        ("/bundle/entry", json!("missing")),
+        ("/config/period", json!("11")),
+        ("/config", json!({"unknown":"false"})),
+    ] {
+        let mut wire = version();
+        *wire.pointer_mut(path).unwrap() = invalid;
+        assert!(
+            validate_version(&serde_json::from_value(wire).unwrap()).is_err(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn application_version_requires_unique_named_fields() {
+    let wire = version();
+    for replacement in [
+        r#""config":{"period":"2","period":"3"}"#,
+        r#""config":{},"config":{"period":"3"}"#,
+    ] {
+        let raw = wire
+            .to_string()
+            .replace(r#""config":{"period":"3"}"#, replacement);
+        assert!(serde_json::from_str::<AppVersion>(&raw).is_err());
+    }
+    for (path, invalid) in [
+        (
+            "",
+            json!([wire["key"], "1", null, sample(), wire["config"]]),
+        ),
+        ("/key", json!(["session:1", "application", "app-1"])),
+        ("/key/kind", json!({"application":null})),
+        ("/revision", json!("01")),
+        ("/config", json!([])),
+    ] {
+        let mut v = wire.clone();
+        *v.pointer_mut(path).unwrap() = invalid;
+        assert!(serde_json::from_value::<AppVersion>(v).is_err(), "{path}");
+    }
+}

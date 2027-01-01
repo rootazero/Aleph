@@ -742,7 +742,8 @@ impl Store {
                 AND json_type(document, '$.body.catalog_version')='integer'
                 AND json_extract(document, '$.body.kind')='surface'
                 THEN json_extract(document, '$.body.catalog_version') END
-             FROM documents WHERE session=? AND scope=? ORDER BY resource",
+             FROM documents WHERE session=? AND scope=?
+                AND json_extract(resource, '$.kind') IS NOT 'application' ORDER BY resource",
         )?;
         let mut rows = stmt.query(params![access.session, scope])?;
         let mut keys = Vec::new();

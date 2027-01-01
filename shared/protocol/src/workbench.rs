@@ -94,6 +94,8 @@ pub enum ResourceKind {
     Document,
     #[schemars(skip)]
     Simulation,
+    #[schemars(skip)]
+    Application,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
