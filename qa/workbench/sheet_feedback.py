@@ -119,6 +119,29 @@ def may_start_container_string(text, stop, decoded, last_close):
     return text[after] in ',]}'
 
 
+def decode_candidate(decoder, text, start, remaining):
+    # Decode at offset zero so JSONDecodeError never scans unrelated prose for
+    # line numbers. Most speculative container starts fail within a few characters.
+    size = 256 if text[start] == '"' else 32
+    while True:
+        window = text[start:start + size]
+        try:
+            data, length = decoder.raw_decode(window)
+            return data, start + length, remaining
+        except json.JSONDecodeError as error:
+            remaining -= len(window)
+            require(remaining >= 0, '额外数据解析次数过多')
+            # Truncation can report the opening quote, or the start of an
+            # incomplete escape, number or literal (the longest is -Infinity).
+            truncated = (error.msg.startswith('Unterminated string')
+                         or error.pos + len('-Infinity') >= len(window))
+            if start + len(window) == len(text) or not truncated:
+                return None, start, remaining
+            size *= 2
+        except RecursionError:
+            raise CheckFailed('额外数据嵌套过深') from None
+
+
 def check_extra_data(node):
     # Keep only fixture cells, so nested wrappers and object keys cannot split a row.
     cells = set()
@@ -148,24 +171,16 @@ def check_extra_data(node):
             # Rule out incomplete raw containers without searching the suffix per quote.
             obj_end, array_end = value.rfind('}'), value.rfind(']')
             last_close = {'{': obj_end, '[': array_end, ',': array_end, ':': obj_end}
-            failed_work = 0
+            remaining = 64 * len(value)
             for token in re.finditer(r'["\[{]', value):
                 start = token.start()
                 if start < end or (start < string_end and token.group() == '"'):
                     continue
                 attempts += 1
                 require(attempts <= 4096, '额外数据解析次数过多')
-                try:
-                    data, stop = decoder.raw_decode(value, start)
-                except json.JSONDecodeError as error:
-                    # JSONDecodeError scans the prefix for line and column as well.
-                    # An unterminated string reports its opening quote, not the end of input.
-                    stop = len(value) if error.msg.startswith('Unterminated string') else error.pos
-                    failed_work += stop + 1
-                    require(failed_work <= 64 * len(value), '额外数据解析次数过多')
+                data, stop, remaining = decode_candidate(decoder, value, start, remaining)
+                if data is None:
                     continue
-                except RecursionError:
-                    raise CheckFailed('额外数据嵌套过深') from None
                 # A closing quote in prose may also start a raw JSON key or value.
                 # Keep container starts visible when the preceding delimiter allows it.
                 if isinstance(data, str) and may_start_container_string(value, stop, data, last_close):

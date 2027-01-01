@@ -244,6 +244,29 @@ class SheetFeedbackTest(unittest.TestCase):
         with self.assertRaisesRegex(feedback.CheckFailed, '字段重复'):
             feedback.check_extra_data(r'"history: {"a\"b" :1,"a\"b":2}"')
 
+    def test_extra_data_keeps_adjacent_descriptions_before_independent_containers(self):
+        for opening, descriptions, suffix in (
+                ('{', (': edited', ': true', ': 123', ': null', ': false, edited'), ' {}'),
+                ('[', (',edited', ',123', ',true', '] edited'), ' []')):
+            for description in descriptions:
+                for prefix, separator in (('history: ', ' '), ('', ''), ('备注 ', '\n')):
+                    pair = json.dumps(prefix + opening, ensure_ascii=False) + separator + json.dumps(description)
+                    with self.subTest(pair=pair):
+                        feedback.check_extra_data(pair * 130 + suffix)
+        feedback.check_extra_data('"history: {" "edited"' * 1024 + ' {}')
+        feedback.check_extra_data('"history: {" "edited"' * 1300)
+        with self.assertRaisesRegex(feedback.CheckFailed, '字段重复'):
+            feedback.check_extra_data('"history: {" ": edited"' * 130 + ' {"x":1,"x":2}')
+
+    def test_extra_data_decodes_across_window_boundaries(self):
+        for size in (32, 256, 1024):
+            for token in ('true', 'false', 'null', '1.2e-3', r'"\u0061"', '"' + 'x' * 2048 + '"'):
+                for offset in range(1, 7):
+                    text = '{"x":'.ljust(size - offset) + token + ',"x":0}'
+                    with self.subTest(size=size, token=token[:10], offset=offset), self.assertRaisesRegex(
+                            feedback.CheckFailed, '字段重复'):
+                        feedback.check_extra_data('note: ' + text)
+
     def test_extra_data_counts_error_prefix_work_without_charging_valid_strings(self):
         feedback.check_extra_data('"edited""history: data"' * 2048)
         feedback.check_extra_data('"history: {draft}" "edited"' * 1024)
