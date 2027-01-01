@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -39,10 +40,41 @@ class RuntimeTest(unittest.TestCase):
             ('cleanup', 805000, dict(stop_verified=True, workspace_removed=True)),
         ]:
             self.rows.append(dict(event=event, elapsed_us=stamp, data=data))
+        for name in ['before', 'after']:
+            image = Image.new('RGB', (300, 200), 'white')
+            draw = ImageDraw.Draw(image)
+            draw.line([(15, 135), (105, 121), (195, 107), (285, 65)], '#146ac2', width=3)
+            if name == 'before':
+                for x in range(195, 285, 15):
+                    y = 121 - (x - 195) * 23 / 90
+                    draw.line((x, y, x + 10, y - 3), '#6e56cf', width=3)
+            else:
+                draw.ellipse((281, 103, 289, 111), fill='#6e56cf')
+            image.save(self.out / (name + '.png'))
+
+    def test_unrelated_lines_are_not_a_strategy(self):
         for name, y in [('before', 100), ('after', 115)]:
             image = Image.new('RGB', (300, 200), 'white')
             ImageDraw.Draw(image).line((100, y, 220, y), '#6e56cf', width=3)
             image.save(self.out / (name + '.png'))
+
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_reversed_or_missing_strategy_frames(self):
+        before, after = self.out / 'before.png', self.out / 'after.png'
+        first, second = before.read_bytes(), after.read_bytes()
+        before.write_bytes(second)
+        after.write_bytes(first)
+        with self.assertRaises(ValueError):
+            self.check()
+        before.write_bytes(first)
+        after.write_bytes(second)
+        with Image.open(before) as image:
+            ImageDraw.Draw(image).rectangle((180, 92, 299, 135), fill='white')
+            image.save(before)
+        with self.assertRaises(ValueError):
+            self.check()
 
     def check(self):
         return runtime.validate(self.out, self.rows, 8, {9}, 900000)
@@ -171,3 +203,68 @@ class RuntimeTest(unittest.TestCase):
             report = runtime.supervise([sys.executable, '-c', 'import time;time.sleep(1)'], self.out)
         self.assertIn('broken counter', str(report['errors']))
         self.assertEqual(report['sample_gaps'], [])
+
+    def test_transient_idle_during_exit_does_not_kill_root(self):
+        code = ("import subprocess,sys,time;subprocess.run([sys.executable,'-c',"
+                "'import time;time.sleep(.35)']);time.sleep(.25)")
+        original = runtime.sample
+        seen = []
+
+        def disappearing(process):
+            if not isinstance(process, runtime.psutil.Popen):
+                seen.append(process.pid)
+                if len(seen) == 3:
+                    process.wait(timeout=1)
+                    raise runtime.psutil.NoSuchProcess(process.pid)
+            return original(process)
+
+        with patch.object(runtime, 'sample', disappearing), patch.object(runtime, 'state', return_value='idle'):
+            report = runtime.supervise([sys.executable, '-c', code], self.out, timeout=2)
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(report['sample_gaps'][0]['status'], 'idle')
+        self.assertEqual(report['returncode'], 0)
+        self.assertEqual(report['before_cleanup'], [])
+
+    def test_blocked_sampling_cannot_extend_deadline(self):
+        def blocked(*args, **kwargs):
+            time.sleep(2)
+            return []
+
+        for name, target in [('sample', runtime), ('children', runtime.psutil.Process)]:
+            out = self.out / name
+            out.mkdir()
+            with self.subTest(name=name), patch.object(target, name, blocked):
+                start = time.monotonic()
+                report = runtime.supervise([sys.executable, '-c', 'import time;time.sleep(6)'], out, timeout=.2)
+                self.assertLess(time.monotonic() - start, 1.2)
+                self.assertTrue(report['timeout'])
+                self.assertFalse(report['survivors'])
+                self.assertTrue((out / 'end.json').is_file())
+
+    def test_failed_metric_preserves_immediate_evidence(self):
+        with patch.object(runtime, 'private_bytes', side_effect=runtime.psutil.AccessDenied()):
+            report = runtime.supervise([sys.executable, '-c', 'import time;time.sleep(3)'], self.out)
+        failure = report['sample_failure']
+        self.assertEqual(failure['created'], report['root']['created'])
+        self.assertEqual(failure['metric'], 'private_bytes')
+        self.assertTrue(failure['status'])
+        self.assertGreater(failure['elapsed_us'], 0)
+        self.assertTrue(report['errors'])
+
+    def test_transient_tree_lookup_is_retried(self):
+        code = ("import subprocess,sys;subprocess.run([sys.executable,'-c',"
+                "'import time;time.sleep(.4)'])")
+        original = runtime.psutil.Process.children
+        attempts = []
+
+        def children(process, recursive):
+            attempts.append(process.pid)
+            if len(attempts) == 1:
+                raise runtime.psutil.NoSuchProcess(process.pid)
+            return original(process, recursive)
+
+        with patch.object(runtime.psutil.Process, 'children', children):
+            report = runtime.supervise([sys.executable, '-c', code], self.out, timeout=2)
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(report['sample_gaps'][0]['metric'], 'children')
+        self.assertEqual(report['returncode'], 0)

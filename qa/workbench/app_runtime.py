@@ -2,13 +2,16 @@
 import argparse
 import ctypes
 import errno
+from itertools import groupby
 import json
 import os
 from pathlib import Path
 import platform
+import queue
 import re
 import subprocess
 import sys
+import threading
 import time
 
 import psutil
@@ -35,13 +38,43 @@ def curve_mask(path):
         require(image.format == 'PNG', 'expected PNG')
         image.verify()
     with Image.open(path) as image:
-        width, height = image.size
-        # Exclude the legend, heading, range input and footer of the strategy fixture.
-        chart = image.convert('RGBA').crop((0, height * 2 // 5, width, height * 7 // 10))
-        mask = Image.new('L', chart.size)
+        chart = image.convert('RGBA')
         pixels = getattr(chart, 'get_flattened_data', chart.getdata)()
-        mask.putdata([255 if pixel == (110, 86, 207, 255) else 0 for pixel in pixels])
-        require(mask.histogram()[255] >= 20, 'average curve missing')
+        blue = [(i % chart.width, i // chart.width) for i, pixel in enumerate(pixels)
+                if pixel == (20, 106, 194, 255)]
+        # The price trace spans more consecutive rows than the legend or focus ring.
+        rows = sorted({y for _, y in blue})
+        runs = [[y for _, y in group] for _, group in groupby(
+            enumerate(rows), lambda pair: pair[1] - pair[0])]
+        require(bool(runs), 'missing close prices')
+        plot = max(runs, key=len)
+        top, bottom = plot[0], plot[-1]
+        xs = [x for x, y in blue if top <= y <= bottom]
+        left, right = min(xs), max(xs)
+        width, height = right - left, bottom - top
+        require(width > chart.width / 2 and height > 10, 'missing price trace')
+        # Normalize against the fixed [1, 2, 3, 6] price range, independent of text and scale.
+        for slot, price in enumerate((1, 2, 3, 6)):
+            require(any(abs((x - left) / width - slot / 3) < .03 and
+                        abs((bottom - y) / height - (price - 1) / 5) < .07
+                        for x, y in blue), 'incorrect price trace')
+        mask = Image.new('L', chart.size)
+        points = []
+        for i, pixel in enumerate(pixels):
+            if pixel == (110, 86, 207, 255):
+                x, y = i % chart.width, i // chart.width
+                if top <= y <= bottom:
+                    mask.putpixel((x, y), 255)
+                    points.append(((x - left) / width, (bottom - y) / height))
+        require(len(points) >= 20, 'average curve missing')
+        if path.name == 'before.png':
+            # Period three rises from 2 to 11/3 across the last third.
+            require(all(.62 < x < 1.05 and abs(y - (x - 2/3 + .2)) < .07 for x, y in points)
+                    and all(any(abs(x - slot) < .05 for x, _ in points)
+                            for slot in (2/3, 5/6, 1)), 'incorrect three-period trace')
+        else:
+            require(all(abs(x - 1) < .05 and abs(y - .4) < .1 for x, y in points),
+                    'incorrect four-period point')
         return image.size, mask
 
 
@@ -112,9 +145,17 @@ def identity(process):
 
 
 def sample(process):
-    handles = process.num_handles() if sys.platform == 'win32' else process.num_fds()
-    row = dict(**identity(process), ppid=process.ppid(), handles_or_fds=handles,
-               private_bytes=private_bytes(process), rss=process.memory_info().rss)
+    row = identity(process)
+    handles = process.num_handles if sys.platform == 'win32' else process.num_fds
+    for metric, read in [('ppid', process.ppid),
+                         ('handles_or_fds', handles),
+                         ('private_bytes', lambda: private_bytes(process)),
+                         ('rss', lambda: process.memory_info().rss)]:
+        try:
+            row[metric] = read()
+        except Exception as exc:
+            exc.metric = metric
+            raise
     if not process.is_running():
         raise psutil.NoSuchProcess(process.pid)
     return row
@@ -133,6 +174,60 @@ def save(path, data):
     path.write_text(json.dumps(data, indent=2), encoding='utf-8')
 
 
+def collect_samples(root, started, stop, messages):
+    known = set()
+    pending = {}
+
+    def measure(process, metric, read):
+        key = (process, metric)
+        try:
+            result = read()
+        except Exception as exc:
+            now = time.monotonic()
+            evidence = dict(**identity(process), elapsed_us=int((now - started) * 1e6),
+                            metric=getattr(exc, 'metric', metric), error=repr(exc))
+            try:
+                status = state(process)
+            except psutil.Error as status_error:
+                evidence['status'] = repr(status_error)
+                messages.put(('failure', evidence))
+                return None
+            evidence['status'] = status
+            vanished = isinstance(exc, psutil.NoSuchProcess) or (
+                isinstance(exc, OSError) and exc.errno == errno.ESRCH)
+            # macOS can still report idle immediately after a failed exit-time read.
+            if vanished and (status in ('gone', psutil.STATUS_ZOMBIE) or
+                             now - pending.setdefault(key, now) < .15):
+                messages.put(('gap', evidence))
+            else:
+                messages.put(('failure', evidence))
+            return None
+        pending.pop(key, None)
+        return result
+
+    try:
+        while not stop.is_set():
+            tree = measure(root, 'children', lambda: root.children(recursive=True)) or []
+            messages.put(('tree', tree))
+            known.update(tree)
+            rows = []
+            for process in [root, *known]:
+                if stop.is_set():
+                    return
+                if not process.is_running():
+                    continue
+                row = measure(process, 'sample', lambda: sample(process))
+                if row is not None:
+                    rows.append((process, row))
+            messages.put(('rows', (int((time.monotonic() - started) * 1e6), rows)))
+            if stop.wait(.045):
+                return
+    except Exception as exc:
+        messages.put(('failure', dict(pid=root.pid, error=repr(exc), metric='collector')))
+    finally:
+        messages.put(('done', None))
+
+
 def supervise(command, out, timeout=32):
     errors = []
     report = dict(errors=errors, timeout=False, sample_gaps=[], peak_private_lower_bound=0,
@@ -144,42 +239,47 @@ def supervise(command, out, timeout=32):
         started = time.monotonic()
         root = psutil.Popen(command, stdout=log, stderr=subprocess.STDOUT,
                             env=dict(os.environ, ALEPH_APP_QA_OUT=str(out / 'probe')))
+        stop = threading.Event()
+        messages = queue.Queue()
+        # Never join a blocked OS metric call on the deadline or cleanup path.
+        worker = threading.Thread(target=collect_samples, args=(root, started, stop, messages),
+                                  daemon=True)
         try:
             report['root'] = identity(root)
-            while root.poll() is None:
-                if time.monotonic() - started >= timeout:
+            worker.start()
+            while True:
+                remaining = timeout - (time.monotonic() - started)
+                if remaining <= 0:
                     break
+                if root.poll() is not None:
+                    stop.set()
                 try:
-                    known.update(root.children(recursive=True))
-                except psutil.NoSuchProcess:
+                    kind, payload = messages.get(timeout=min(.045, remaining))
+                except queue.Empty:
+                    continue
+                if kind == 'done':
                     break
-                rows = []
-                for process in [root, *known]:
-                    if not process.is_running():
-                        continue
-                    try:
-                        row = sample(process)
-                        rows.append(row)
-                        measured.add(process)
-                        if row['ppid'] == root.pid:
-                            direct.add(process.pid)
-                    except (psutil.Error, OSError) as exc:
-                        status = state(process)
-                        vanished = isinstance(exc, psutil.NoSuchProcess) or (
-                            isinstance(exc, OSError) and exc.errno == errno.ESRCH)
-                        if not vanished or status not in ('gone', psutil.STATUS_ZOMBIE):
-                            raise RuntimeError(f'sample {process.pid}: {exc!r}') from exc
-                        report['sample_gaps'].append(dict(**identity(process), status=status,
-                            elapsed_us=int((time.monotonic() - started) * 1e6), error=repr(exc)))
-                total = sum(r['private_bytes'] for r in rows if r['pid'] != root.pid)
-                report['peak_private_lower_bound'] = max(report['peak_private_lower_bound'], total)
-                samples.write(json.dumps(dict(elapsed_us=int((time.monotonic() - started) * 1e6),
-                                              processes=rows)) + '\n')
-                samples.flush()
-                time.sleep(max(0, min(0.045, timeout - (time.monotonic() - started))))
+                if kind == 'tree':
+                    known.update(payload)
+                elif kind == 'failure':
+                    report['sample_failure'] = payload
+                    errors.append(f"sample {payload['pid']}: {payload['error']}")
+                    break
+                elif kind == 'gap':
+                    report['sample_gaps'].append(payload)
+                elif kind == 'rows':
+                    elapsed_us, batch = payload
+                    rows = [row for _, row in batch]
+                    measured.update(p for p, _ in batch)
+                    direct.update(r['pid'] for r in rows if r['ppid'] == root.pid)
+                    total = sum(r['private_bytes'] for r in rows if r['pid'] != root.pid)
+                    report['peak_private_lower_bound'] = max(report['peak_private_lower_bound'], total)
+                    samples.write(json.dumps(dict(elapsed_us=elapsed_us, processes=rows)) + '\n')
+                    samples.flush()
         except Exception as exc:
             errors.append(repr(exc))
         finally:
+            stop.set()
             report['duration_us'] = int((time.monotonic() - started) * 1e6)
             if report['duration_us'] >= timeout * 1e6:
                 report['timeout'] = True
@@ -188,11 +288,6 @@ def supervise(command, out, timeout=32):
             report['returncode'] = root.poll()
             if report['returncode'] != 0:
                 errors.append(f"probe return code {report['returncode']}")
-            if root.is_running():
-                try:
-                    known.update(root.children(recursive=True))
-                except psutil.Error as exc:
-                    errors.append(repr(exc))
             live = [p for p in [root, *known] if p.is_running()]
             report['observed_children'] = [identity(p) for p in known]
             if not direct or (known | {root}) - measured:
@@ -272,6 +367,7 @@ def main(argv=None):
                                'frozen ticks do not establish absence of hidden frames',
                                'zero denied requests does not establish network isolation',
                                'sampling gaps and short-lived descendants make resource totals lower bounds',
+                               'blocked sampling can hide descendants until the OS call returns',
                                'sampled descendants cannot establish containment or resource limits'])
     try:
         report['chrome'] = str(executable(os.environ['ALEPH_BROWSER_LIVE_CHROME_PATH']))
