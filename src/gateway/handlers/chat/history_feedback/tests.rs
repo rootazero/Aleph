@@ -198,18 +198,25 @@ fn history_feedback_filters_mixed_versions_before_disclosure() {
         "owner":{"session":"s","run":"run","message":"s:7","call":"call"},"path":"src/a.rs",
         "side":"after","version":"a".repeat(64),"start":2,"end":3}
     }]}});
+    let evidence = json!({"type":"workspace_feedback","selection":{"version":4,"items":[{
+        "key":{"session":"s","kind":"research","id":"study"},"revision":"7",
+        "session_instance":"i","component":"evidence","range":{"type":"evidence",
+        "run_id":"run","source_id":"source","digest":"b".repeat(64)}
+    }]}});
     let mut forged = lines.clone();
     forged["selection"]["items"][0]["values"] = json!(["secret"]);
     let events = [
         event(1, vec![marker()], None),
         event(2, vec![lines.clone()], None),
         event(3, vec![forged], None),
+        event(4, vec![evidence], None),
     ];
-    let page = [row(1, None), row(2, None), row(3, None)];
+    let page = [row(1, None), row(2, None), row(3, None), row(4, None)];
     for (versions, expected) in [
         (vec![1], vec![0]),
         (vec![2], vec![1]),
         (vec![1, 2], vec![1, 0]),
+        (vec![1, 2, 4], vec![1, 0]),
         (vec![], vec![]),
     ] {
         let picked = super::history_feedback(&events, &page, "alice", "s", "i", false, |v| {

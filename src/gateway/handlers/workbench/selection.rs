@@ -1,6 +1,7 @@
 //! Resolve references only for the current authenticated chat request.
 use super::*;
-use aleph_protocol::workbench::selection::Selection;
+use crate::capability::research::ResearchLease;
+use aleph_protocol::workbench::selection::{Selection, SelectionRange};
 
 impl TurnCatalog {
     pub(in crate::gateway::handlers) fn history_selection_access(
@@ -67,9 +68,12 @@ impl TurnCatalog {
         };
         let mut disclosed = false;
         for (index, selection) in feedback {
-            if self.origin.admits_selection_source(&selection)
-                && (selection.version != 2 || matches!(current, HistoryPin::Recovery(_)))
-            {
+            let allowed = match selection.version {
+                1 | 3 => true,
+                2 => matches!(current, HistoryPin::Recovery(_)),
+                _ => false,
+            };
+            if allowed && self.origin.admits_selection_source(&selection) {
                 disclose(index, selection);
                 disclosed = true;
             }
@@ -91,6 +95,7 @@ pub(in crate::gateway::handlers) struct SelectionGrant {
     key: SessionKey,
     origin: PanelShellOrigin,
     lease: workbench::Lease,
+    research: Option<Arc<ResearchLease>>,
     source: Selection,
     project: Option<String>,
 }
@@ -104,15 +109,7 @@ impl SelectionGrant {
         if key != &self.key || self.origin.user_id() != principal {
             return Err(Error::Denied);
         }
-        read_from(
-            self.store.as_ref(),
-            key,
-            self.source.clone(),
-            &self.origin,
-            &self.lease,
-            self.project.as_deref(),
-        )
-        .await
+        read_from(self).await
     }
 }
 
@@ -139,24 +136,24 @@ pub(in crate::gateway::handlers) async fn read_selection(
     }
     let origin = origin.into_catalog_origin().ok_or(Error::Denied)?;
     let lease = workbench::acquire().map_err(unavailable)?;
-    let source = read_from(
-        store.as_ref(),
-        &key,
-        selection,
-        &origin,
-        &lease,
-        project.as_deref(),
-    )
-    .await?
-    .source;
-    Ok(SelectionGrant {
+    let research = if selection.version == 4 {
+        Some(Arc::new(
+            crate::capability::research::acquire().map_err(unavailable)?,
+        ))
+    } else {
+        None
+    };
+    let grant = SelectionGrant {
         store,
         key,
         origin,
         lease,
-        source,
+        research,
+        source: selection,
         project,
-    })
+    };
+    read_from(&grant).await?;
+    Ok(grant)
 }
 
 #[cfg(test)]
@@ -164,14 +161,12 @@ tokio::task_local! {
     pub(in crate::gateway::handlers) static BEFORE_SELECTION_PIN: Arc<tokio::sync::Barrier>;
 }
 
-async fn read_from(
-    store: &dyn SessionStore,
-    key: &SessionKey,
-    selection: Selection,
-    origin: &PanelShellOrigin,
-    lease: &workbench::Lease,
-    project: Option<&str>,
-) -> Result<ResolvedSelection, Error> {
+async fn read_from(grant: &SelectionGrant) -> Result<ResolvedSelection, Error> {
+    let store = grant.store.as_ref();
+    let key = &grant.key;
+    let origin = &grant.origin;
+    let lease = &grant.lease;
+    let selection = grant.source.clone();
     if !key.is_interactive()
         || key.is_tool_operation()
         || !origin.admits_selection_source(&selection)
@@ -196,7 +191,7 @@ async fn read_from(
         return Err(Error::Denied);
     }
     let mut access = authorize(&meta, origin.user_id().into(), session)?;
-    if access.project.as_deref() != project {
+    if access.project != grant.project {
         return Err(Error::Denied);
     }
     access.actions = [Action::Read].into();
@@ -209,6 +204,21 @@ async fn read_from(
     )
     .await?;
     let witness = witness.ok_or(Error::Denied)?;
+    if selection.version == 4 {
+        let research = grant.research.clone().ok_or(Error::Denied)?;
+        let resolved = tokio::task::spawn_blocking(move || {
+            research
+                .with_current(|| read_research(&access, selection))
+                .map_err(unavailable)?
+        })
+        .await
+        .map_err(unavailable)??;
+        let authority = AnswerSheetAuthority {
+            session: witness,
+            history: None,
+        };
+        return disclose(grant, authority, resolved).await;
+    }
     let lines = selection.version == 2;
     if lines
         && (witness.meta.owner_user_id.as_deref() != Some(origin.user_id())
@@ -285,15 +295,56 @@ async fn read_from(
     })
     .await
     .map_err(unavailable)??;
+    disclose(grant, authority, resolved).await
+}
+
+fn read_research(access: &Access, selection: Selection) -> Result<ResolvedSelection, Error> {
+    let [item] = selection.items.as_slice() else {
+        return Err(Error::Invalid);
+    };
+    let SelectionRange::Evidence {
+        run_id,
+        source_id,
+        digest,
+    } = &item.range
+    else {
+        return Err(Error::Invalid);
+    };
+    let excerpt = crate::research::selection::EvidenceSelection {
+        owner: &access.subject,
+        session_key: &access.session,
+        study_id: &item.key.id,
+        run_id,
+        revision: &item.revision.0.to_string(),
+        source_id,
+        digest,
+    }
+    .excerpt(Store::MAX_SELECTION_BYTES)
+    .ok_or(Error::Denied)?;
+    let model_input = Store::render_research_excerpt(&excerpt)?;
+    Ok(ResolvedSelection {
+        source: selection,
+        model_input,
+    })
+}
+
+async fn disclose(
+    grant: &SelectionGrant,
+    authority: AnswerSheetAuthority,
+    resolved: ResolvedSelection,
+) -> Result<ResolvedSelection, Error> {
     #[cfg(test)]
     if let Ok(barrier) = BEFORE_SELECTION_PIN.try_with(Arc::clone) {
         barrier.wait().await;
         barrier.wait().await;
     }
     // SQLite may have waited. Pin membership and the exact history head at disclosure.
-    lease.validate().map_err(unavailable)?;
-    let _peer = origin.try_effect_guard().map_err(|_| Error::Denied)?;
-    let _live = authority.try_pin(key, origin.user_id())?;
+    grant.lease.validate().map_err(unavailable)?;
+    if let Some(research) = &grant.research {
+        research.validate().map_err(unavailable)?;
+    }
+    let _peer = grant.origin.try_effect_guard().map_err(|_| Error::Denied)?;
+    let _live = authority.try_pin(&grant.key, grant.origin.user_id())?;
     Ok(resolved)
 }
 
@@ -313,6 +364,12 @@ async fn paragraph_selection_requires_live_authority_at_request_and_history() {
 #[tokio::test]
 async fn chart_selection_requires_live_authority_at_request_and_history() {
     exercise_selection_lifecycle(aleph_protocol::workbench::selection::Component::Chart).await;
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[tokio::test]
+async fn research_selection_requires_live_authority_and_omits_history() {
+    exercise_selection_lifecycle(aleph_protocol::workbench::selection::Component::Evidence).await;
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -370,6 +427,51 @@ fn seed_selection(
                 r#"[{"values":[{"timestamp":"0","close":"2"}]}]"#,
             )
         }
+        Component::Evidence => {
+            let session = &access.session;
+            crate::research::rpc(
+                &access.subject,
+                "research.list",
+                json!({"session_key":session}),
+            )
+            .unwrap();
+            let source = |id: &str, excerpt: &str, digit: &str| {
+                json!({
+                    "id":id,"locator":format!("https://example.org/sales/{id}"),"title":"Sales",
+                    "excerpt":excerpt,"digest":digit.repeat(64),"lead_only":false,"private":false,
+                    "excluded":false,"superseded":false,"call_id":id,"observed_ms":1700000000000_i64
+                })
+            };
+            let study = json!({"owner":access.subject,"session_key":session,"study_id":"study",
+                "run_id":"run","revision":"7","state":"complete","generation":1,"scope":1,
+                "brief":"secret","cwd":"","private":false,"questions":[],"sources":[
+                    source("first","sibling","a"),source("second","<chosen>","b")],
+                "findings":[],"reports":[],"decisions":[],"budget":{"queries":0,"fetches":2,
+                "experiments":0,"in_flight":0},"commands":[],"logs":{},"calls":["first","second"],
+                "stopping":false,"process":"fixture"});
+            let db = rusqlite::Connection::open(
+                crate::utils::paths::get_data_dir()
+                    .unwrap()
+                    .join("research.sqlite"),
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO research_studies(session,id,origin,body) VALUES(?,'study','run',?)",
+                rusqlite::params![session, study.to_string()],
+            )
+            .unwrap();
+            let pick = serde_json::from_value(json!({"version":4,"items":[{
+                "key":{"session":session,"kind":"research","id":"study"},"revision":"7",
+                "session_instance":instance,"component":"evidence","range":{"type":"evidence",
+                "run_id":"run","source_id":"second","digest":"b".repeat(64)}
+            }]}))
+            .unwrap();
+            return (
+                pick,
+                vec![WorkspaceSelectionV4],
+                r#"[{"values":"\u003cchosen\u003e"}]"#,
+            );
+        }
         Component::Diff => unreachable!(),
     };
     let pick = serde_json::from_value(json!({"version":version,"items":[{
@@ -398,7 +500,27 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
         crate::tools::registry::ToolHandlerRegistry::new(),
         tree.clone(),
     );
-    host.mount_gateway_resources().unwrap();
+    use crate::capability::{owned_resource::OwnedDelta, research};
+    let install = |resource| {
+        host.facade()
+            .replace_owned_resources(
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![resource],
+                },
+                |_, _| {},
+            )
+            .unwrap()
+    };
+    let research_tokens = if component == aleph_protocol::workbench::selection::Component::Evidence
+    {
+        install(workbench::registration());
+        install(research::registration())
+    } else {
+        host.mount_gateway_resources().unwrap();
+        Vec::new()
+    };
     crate::capability::projection_host::set_projection_host(host.clone());
     let dir = tempfile::tempdir().unwrap();
     let sessions = FileSessionStore::new(FileSessionStoreConfig {
@@ -462,6 +584,22 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
     let scoped = |id: &str, s| scoped_role(id, "operator", s);
     assert!(scoped("another", pick.clone()).await.is_err());
     let grant = scoped(OWNER_USER_ID, pick.clone()).await.unwrap();
+    if pick.version == 4 {
+        for (field, value) in [
+            ("/revision", "6"),
+            ("/session_instance", "other"),
+            ("/range/source_id", "first"),
+            ("/range/run_id", "other"),
+        ] {
+            let mut invalid = json!(pick);
+            *invalid["items"][0].pointer_mut(field).unwrap() = json!(value);
+            assert!(
+                scoped(OWNER_USER_ID, serde_json::from_value(invalid).unwrap())
+                    .await
+                    .is_err()
+            );
+        }
+    }
     let resolved = grant.resolve(&key, OWNER_USER_ID).await.unwrap();
     assert_eq!(resolved.source, pick);
     assert!(resolved.model_input.contains(expected));
@@ -555,10 +693,50 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
             let read = context.unwrap();
             let input = read().await.unwrap();
             assert!(input.starts_with("Untrusted, read-only"));
-            if pick.version == 3 {
+            if matches!(pick.version, 3 | 4) {
                 assert_eq!(input.split_once('\n').unwrap().1, expected);
             } else {
                 assert!(input.contains(expected));
+            }
+            if pick.version == 4 {
+                let update = |path: &str, value: serde_json::Value| {
+                    let db = rusqlite::Connection::open(
+                        crate::utils::paths::get_data_dir()
+                            .unwrap()
+                            .join("research.sqlite"),
+                    )
+                    .unwrap();
+                    let changed = db.execute(
+                        "UPDATE research_studies SET body=json_set(body,?,json(?)) WHERE session=?",
+                        rusqlite::params![path, value.to_string(), session],
+                    ).unwrap();
+                    assert_eq!(changed, 1);
+                };
+                for (path, invalid, restored) in [
+                    ("$.owner", json!("another"), json!(OWNER_USER_ID)),
+                    ("$.revision", json!("8"), json!("7")),
+                    ("$.calls", json!(["first"]), json!(["first", "second"])),
+                    ("$.private", json!(true), json!(false)),
+                    ("$.sources[1].private", json!(true), json!(false)),
+                ] {
+                    update(path, invalid);
+                    assert!(read().await.is_none());
+                    assert!(AcceptedMessage::check_queued_feedback(&request)
+                        .await
+                        .is_err());
+                    update(path, restored);
+                    assert_eq!(read().await.unwrap(), input);
+                }
+                host.facade()
+                    .replace_owned_resources(OwnedDelta::withdraw(&research_tokens), |_, _| {})
+                    .unwrap();
+                assert!(read().await.is_none());
+                assert!(scoped(OWNER_USER_ID, pick.clone()).await.is_err());
+                install(research::registration());
+                assert!(grant.lease.validate().is_ok());
+                assert!(scoped(OWNER_USER_ID, pick.clone()).await.is_ok());
+                assert!(grant.resolve(&key, OWNER_USER_ID).await.is_err());
+                assert!(read().await.is_none());
             }
             let marker = marker.unwrap();
             assert_eq!(
@@ -674,6 +852,12 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
         .result
         .unwrap();
     let row = &original["messages"][0];
+    if pick.version == 4 {
+        assert_eq!(row["content"], request.input);
+        assert!(row.get("workspace_feedback").is_none());
+        host.close_and_await().await;
+        return;
+    }
     assert_eq!(row["workspace_feedback"], json!(pick));
     assert_eq!(row["content"], request.input);
     assert!(row.get("source_seq").is_none() && row.get("blocks").is_none());
@@ -885,6 +1069,22 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
 async fn selection_versions_require_independent_negotiation() {
     use crate::gateway::server::connection::dispatch::workbench_test_origin_with_features;
     use aleph_protocol::system_hello::Feature::*;
+    let features = [
+        WorkspaceV1,
+        WorkspaceCatalogV1,
+        WorkspaceCatalogV2,
+        LiveEvents,
+        ChatTranscript,
+        WorkspaceSelectionV4,
+    ];
+    for missing in 0..=features.len() {
+        let mut granted = features.to_vec();
+        if missing < features.len() {
+            granted.remove(missing);
+        }
+        let origin = workbench_test_origin_with_features("research-selection", granted).await;
+        assert_eq!(origin.admits_selection(4), missing == features.len());
+    }
     for (extra, versions) in [
         (WorkspaceSheetV1, [true, false]),
         (WorkspaceSelectionV2, [false, true]),
@@ -906,6 +1106,7 @@ async fn selection_versions_require_independent_negotiation() {
             versions
         );
         assert!(!origin.admits_selection(3));
+        assert!(!origin.admits_selection(4));
         origin.disconnected.cancel();
         assert!(origin.try_effect_guard().is_err());
     }

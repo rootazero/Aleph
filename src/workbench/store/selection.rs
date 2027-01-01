@@ -35,6 +35,28 @@ impl serde_json::ser::Formatter for SelectionFormatter {
     }
 }
 
+// A fixed slice bounds the entire JSON payload, including escaped markup.
+struct SelectionBuffer(std::io::Cursor<Box<[u8]>>);
+
+impl SelectionBuffer {
+    fn new() -> Self {
+        Self(std::io::Cursor::new(vec![0; MAX_BYTES].into_boxed_slice()))
+    }
+
+    fn serializer(
+        &mut self,
+    ) -> serde_json::Serializer<&mut std::io::Cursor<Box<[u8]>>, SelectionFormatter> {
+        serde_json::Serializer::with_formatter(&mut self.0, SelectionFormatter)
+    }
+
+    fn finish(self) -> Result<String> {
+        let used = self.0.position() as usize;
+        let mut bytes = self.0.into_inner().into_vec();
+        bytes.truncate(used);
+        String::from_utf8(bytes).map_err(|_| Invalid)
+    }
+}
+
 fn check_axis(ids: &[String], available: &[String]) -> Result<()> {
     let available = axis(available)?;
     if !ids.iter().all(|id| available.contains(id.as_str())) {
@@ -207,6 +229,16 @@ impl Store {
         self.render_selection(access, instance, selection, snapshots, Audience::Workbench)
     }
 
+    pub(crate) fn render_research_excerpt(excerpt: &str) -> Result<String> {
+        let mut buffer = SelectionBuffer::new();
+        let data = [SelectedValues {
+            source: None,
+            values: excerpt,
+        }];
+        serde::Serialize::serialize(&data, &mut buffer.serializer()).map_err(|_| TooLarge)?;
+        buffer.finish()
+    }
+
     pub(crate) fn read_model_selection(
         &self,
         access: &Access,
@@ -244,11 +276,8 @@ impl Store {
         )? {
             return Err(Denied);
         }
-        // Serialize into a fixed slice so JSON escaping cannot overrun the budget.
-        let mut bytes = vec![0; MAX_BYTES];
-        let mut cursor = std::io::Cursor::new(bytes.as_mut_slice());
-        let mut serializer =
-            serde_json::Serializer::with_formatter(&mut cursor, SelectionFormatter);
+        let mut buffer = SelectionBuffer::new();
+        let mut serializer = buffer.serializer();
         let mut output = serializer
             .serialize_seq(Some(selection.items.len()))
             .map_err(|_| TooLarge)?;
@@ -368,9 +397,7 @@ impl Store {
                 .map_err(|_| TooLarge)?;
         }
         output.end().map_err(|_| TooLarge)?;
-        let used = cursor.position() as usize;
-        bytes.truncate(used);
-        String::from_utf8(bytes).map_err(|_| Invalid)
+        buffer.finish()
     }
 }
 

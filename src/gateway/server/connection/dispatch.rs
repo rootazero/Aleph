@@ -257,6 +257,7 @@ impl PanelShellOrigin {
                     admits_selection_v3(&self.workspace.features, &Component::Paragraph)
                         || admits_selection_v3(&self.workspace.features, &Component::Chart)
                 }
+                4 => aleph_protocol::system_hello::admits_selection_v4(&self.workspace.features),
                 _ => false,
             }
     }
@@ -265,6 +266,9 @@ impl PanelShellOrigin {
         &self,
         selection: &aleph_protocol::workbench::selection::Selection,
     ) -> bool {
+        if selection.version == 4 {
+            return self.admits_selection(4) && selection.valid_shape();
+        }
         if selection.version != 3 {
             return self.admits_selection(selection.version);
         }
