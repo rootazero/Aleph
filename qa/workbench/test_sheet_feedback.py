@@ -222,6 +222,22 @@ class SheetFeedbackTest(unittest.TestCase):
         with self.assertRaisesRegex(feedback.CheckFailed, '字段重复'):
             feedback.check_extra_data(duplicate)
 
+    def test_extra_data_checks_raw_containers_inside_quoted_prose(self):
+        with self.subTest(kind='duplicate'), self.assertRaisesRegex(feedback.CheckFailed, '字段重复'):
+            feedback.check_extra_data('"history: {"x":1,"x":2}"')
+        for complete in (False, True):
+            with self.subTest(complete=complete), self.assertRaisesRegex(feedback.CheckFailed, '重复的原始回答块'):
+                feedback.check_extra_data('"history: ' + json.dumps(qa.block(complete)) + '"')
+        with self.assertRaisesRegex(feedback.CheckFailed, '额外表格行'):
+            feedback.check_extra_data('"history: [1, "C", 90]"')
+
+    def test_extra_data_counts_error_prefix_work_without_charging_valid_strings(self):
+        feedback.check_extra_data('"edited""history: data"' * 2048)
+        feedback.check_extra_data('"history: {draft}" "edited"' * 1024)
+        for count in (512, 1024, 2048, 4096):
+            with self.subTest(count=count), self.assertRaisesRegex(feedback.CheckFailed, '次数过多'):
+                feedback.check_extra_data(r'"\q' * count)
+
     def test_extra_data_keeps_benign_strings_separate_and_bounds_decoding(self):
         for text in ('"history: data"', 'history: ""', '"a" "b"', '"edited""history: {draft}"',
                      json.dumps(json.dumps({'description': 'This tool edited the selection'}))):

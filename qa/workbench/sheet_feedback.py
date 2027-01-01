@@ -121,26 +121,32 @@ def check_extra_data(node):
             value = value.strip()
             if value in ('A', 'B', 'C', '60', '120', '90', '20', '40', '30'):
                 cells.add(value)
-            # Decode each complete string before interpreting escapes or scanning its contents.
             end = 0
+            string_end = 0
             failed_work = 0
             for token in re.finditer(r'["\[{]', value):
                 start = token.start()
-                if start < end:
+                if start < end or (start < string_end and token.group() == '"'):
                     continue
                 attempts += 1
                 require(attempts <= 4096, '额外数据解析次数过多')
                 try:
-                    data, end = decoder.raw_decode(value, start)
+                    data, stop = decoder.raw_decode(value, start)
                 except json.JSONDecodeError as error:
-                    # Overlapping malformed containers can repeatedly scan the same suffix.
+                    # JSONDecodeError scans the prefix for line and column as well.
                     # An unterminated string reports its opening quote, not the end of input.
                     stop = len(value) if error.msg.startswith('Unterminated string') else error.pos
-                    failed_work += stop - start + 1
+                    failed_work += stop + 1
                     require(failed_work <= 64 * len(value), '额外数据解析次数过多')
                     continue
                 except RecursionError:
                     raise CheckFailed('额外数据嵌套过深') from None
+                # A closing quote in prose may also start a raw JSON key or value.
+                # Keep container starts visible when the preceding delimiter allows it.
+                if isinstance(data, str) and stop < len(value) and data.rstrip().endswith(('{', '[', ',', ':')):
+                    string_end = stop
+                else:
+                    end = stop
                 visit(data, depth + 1)
         elif value in (60, 120, 90, 20, 40, 30):
             cells.add(str(int(value)))
