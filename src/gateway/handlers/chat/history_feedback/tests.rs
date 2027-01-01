@@ -209,14 +209,15 @@ fn history_feedback_filters_mixed_versions_before_disclosure() {
         event(1, vec![marker()], None),
         event(2, vec![lines.clone()], None),
         event(3, vec![forged], None),
-        event(4, vec![evidence], None),
+        event(4, vec![evidence.clone()], None),
     ];
     let page = [row(1, None), row(2, None), row(3, None), row(4, None)];
     for (versions, expected) in [
         (vec![1], vec![0]),
         (vec![2], vec![1]),
         (vec![1, 2], vec![1, 0]),
-        (vec![1, 2, 4], vec![1, 0]),
+        (vec![4], vec![3]),
+        (vec![1, 2, 4], vec![3, 1, 0]),
         (vec![], vec![]),
     ] {
         let picked = super::history_feedback(&events, &page, "alice", "s", "i", false, |v| {
@@ -224,7 +225,12 @@ fn history_feedback_filters_mixed_versions_before_disclosure() {
         });
         assert_eq!(picked.iter().map(|p| p.0).collect::<Vec<_>>(), expected);
         for (index, selection) in picked {
-            let original = if index == 0 { marker() } else { lines.clone() };
+            let original = match index {
+                0 => marker(),
+                1 => lines.clone(),
+                3 => evidence.clone(),
+                _ => unreachable!(),
+            };
             assert_eq!(json!(selection), original["selection"]);
         }
     }

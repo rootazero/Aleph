@@ -87,8 +87,8 @@ pub(super) fn history_feedback(
         let Ok(selection) = Selection::deserialize(raw) else {
             continue;
         };
-        // Live research access does not authorize transcript disclosure.
-        if !matches!(selection.version, 1..=3)
+        // The final disclosure guard rechecks research evidence against the live store.
+        if !matches!(selection.version, 1..=4)
             || !admits(&selection)
             || Store::validate_selection_locators(session, instance, &selection).is_err()
             || selection.items.iter().any(|item| item.revision.0 == 0)

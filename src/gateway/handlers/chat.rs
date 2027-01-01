@@ -1507,6 +1507,10 @@ pub async fn handle_history(
 
     let catalog =
         super::workbench::history_answer_catalog(session_manager.as_ref(), &session_key).await;
+    // Capture the original research generation before any page reads.
+    let research = catalog
+        .as_ref()
+        .and_then(|catalog| catalog.history_research());
     // Pin the result before the page read. A finish racing the page must wait
     // for the next refresh, even if it already appears in the event log below.
     let events = crate::session::store::global_session_event_store();
@@ -1666,11 +1670,17 @@ pub async fn handle_history(
                                     &canonical,
                                     &catalog.instance,
                                     access.project.is_some(),
-                                    |pick| catalog.origin.admits_selection_source(pick),
+                                    |pick| {
+                                        (pick.version != 4 || research.is_some())
+                                            && catalog.origin.admits_selection_source(pick)
+                                    },
                                 );
                                 if !feedback.is_empty() {
-                                    feedback_page =
-                                        Some((access, (events_store.clone(), *cut), feedback));
+                                    feedback_page = Some((
+                                        access,
+                                        (events_store.clone(), *cut, research),
+                                        feedback,
+                                    ));
                                 }
                             }
                             // Read durable row stamps before the direct-command repair below.

@@ -1,14 +1,22 @@
 //! Resolve references only for the current authenticated chat request.
 use super::*;
 use crate::capability::research::ResearchLease;
+use crate::research::selection::EvidenceSelection;
 use aleph_protocol::workbench::selection::{Selection, SelectionRange};
 
 impl TurnCatalog {
+    pub(in crate::gateway::handlers) fn history_research(&self) -> Option<ResearchLease> {
+        if !self.origin.admits_selection(4) {
+            return None;
+        }
+        crate::capability::research::acquire().ok()
+    }
+
     pub(in crate::gateway::handlers) fn history_selection_access(
         &self,
         meta: &crate::gateway::session_store::types::SessionMetadata,
     ) -> Option<Access> {
-        if !(1..=3).any(|version| self.origin.admits_selection(version))
+        if !(1..=4).any(|version| self.origin.admits_selection(version))
             || meta.owner_user_id.as_deref() != Some(self.origin.user_id())
             || meta.scope_id.is_none()
         {
@@ -26,6 +34,7 @@ impl TurnCatalog {
         history: (
             Arc<dyn crate::session::store::SessionEventStore>,
             crate::session::replay::RecoveryCut,
+            Option<ResearchLease>,
         ),
         feedback: Vec<(usize, Selection)>,
         mut disclose: impl FnMut(usize, Selection),
@@ -36,28 +45,90 @@ impl TurnCatalog {
         if lease.lease != self.lease || key.to_key_string() != access.session {
             return false;
         }
-        let _permit = lease.enter().await;
-        let Ok((_, _authority, Some(session))) = answer_guard(
-            store,
-            key,
-            &self.origin,
-            &lease,
-            InstanceCheck::VerifySheet(&self.instance, access),
-        )
+        let (events, cut, research) = history;
+        let research = research.filter(|_| feedback.iter().any(|(_, pick)| pick.version == 4));
+        let page = HistoryPage {
+            events,
+            cut,
+            feedback,
+        };
+        let permit = lease.enter().await;
+        let (session, live_access, research) = {
+            let Ok((_, _authority, Some(session))) = answer_guard(
+                store,
+                key,
+                &self.origin,
+                &lease,
+                InstanceCheck::VerifySheet(&self.instance, access),
+            )
+            .await
+            else {
+                return false;
+            };
+            let Some(live_access) = self.history_selection_access(&session.meta) else {
+                return false;
+            };
+            let Some(research) = research else {
+                return page.disclose(&self.origin, key, session, None, disclose);
+            };
+            (session, live_access, research)
+        };
+        let origin = self.origin.clone();
+        let key = key.clone();
+        let Ok(authorized) = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut authorized = Vec::new();
+            if lease.validate().is_ok() {
+                if let Ok(_peer) = origin.try_effect_guard() {
+                    page.disclose(
+                        &origin,
+                        &key,
+                        session,
+                        Some((&research, &lease, &live_access)),
+                        |index, pick| authorized.push((index, pick)),
+                    );
+                }
+            }
+            authorized
+        })
         .await
         else {
             return false;
         };
-        if self.history_selection_access(&session.meta).is_none() {
-            return false;
+        let disclosed = !authorized.is_empty();
+        for (index, selection) in authorized {
+            disclose(index, selection);
         }
-        let (events, cut) = history;
+        disclosed
+    }
+}
+
+struct HistoryPage {
+    events: Arc<dyn crate::session::store::SessionEventStore>,
+    cut: crate::session::replay::RecoveryCut,
+    feedback: Vec<(usize, Selection)>,
+}
+
+impl HistoryPage {
+    fn disclose(
+        self,
+        origin: &PanelShellOrigin,
+        key: &SessionKey,
+        session: WorkbenchSession,
+        research: Option<(&ResearchLease, &workbench::Lease, &Access)>,
+        mut disclose: impl FnMut(usize, Selection),
+    ) -> bool {
+        let Self {
+            events,
+            cut,
+            feedback,
+        } = self;
         let expected = if feedback.iter().any(|(_, pick)| pick.version == 2) {
             HistoryPin::Recovery(cut)
         } else {
             HistoryPin::Retirement(cut.retirement_generation)
         };
-        let Some(_live) = session.try_pin_for_panel(self.origin.user_id()) else {
+        let Some(_live) = session.try_pin_for_panel(origin.user_id()) else {
             return false;
         };
         let Some((_pin, current)) = events
@@ -66,14 +137,28 @@ impl TurnCatalog {
         else {
             return false;
         };
+        // No await between the snapshot, lease revalidation and disclosure under the page pins.
+        let mut evidence = std::collections::HashSet::new();
+        if let Some((research, lease, access)) = research {
+            evidence = research
+                .with_current(|| current_evidence(access, &feedback))
+                .unwrap_or_default();
+            if research.validate().is_err() {
+                evidence.clear();
+            }
+            if lease.validate().is_err() {
+                return false;
+            }
+        }
         let mut disclosed = false;
-        for (index, selection) in feedback {
+        for (position, (index, selection)) in feedback.into_iter().enumerate() {
             let allowed = match selection.version {
                 1 | 3 => true,
                 2 => matches!(current, HistoryPin::Recovery(_)),
+                4 => evidence.contains(&position),
                 _ => false,
             };
-            if allowed && self.origin.admits_selection_source(&selection) {
+            if allowed && origin.admits_selection_source(&selection) {
                 disclose(index, selection);
                 disclosed = true;
             }
@@ -312,9 +397,9 @@ async fn read_from(grant: &SelectionGrant) -> Result<ResolvedSelection, Error> {
     disclose(grant, authority, resolved).await
 }
 
-fn read_research(access: &Access, selection: Selection) -> Result<ResolvedSelection, Error> {
+fn evidence_key<'a>(access: &'a Access, selection: &'a Selection) -> Option<EvidenceSelection<'a>> {
     let [item] = selection.items.as_slice() else {
-        return Err(Error::Invalid);
+        return None;
     };
     let SelectionRange::Evidence {
         run_id,
@@ -322,19 +407,37 @@ fn read_research(access: &Access, selection: Selection) -> Result<ResolvedSelect
         digest,
     } = &item.range
     else {
-        return Err(Error::Invalid);
+        return None;
     };
-    let excerpt = crate::research::selection::EvidenceSelection {
+    Some(EvidenceSelection {
         owner: &access.subject,
         session_key: &access.session,
         study_id: &item.key.id,
         run_id,
-        revision: &item.revision.0.to_string(),
+        revision: item.revision.0.to_string(),
         source_id,
         digest,
-    }
-    .excerpt(Store::MAX_SELECTION_BYTES)
-    .ok_or(Error::Denied)?;
+    })
+}
+
+fn current_evidence(
+    access: &Access,
+    feedback: &[(usize, Selection)],
+) -> std::collections::HashSet<usize> {
+    let picks = feedback
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, selection))| selection.version == 4)
+        .filter_map(|(position, (_, selection))| Some((position, evidence_key(access, selection)?)))
+        .collect();
+    crate::research::selection::current_on_page(&access.session, picks)
+}
+
+fn read_research(access: &Access, selection: Selection) -> Result<ResolvedSelection, Error> {
+    let excerpt = evidence_key(access, &selection)
+        .ok_or(Error::Invalid)?
+        .excerpt(Store::MAX_SELECTION_BYTES)
+        .ok_or(Error::Denied)?;
     let model_input = Store::render_research_excerpt(&excerpt)?;
     Ok(ResolvedSelection {
         source: selection,
@@ -384,7 +487,7 @@ async fn chart_selection_requires_live_authority_at_request_and_history() {
 
 #[cfg(all(test, any(unix, windows)))]
 #[tokio::test]
-async fn research_selection_requires_live_authority_and_omits_history() {
+async fn research_selection_requires_live_authority_at_request_and_history() {
     exercise_selection_lifecycle(aleph_protocol::workbench::selection::Component::Evidence).await;
 }
 
@@ -529,14 +632,14 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
             )
             .unwrap()
     };
-    let research_tokens = if component == aleph_protocol::workbench::selection::Component::Evidence
-    {
-        install(workbench::registration());
-        install(research::registration())
-    } else {
-        host.mount_gateway_resources().unwrap();
-        Vec::new()
-    };
+    let mut research_tokens =
+        if component == aleph_protocol::workbench::selection::Component::Evidence {
+            install(workbench::registration());
+            install(research::registration())
+        } else {
+            host.mount_gateway_resources().unwrap();
+            Vec::new()
+        };
     crate::capability::projection_host::set_projection_host(host.clone());
     let dir = tempfile::tempdir().unwrap();
     let sessions = FileSessionStore::new(FileSessionStoreConfig {
@@ -581,16 +684,23 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
     let sessions = Arc::new(sessions);
     let read = |s| read_selection(sessions.clone(), key.clone(), s, None);
     assert!(read(pick.clone()).await.is_err());
-    let scoped_role = |id: &str, role: &str, s| {
+    let scoped_project = |id: &str, role: &str, s, project| {
         let user = Some(id.to_owned());
         PANEL_SHELL_ORIGIN.scope(
             Some(peer.clone()),
             CALLER_ROLE.scope(
                 Some(role.into()),
-                CALLER_USER.scope(user.clone(), CALLER_VERIFIED_USER.scope(user, read(s))),
+                CALLER_USER.scope(
+                    user.clone(),
+                    CALLER_VERIFIED_USER.scope(
+                        user,
+                        read_selection(sessions.clone(), key.clone(), s, project),
+                    ),
+                ),
             ),
         )
     };
+    let scoped_role = |id: &str, role: &str, s| scoped_project(id, role, s, None);
     assert!(scoped_role(OWNER_USER_ID, "viewer", pick.clone())
         .await
         .is_err());
@@ -601,6 +711,41 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
     assert!(scoped("another", pick.clone()).await.is_err());
     let grant = scoped(OWNER_USER_ID, pick.clone()).await.unwrap();
     if pick.version == 4 {
+        // Keep the verified peer, study, instance and project membership unchanged.
+        use crate::projects::roster::{publish, RosterSnapshot};
+        let project = "p-evidence";
+        publish(RosterSnapshot::from_pairs([(
+            project.into(),
+            OWNER_USER_ID.into(),
+        )]));
+        for owner in [OWNER_USER_ID, "another"] {
+            let mut guard = sessions.lock_metadata(&session).await.unwrap();
+            let row = guard.existing_mut().unwrap();
+            row.scope_id = Some(format!("project:{project}"));
+            row.owner_user_id = Some(owner.into());
+            let row = guard.commit().await.unwrap();
+            assert!(visibility::session_visible_to(&row, OWNER_USER_ID));
+            assert_eq!(
+                authorize(&row, OWNER_USER_ID.into(), session.clone()).is_ok(),
+                owner == OWNER_USER_ID
+            );
+            assert_eq!(
+                scoped_project(
+                    OWNER_USER_ID,
+                    "operator",
+                    pick.clone(),
+                    Some(project.into())
+                )
+                .await
+                .is_ok(),
+                owner == OWNER_USER_ID
+            );
+        }
+        let mut guard = sessions.lock_metadata(&session).await.unwrap();
+        let row = guard.existing_mut().unwrap();
+        row.scope_id = meta.scope_id.clone();
+        row.owner_user_id = meta.owner_user_id.clone();
+        guard.commit().await.unwrap();
         for (field, value) in [
             ("/revision", "6"),
             ("/session_instance", "other"),
@@ -761,7 +906,7 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
                     .unwrap();
                 assert!(read().await.is_none());
                 assert!(scoped(OWNER_USER_ID, pick.clone()).await.is_err());
-                install(research::registration());
+                research_tokens = install(research::registration());
                 assert!(grant.lease.validate().is_ok());
                 assert!(scoped(OWNER_USER_ID, pick.clone()).await.is_ok());
                 assert!(grant.resolve(&key, OWNER_USER_ID).await.is_err());
@@ -882,10 +1027,23 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
         .unwrap();
     let row = &original["messages"][0];
     if pick.version == 4 {
-        assert_eq!(row["content"], request.input);
-        assert!(row.get("workspace_feedback").is_none());
-        host.close_and_await().await;
-        return;
+        let only = workbench_test_origin_with_features(
+            "only-v4",
+            vec![
+                Feature::LiveEvents,
+                Feature::ChatTranscript,
+                Feature::WorkspaceV1,
+                Feature::WorkspaceCatalogV1,
+                Feature::WorkspaceCatalogV2,
+                Feature::WorkspaceSelectionV4,
+            ],
+        )
+        .await;
+        let only = history(Some(only), older.clone()).await.result.unwrap();
+        assert_eq!(only["messages"][0]["workspace_feedback"], json!(pick));
+        for secret in ["chosen", "Sales", "example.org", "sibling"] {
+            assert!(!only.to_string().contains(secret));
+        }
     }
     assert_eq!(row["workspace_feedback"], json!(pick));
     assert_eq!(row["content"], request.input);
@@ -947,7 +1105,7 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), cut),
+                (event_store.clone(), cut, catalog.history_research()),
                 single(),
                 |_, _| panic!("stopped history")
             )
@@ -971,7 +1129,7 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), cut),
+                (event_store.clone(), cut, catalog.history_research()),
                 single(),
                 |_, _| panic!("recreated history")
             )
@@ -987,13 +1145,64 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
     .unwrap();
     let mixed = || vec![(1, lines.clone()), (2, pick.clone())];
     let mut visible = Vec::new();
+    if pick.version == 4 {
+        let stale = catalog.history_research().unwrap();
+        host.facade()
+            .replace_owned_resources(OwnedDelta::withdraw(&research_tokens), |_, _| {})
+            .unwrap();
+        let denied = history(Some(peer.clone()), older.clone())
+            .await
+            .result
+            .unwrap();
+        let row = &denied["messages"][0];
+        assert_eq!(row["content"], request.input);
+        assert!(row.get("workspace_feedback").is_none());
+        install(research::registration());
+        assert!(
+            catalog
+                .with_history_selection(
+                    sessions.as_ref(),
+                    &key,
+                    &access,
+                    (event_store.clone(), cut, Some(stale)),
+                    mixed(),
+                    |index, _| visible.push(index)
+                )
+                .await
+        );
+        assert_eq!(visible, [1]);
+        visible.clear();
+        let restored = history(Some(peer.clone()), older.clone())
+            .await
+            .result
+            .unwrap();
+        assert_eq!(restored["messages"][0]["workspace_feedback"], json!(pick));
+        let mut old = pick.clone();
+        old.items[0].revision = serde_json::from_value(json!("6")).unwrap();
+        let mut page = mixed();
+        page.push((3, old));
+        assert!(
+            catalog
+                .with_history_selection(
+                    sessions.as_ref(),
+                    &key,
+                    &access,
+                    (event_store.clone(), cut, catalog.history_research()),
+                    page,
+                    |index, _| visible.push(index)
+                )
+                .await
+        );
+        assert_eq!(visible, [1, 2]);
+        visible.clear();
+    }
     assert!(
         catalog
             .with_history_selection(
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), cut),
+                (event_store.clone(), cut, catalog.history_research()),
                 mixed(),
                 |index, _| visible.push(index),
             )
@@ -1016,7 +1225,7 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), cut),
+                (event_store.clone(), cut, catalog.history_research()),
                 mixed(),
                 |index, _| visible.push(index),
             )
@@ -1029,7 +1238,7 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), cut),
+                (event_store.clone(), cut, catalog.history_research()),
                 vec![(1, lines.clone())],
                 |_, _| panic!("stale diff"),
             )
@@ -1041,7 +1250,7 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), cut),
+                (event_store.clone(), cut, catalog.history_research()),
                 single(),
                 |index, _| assert_eq!(index, 0),
             )
@@ -1055,7 +1264,7 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), cut),
+                (event_store.clone(), cut, catalog.history_research()),
                 mixed(),
                 |_, _| panic!("retired snapshot")
             )
@@ -1080,7 +1289,7 @@ async fn exercise_selection_lifecycle(component: aleph_protocol::workbench::sele
                 sessions.as_ref(),
                 &key,
                 &access,
-                (event_store.clone(), cut),
+                (event_store.clone(), cut, catalog.history_research()),
                 mixed(),
                 |_, _| panic!("revoked history")
             )

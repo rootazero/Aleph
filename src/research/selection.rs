@@ -1,16 +1,16 @@
-//! Read a single capture after the gateway authorizes the owner and canonical session.
+//! Check captures after the gateway authorizes the owner and canonical session.
 use super::{
     capture::{canonical_web_locator, MAX_EXCERPT_BYTES},
     store::Store,
 };
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 pub(crate) struct EvidenceSelection<'a> {
     pub owner: &'a str,
     pub session_key: &'a str,
     pub study_id: &'a str,
     pub run_id: &'a str,
-    pub revision: &'a str,
+    pub revision: String,
     pub source_id: &'a str,
     pub digest: &'a str,
 }
@@ -26,7 +26,7 @@ impl EvidenceSelection<'_> {
         self.excerpt(MAX_EXCERPT_BYTES).is_some()
     }
 
-    fn read_at(&self, path: &Path, max_bytes: usize) -> Option<String> {
+    fn validate_key(&self) -> Option<()> {
         let revision = self.revision.parse::<u64>().ok()?;
         if [
             self.owner,
@@ -47,7 +47,23 @@ impl EvidenceSelection<'_> {
         {
             return None;
         }
-        let study = Store::public_study(path, self.session_key, self.study_id).ok()?;
+        Some(())
+    }
+
+    fn read_at(&self, path: &Path, max_bytes: usize) -> Option<String> {
+        self.validate_key()?;
+        let study = Store::with_public_session(path, self.session_key, |db| {
+            db.get(self.session_key, self.study_id)
+        })
+        .ok()?;
+        self.checked_excerpt(&study, max_bytes).map(str::to_owned)
+    }
+
+    fn checked_excerpt<'s>(
+        &self,
+        study: &'s super::state::Study,
+        max_bytes: usize,
+    ) -> Option<&'s str> {
         if study.owner != self.owner
             || study.session_key != self.session_key
             || study.study_id != self.study_id
@@ -77,8 +93,46 @@ impl EvidenceSelection<'_> {
         {
             return None;
         }
-        Some(source.excerpt.clone())
+        Some(&source.excerpt)
     }
+}
+
+pub(crate) fn current_on_page(
+    session: &str,
+    picks: Vec<(usize, EvidenceSelection<'_>)>,
+) -> HashSet<usize> {
+    let Some(dir) = aleph_protocol::paths::data_dir() else {
+        return HashSet::new();
+    };
+    current_at(&dir.join("research.sqlite"), session, picks)
+}
+
+fn current_at(
+    path: &Path,
+    session: &str,
+    mut picks: Vec<(usize, EvidenceSelection<'_>)>,
+) -> HashSet<usize> {
+    picks.retain(|(_, pick)| pick.session_key == session && pick.validate_key().is_some());
+    if picks.is_empty() {
+        return HashSet::new();
+    }
+    // Load each requested study once, retaining only one decoded body at a time.
+    picks.sort_unstable_by_key(|(_, pick)| pick.study_id);
+    Store::with_public_session(path, session, |db| {
+        let mut current = HashSet::new();
+        for group in picks.chunk_by(|a, b| a.1.study_id == b.1.study_id) {
+            let Ok(study) = db.get(session, group[0].1.study_id) else {
+                continue;
+            };
+            for (index, pick) in group {
+                if pick.checked_excerpt(&study, MAX_EXCERPT_BYTES).is_some() {
+                    current.insert(*index);
+                }
+            }
+        }
+        Ok(current)
+    })
+    .unwrap_or_default()
 }
 
 #[cfg(test)]

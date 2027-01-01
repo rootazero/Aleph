@@ -39,7 +39,7 @@ fn selection(s: &Study) -> EvidenceSelection<'_> {
         session_key: "room",
         study_id: &s.study_id,
         run_id: "run",
-        revision: "1",
+        revision: "1".into(),
         source_id: &s.sources[1].id,
         digest: &s.sources[1].digest,
     }
@@ -68,31 +68,31 @@ fn only_selected_capture_fits_exact_byte_budget_and_identity() {
     for wrong in [
         EvidenceSelection {
             owner: "other",
-            ..key
+            ..selection(&s)
         },
         EvidenceSelection {
             session_key: "other",
-            ..key
+            ..selection(&s)
         },
         EvidenceSelection {
             study_id: "unrelated",
-            ..key
+            ..selection(&s)
         },
         EvidenceSelection {
             run_id: "other",
-            ..key
+            ..selection(&s)
         },
         EvidenceSelection {
-            revision: "01",
-            ..key
+            revision: "01".into(),
+            ..selection(&s)
         },
         EvidenceSelection {
             digest: &s.sources[0].digest,
-            ..key
+            ..selection(&s)
         },
         EvidenceSelection {
             source_id: &s.sources[0].id,
-            ..key
+            ..selection(&s)
         },
     ] {
         assert_eq!(wrong.read_at(&path, len), None);
@@ -128,7 +128,7 @@ fn captured_digest_covers_full_body_and_replacement_invalidates_history() {
         .unwrap();
     assert_eq!(current.read_at(&path, 1024), None);
     let updated = EvidenceSelection {
-        revision: "2",
+        revision: "2".into(),
         ..current
     };
     assert!(updated.read_at(&path, 1024).is_some());
@@ -238,4 +238,67 @@ fn privacy_query_failure_blocks_otherwise_readable_capture() {
     assert!(db.private("room").is_err());
     assert!(db.get::<Study>("room", &s.study_id).is_ok());
     assert_eq!(key.read_at(&path, 1024), None);
+}
+
+#[test]
+fn page_checks_only_requested_studies_and_each_source_independently() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("research.sqlite");
+    let s = captured();
+    let db = save(&path, &s);
+    db.create("room", "other", "unrelated", &json!({"private":false}))
+        .unwrap();
+    let mut second = captured();
+    second.study_id = "second-study".into();
+    second.run_id = "second-run".into();
+    db.create("room", &second.run_id, &second.study_id, &second)
+        .unwrap();
+    let picks = || {
+        vec![
+            (0, selection(&s)),
+            (
+                1,
+                EvidenceSelection {
+                    study_id: "missing",
+                    ..selection(&s)
+                },
+            ),
+            (
+                2,
+                EvidenceSelection {
+                    owner: "another",
+                    ..selection(&s)
+                },
+            ),
+            (
+                3,
+                EvidenceSelection {
+                    revision: "2".into(),
+                    ..selection(&s)
+                },
+            ),
+            (
+                4,
+                EvidenceSelection {
+                    source_id: "missing",
+                    ..selection(&s)
+                },
+            ),
+            (5, selection(&s)),
+            (
+                6,
+                EvidenceSelection {
+                    run_id: &second.run_id,
+                    ..selection(&second)
+                },
+            ),
+            (7, selection(&second)),
+        ]
+    };
+    assert_eq!(current_at(&path, "room", picks()), [0, 5, 6].into());
+    db.create("room", "hidden", "hidden", &json!({"private":true}))
+        .unwrap();
+    assert!(current_at(&path, "room", picks()).is_empty());
+    db.purge("room").unwrap();
+    assert!(current_at(&path, "room", picks()).is_empty());
 }
