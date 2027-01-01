@@ -1,4 +1,5 @@
 pub(crate) mod answer;
+pub(crate) mod application;
 mod design_review;
 pub(crate) mod evidence;
 mod selection;
@@ -146,6 +147,12 @@ impl Store {
             review_id TEXT NOT NULL, revision INTEGER NOT NULL, snapshot TEXT NOT NULL,
             request TEXT NOT NULL, fingerprint BLOB NOT NULL,
             PRIMARY KEY(session,scope,instance,review_id,revision),
+            UNIQUE(session,scope,instance,request));
+            CREATE TABLE IF NOT EXISTS application_versions(
+            session TEXT NOT NULL, scope TEXT NOT NULL, instance TEXT NOT NULL,
+            app_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision > 0),
+            version TEXT NOT NULL, request TEXT NOT NULL, fingerprint BLOB NOT NULL,
+            PRIMARY KEY(session,scope,instance,app_id,revision),
             UNIQUE(session,scope,instance,request));
             CREATE TABLE IF NOT EXISTS documents(
             session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
@@ -831,7 +838,8 @@ impl Store {
 
     pub(crate) fn has_documents(&self, session: &str) -> Result<bool> {
         Ok(self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM documents WHERE session=?1 UNION ALL SELECT 1 FROM design_drafts WHERE session=?1)",
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE session=?1 UNION ALL SELECT 1 FROM design_drafts WHERE session=?1
+             UNION ALL SELECT 1 FROM application_versions WHERE session=?1)",
             [session],
             |row| row.get(0),
         )?)
@@ -842,7 +850,8 @@ impl Store {
     pub(crate) fn prepare_deletion(&self, session: &str, instance: &str) -> Result<bool> {
         let inserted = self.db.execute(
             "INSERT OR IGNORE INTO pending_deletions(session,deleted,instance)
-             SELECT ?1,0,?2 WHERE EXISTS(SELECT 1 FROM documents WHERE session=?1 UNION ALL SELECT 1 FROM design_drafts WHERE session=?1)",
+             SELECT ?1,0,?2 WHERE EXISTS(SELECT 1 FROM documents WHERE session=?1 UNION ALL SELECT 1 FROM design_drafts WHERE session=?1
+             UNION ALL SELECT 1 FROM application_versions WHERE session=?1)",
             [session, instance],
         )?;
         Ok(inserted == 1)
@@ -901,6 +910,10 @@ impl Store {
             ));
         }
         tx.execute("DELETE FROM office_exports WHERE session=?", [session])?;
+        tx.execute(
+            "DELETE FROM application_versions WHERE session=?",
+            [session],
+        )?;
         tx.execute("DELETE FROM design_reviews WHERE session=?", [session])?;
         tx.execute("DELETE FROM design_drafts WHERE session=?", [session])?;
         tx.execute("DELETE FROM documents WHERE session=?", [session])?;
@@ -911,6 +924,10 @@ impl Store {
     pub fn purge(&mut self, session: &str) -> Result<()> {
         let tx = self.db.transaction()?;
         tx.execute("DELETE FROM office_exports WHERE session=?", [session])?;
+        tx.execute(
+            "DELETE FROM application_versions WHERE session=?",
+            [session],
+        )?;
         tx.execute("DELETE FROM design_reviews WHERE session=?", [session])?;
         tx.execute("DELETE FROM design_drafts WHERE session=?", [session])?;
         tx.execute("DELETE FROM documents WHERE session=?", [session])?;
@@ -1018,6 +1035,8 @@ fn lookup(
         .transpose()
 }
 
+#[cfg(test)]
+mod application_tests;
 #[cfg(test)]
 mod design_review_tests;
 #[cfg(test)]
