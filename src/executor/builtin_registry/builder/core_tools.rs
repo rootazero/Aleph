@@ -827,8 +827,8 @@ mod tests {
         assert!(serde_json::from_value::<WorkbenchArgs>(apply).is_ok());
 
         use crate::providers::protocols::openai_common::openai_strict_schema::deref_json_schema;
-        // The full nine-action schema is charged by registry_schema_bytes_ratchet.
-        // Keep the original eight-action budget independent of the new branch.
+        // The historical registry snapshot predates metadata savings elsewhere.
+        // Keep its eight-action limit and bound both publication and the full tool.
         let mut legacy = schema.clone();
         let branches = legacy["oneOf"].as_array_mut().unwrap();
         assert_eq!(branches.len(), 9);
@@ -947,7 +947,14 @@ mod tests {
         for (name, definition) in catalog["$defs"].as_object().unwrap() {
             assert_eq!(&schema["$defs"][name], definition, "{name}");
         }
-        // Existing tool size plus remaining registry headroom (121,632 of 123,238 bytes).
+        let full_bytes = schema.to_string().len();
+        assert!(full_bytes <= 15_884, "nine actions: {full_bytes} bytes");
+        let publication_bytes = full_bytes - encoded.len();
+        assert!(
+            publication_bytes <= 2_293,
+            "publication: {publication_bytes} bytes"
+        );
+        // Eight actions plus the headroom in the pre-publication snapshot.
         assert!(
             encoded.len() <= 12_047 + (123_238 - 121_632),
             "{} bytes",
@@ -1042,6 +1049,12 @@ mod tests {
         use serde_json::json;
 
         let schema = super::workspace_document_schema();
+        let mut expected_kinds = schema["$defs"]["ResourceKey"]["properties"]["kind"]["enum"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(expected_kinds.len(), 12);
+        expected_kinds.push(json!("application"));
         let mut shared = schema.clone();
         flatten_tool_schema_unions(&mut shared);
         let mut gemini = schema.clone();
@@ -1110,8 +1123,10 @@ mod tests {
                 let kinds = props["key"]["properties"]["kind"]["enum"]
                     .as_array()
                     .unwrap();
-                assert_eq!(kinds.len(), 13);
-                assert!(kinds.contains(&json!("application")));
+                assert_eq!(kinds.len(), expected_kinds.len());
+                for kind in &expected_kinds {
+                    assert!(kinds.contains(kind), "missing key kind {kind}: {kinds:?}");
+                }
                 assert!(!kinds.contains(&json!("simulation")));
                 let bundle = &props["bundle"]["properties"];
                 assert_eq!(
