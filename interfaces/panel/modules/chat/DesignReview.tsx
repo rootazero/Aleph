@@ -2,11 +2,11 @@ import { CanvasModel, DesignReviewModel } from "aleph/panel";
 import { Canvas, cleanup, Scroll, signal, Text, View } from "nsh";
 import type { Translator } from "../../i18n";
 import { PERMISSION_DENIED, RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
-import { PanelAction, PanelInput, PanelSection, PanelStatus } from "../../ui";
+import { panelCard, PanelAction, PanelInput, PanelSection, PanelStatus } from "../../ui";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { covers, isRevision } from "./workspaceReads";
 import { readCanvasAsset, type AssetLimits } from "./canvasAsset";
-import { DesignInteraction, interactionDraft, sameInteraction, type InteractionDraft } from "./DesignInteraction";
+import { DesignInteraction, hasReviewText, interactionDraft, sameInteraction, type InteractionDraft } from "./DesignInteraction";
 import { CombinedOrigins, PrototypeControls, prototypeDrawing, reviewPreview, sameSource,
   type Composition, type Demo, type Drawing, type Interaction, type Source } from "./DesignPrototype";
 
@@ -508,7 +508,7 @@ export function DesignReview(props: {
   }
   function annotate() {
     const option = current();
-    if (!target || !option || !text().trim() || !preview()?.elements.has(element())) return;
+    if (!target || !option || !hasReviewText(text()) || !preview()?.elements.has(element())) return;
     const draft = notes.get(sourceKey(target.review_id, option.source) + element());
     if (!draft || draft.text !== text()) return;
     apply({ op: "annotate", source: option.source, annotation: { ...draft,
@@ -610,7 +610,7 @@ export function DesignReview(props: {
           <PrototypeControls t={props.t} demo={state()} drawing={preview()} disabled={noteComposing() || selecting()}
             update={demonstrate} composition={active => demoComposing.set(active)} />}</Each>
         <If when={preview()}>{option => <View class="gap-2">
-          <Canvas class="h-56 rounded-md border border-border" accessibilityLabel={props.t("chat.panel.review_preview")}
+          <Canvas class={`${panelCard("inset")} h-56 overflow-hidden`} accessibilityLabel={props.t("chat.panel.review_preview")}
             draw={(cx, size) => option().draw(cx, size, paint, images(), props.t("chat.panel.canvas_html_frame"))} />
           <If when={unavailable()}><PanelStatus message={props.t("chat.panel.canvas_original_missing")} /></If>
           <If when={option().rule}><Text>{props.t("chat.panel.review_shapes")}</Text></If>
@@ -655,7 +655,7 @@ export function DesignReview(props: {
           onChange={({ value }) => editNote(value)} onCompositionChange={({ composing }) => noteComposing.set(composing)}
           onBlur={() => noteComposing.set(false)} />
         <PanelAction label={props.t("chat.panel.review_add_annotation")}
-          disabled={!writable() || editing() || composing() || !text().trim()} onPress={annotate} />
+          disabled={!writable() || editing() || composing() || !hasReviewText(text())} onPress={annotate} />
       </View></If>
     </View></Scroll>
   </View>;

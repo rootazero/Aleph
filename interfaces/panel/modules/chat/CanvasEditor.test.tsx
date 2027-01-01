@@ -920,7 +920,7 @@ for (const width of [390, 1320]) for (const granted of [false, true]) {
   });
 }
 
-async function reviewFixture(width: number, fault?: "compose" | "configure" | "prototype" | "receipt" | "chunk" | "pending" | "capacity" | "reading" | "images" | "large" | "conflict" | "lost" | "saving" | "wrongRead" | "duplicate" | "third" | "busy" | "denied") {
+async function reviewFixture(width: number, fault?: "compose" | "configure" | "prototype" | "receipt" | "chunk" | "pending" | "capacity" | "reading" | "images" | "large" | "conflict" | "lost" | "saving" | "wrongRead" | "duplicate" | "third" | "busy" | "denied", matchLabelJson = "April invoice") {
   const assets: Params[] = [];
   const creates: Params[] = [], reads: Params[] = [], applies: Params[] = [];
   type Option = { source: Params; interaction: unknown; decision: unknown; annotations: Params[] };
@@ -1037,7 +1037,8 @@ async function reviewFixture(width: number, fault?: "compose" | "configure" | "p
           { ...box, id: "match", y: 10, z: "a2", type: "text", text: "April invoice" },
           { ...box, id: "other", y: 60, z: "a3", type: "text", text: "March invoice" }]
         : [{ ...box, type: "text", text: first ? "Find offers" : "Latest deals" }];
-      const drawing = JSON.stringify({ title: first ? "Archived search" : "Archived layout", decks: [], timeline: null, shapes });
+      const drawing = JSON.stringify({ title: first ? "Archived search" : "Archived layout", decks: [], timeline: null, shapes })
+        .replace("April invoice", matchLabelJson);
       const start = Number(chunk) * 524288;
       const piece = drawing.slice(start, start + 524288);
       const data = [];
@@ -1642,6 +1643,65 @@ test("design review refresh retires the active editor on disconnect", async () =
   expect(app.shows("label:Annotation")).toBe(false);
   expect(applies.length).toBe(0);
   expect(reads.length).toBe(4);
+});
+
+for (const [escape, allowed] of [["\\u0085", false], ["\\ufeff", true]] as const) {
+  test(`design review Unicode result label ${escape}`, async () => {
+    const { app } = await reviewFixture(390, "configure", escape);
+    await app.waitFor("Find offers");
+    await app.press("Option 2");
+    await app.press("Annotate box");
+    await app.type("label:Annotation", JSON.parse(`"${escape}"`));
+    expect(app.enabled("Add annotation")).toBe(allowed);
+    await app.press("Configure interaction");
+    await app.waitFor("Result match");
+    expect(app.enabled("Result other")).toBe(true);
+    expect(app.enabled("Result match")).toBe(allowed);
+  });
+}
+
+test("design review saves interactions and notes separately across revisions of the same canvas", async () => {
+  const { app, reviews, notify, applies, reads, canvas } = await reviewFixture(1320, "configure");
+  await app.waitFor("Find offers");
+  await app.press("Review list");
+  const sources = ["1", "2"].map(revision => ({ canvas_id: canvas.id, revision }));
+  reviews.set("history", [sources.map(source => ({ source, interaction: null, decision: null, annotations: [] }))]);
+  await notify("one");
+  await app.waitFor("Review 2 · v1");
+  await app.press("Review 2 · v1");
+  await app.waitFor("Latest deals");
+  for (const [index, target] of ["other", "match"].entries()) {
+    await app.press(`Option ${index + 1}`);
+    await app.press("Annotate box");
+    await app.type("label:Annotation", `Note ${target}`);
+    await app.press("Configure interaction");
+    await app.press("Input box");
+    await app.press(`Result ${target}`);
+    await app.press("Toggle visibility");
+    const before = reads.length;
+    await notify("one");
+    await app.waitUntil(() => reads.length > before && app.enabled("Save interaction"));
+    await app.press("Save interaction");
+    await app.waitFor("Show results");
+    expect(applies[index * 2].change).toEqual({ op: "configure", source: sources[index],
+      interaction: { action: "toggle", input: "box", targets: [target] } });
+    expect(app.value("label:Annotation")).toBe(`Note ${target}`);
+    await app.press("Add annotation");
+    await app.waitFor(`Note ${target}`);
+    expect((applies[index * 2 + 1].change as Params).source).toEqual(sources[index]);
+  }
+  await app.press("Review list");
+  await app.press("Review 2 · v5");
+  await app.waitFor("Note other");
+  expect(app.shows("Note match")).toBe(false);
+  await app.press("Configure interaction");
+  await app.waitFor("✓ Result other");
+  await app.press("Cancel interaction");
+  await app.press("Option 2");
+  await app.waitFor("Note match");
+  expect(app.shows("Note other")).toBe(false);
+  await app.press("Configure interaction");
+  await app.waitFor("✓ Result match");
 });
 
 test("design review refresh isolates two revisions of the same canvas after blur", async () => {

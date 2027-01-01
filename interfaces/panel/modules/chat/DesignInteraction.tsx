@@ -5,6 +5,12 @@ import type { Drawing, Interaction } from "./DesignPrototype";
 
 const MAX_TARGETS = 32;
 const PAGE_SIZE = 24;
+
+// Rust str::trim uses Unicode White_Space, which differs from JavaScript trim.
+export function hasReviewText(value: string | undefined) {
+  return /\P{White_Space}/u.test(value ?? "");
+}
+
 export function interactionDraft(drawing: Drawing) {
   const rule = drawing.rule;
   return {
@@ -25,7 +31,7 @@ export function DesignInteraction(props: {
 }) {
   const { input, targets, action, offset, original, source } = props.draft;
   const choices = props.drawing.candidates;
-  const results = new Set(choices.filter(shape => shape.text?.trim()).map(shape => shape.id));
+  const results = new Set(choices.filter(shape => hasReviewText(shape.text)).map(shape => shape.id));
   const available = choices.length >= 2 && results.size > 0;
   function toggle(id: string) {
     const list = targets();
