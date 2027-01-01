@@ -1,5 +1,9 @@
-use super::application::{ApplicationChange, ApplicationCommit};
+use super::application::{
+    ApplicationChange, ApplicationCommit, ApplicationView,
+    SummaryQuery::{Exact, Heads, Versions},
+};
 use super::*;
+use aleph_browser_provider_ipc::RuntimeSupport;
 use aleph_protocol::workbench::application::{
     AppBundle, Asset, InputSpec, MediaType, OutputKind, SnapshotRef,
 };
@@ -376,10 +380,8 @@ fn application_versions_require_current_authority() {
     assert_eq!(count(&store), 1);
 }
 
-#[test]
-fn application_versions_recheck_simulation_on_read_save_and_replay() {
+fn simulation_bundle() -> (AppBundle, Document) {
     use aleph_protocol::workbench::trade::{Balance, Simulation};
-    let mut store = Store::open(":memory:").unwrap();
     let mut app = bundle();
     let simulation = ResourceKey {
         kind: ResourceKind::Simulation,
@@ -390,7 +392,7 @@ fn application_versions_recheck_simulation_on_read_save_and_replay() {
         revision: Revision(1),
         fields: vec!["bars.close".into()],
     });
-    let mut source = Document {
+    let source = Document {
         key: simulation.clone(),
         revision: Revision(1),
         body: Body::Simulation(Simulation {
@@ -408,24 +410,33 @@ fn application_versions_recheck_simulation_on_read_save_and_replay() {
             fills: vec![],
         }),
     };
-    let put = |store: &Store, doc: &Document| {
-        store
-            .db
-            .execute(
-                "INSERT OR REPLACE INTO documents(session,scope,resource,document) VALUES(?,?,?,?)",
-                params![
-                    simulation.session,
-                    access().scope(Action::Read).unwrap(),
-                    serde_json::to_string(&simulation).unwrap(),
-                    serde_json::to_string(doc).unwrap()
-                ],
-            )
-            .unwrap();
-    };
+    (app, source)
+}
+
+fn put_simulation(store: &Store, doc: &Document) {
+    let simulation = &doc.key;
+    store
+        .db
+        .execute(
+            "INSERT OR REPLACE INTO documents(session,scope,resource,document) VALUES(?,?,?,?)",
+            params![
+                simulation.session,
+                access().scope(Action::Read).unwrap(),
+                serde_json::to_string(&simulation).unwrap(),
+                serde_json::to_string(doc).unwrap()
+            ],
+        )
+        .unwrap();
+}
+
+#[test]
+fn application_versions_recheck_simulation_on_read_save_and_replay() {
+    let mut store = Store::open(":memory:").unwrap();
+    let (app, mut source) = simulation_bundle();
     let publish =
         |store: &mut Store| commit(store, 0, "publish", ApplicationChange::Publish(app.clone()));
     assert!(publish(&mut store).is_err());
-    put(&store, &source);
+    put_simulation(&store, &source);
     let mut other = access();
     other.subject = "other".into();
     assert!(matches!(
@@ -458,7 +469,7 @@ fn application_versions_recheck_simulation_on_read_save_and_replay() {
     check(&mut store);
     store.source_access.trade = true;
     source.revision = Revision(2);
-    put(&store, &source);
+    put_simulation(&store, &source);
     check(&mut store);
 }
 
@@ -560,4 +571,289 @@ fn application_versions_isolate_projects_and_instances() {
             }
         }
     }
+}
+
+fn remote() -> ApplicationView {
+    ApplicationView {
+        negotiated: true,
+        local: false,
+        support: RuntimeSupport {
+            isolated: true,
+            offline: true,
+            bounded: true,
+            terminable: true,
+        },
+    }
+}
+
+#[test]
+fn application_summary_visibility_and_current_authority() {
+    let mut store = Store::open(":memory:").unwrap();
+    commit(&mut store, 0, "first", ApplicationChange::Publish(bundle())).unwrap();
+    let mut reader = access();
+    reader.actions = [Action::Read].into();
+    let changes = store.db.total_changes();
+    let app = key();
+    struct Guard<'a>(&'a Connection);
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            assert!(self.0.is_autocommit());
+        }
+    }
+    let mut calls = 0;
+    let page = store
+        .app_summaries(&reader, "live", remote(), Exact(&app, Revision(1)), || {
+            calls += 1;
+            Ok(Guard(&store.db))
+        })
+        .unwrap();
+    assert_eq!(calls, 1);
+    assert_eq!(
+        serde_json::to_value(page).unwrap(),
+        serde_json::json!([{"key":app,"revision":"1","summary":"Chart","runnable":false,"reason":"remote_read_only"}])
+    );
+    let heads = |a: &Access, instance: &str, view| {
+        store
+            .app_summaries(a, instance, view, Heads(None), || Ok(()))
+            .unwrap()
+    };
+    assert!(
+        heads(
+            &reader,
+            "live",
+            ApplicationView {
+                local: true,
+                ..remote()
+            }
+        )[0]
+        .runnable
+    );
+    assert!(heads(&reader, "new", remote()).is_empty());
+    assert!(heads(
+        &reader,
+        "live",
+        ApplicationView {
+            negotiated: false,
+            ..remote()
+        }
+    )
+    .is_empty());
+    for other in [
+        Access {
+            project: Some("other".into()),
+            ..access()
+        },
+        Access {
+            subject: "other".into(),
+            ..access()
+        },
+        Access {
+            session: "other".into(),
+            ..access()
+        },
+        Access {
+            actions: Default::default(),
+            ..access()
+        },
+    ] {
+        assert!(heads(&other, "live", remote()).is_empty());
+        assert!(store
+            .app_summaries(&other, "live", remote(), Versions(&app, None), || Ok(()))
+            .unwrap()
+            .is_empty());
+    }
+    assert!(matches!(
+        store.app_summaries(&reader, "live", remote(), Heads(None), || Err::<(), _>(
+            WorkbenchError::Denied
+        )),
+        Err(WorkbenchError::Denied)
+    ));
+    assert_eq!(store.db.total_changes(), changes);
+    store.prepare_deletion("session", "live").unwrap();
+    assert!(store
+        .app_summaries(&reader, "live", remote(), Heads(None), || Ok(()))
+        .unwrap()
+        .is_empty());
+    store.retry_deletion("session", Some("new")).unwrap();
+    let mut fresh = bundle();
+    fresh.summary = "New".into();
+    store
+        .commit_application(
+            &access(),
+            "new",
+            &app,
+            Revision(0),
+            "first",
+            ApplicationChange::Publish(fresh),
+            || Ok(()),
+        )
+        .unwrap();
+    for (instance, expected) in [("live", None), ("new", Some("New"))] {
+        let page = store
+            .app_summaries(
+                &reader,
+                instance,
+                remote(),
+                Exact(&app, Revision(1)),
+                || Ok(()),
+            )
+            .unwrap();
+        assert_eq!(page.first().map(|s| s.summary.as_str()), expected);
+    }
+}
+
+#[test]
+fn application_summary_pages_and_corrupt_rows() {
+    let mut store = Store::open(":memory:").unwrap();
+    for i in 0..17 {
+        let id = format!("item{i:02}");
+        store
+            .commit_application(
+                &access(),
+                "live",
+                &ResourceKey {
+                    id: id.clone(),
+                    ..key()
+                },
+                Revision(0),
+                &id,
+                ApplicationChange::Publish(bundle()),
+                || Ok(()),
+            )
+            .unwrap();
+        let mut app = bundle();
+        app.summary = format!("version{i}");
+        commit(
+            &mut store,
+            i,
+            &format!("publish{i}"),
+            ApplicationChange::Publish(app),
+        )
+        .unwrap();
+    }
+    let app = key();
+    let read = |q| store.app_summaries(&access(), "live", remote(), q, || Ok(()));
+    assert!(matches!(
+        read(Heads(Some(""))),
+        Err(WorkbenchError::Invalid)
+    ));
+    assert!(matches!(
+        read(Versions(&app, Some(Revision(0)))),
+        Err(WorkbenchError::Invalid)
+    ));
+    assert!(matches!(
+        read(Exact(&app, Revision(u64::MAX))),
+        Err(WorkbenchError::Overflow)
+    ));
+    let first = read(Heads(None)).unwrap();
+    assert_eq!(first.len(), 16);
+    assert_eq!(first[0].revision, Revision(17));
+    assert_eq!(first[15].key.id, "item14");
+    let tail = read(Heads(Some("item14"))).unwrap();
+    assert_eq!(
+        tail.iter().map(|s| s.key.id.as_str()).collect::<Vec<_>>(),
+        ["item15", "item16"]
+    );
+    assert!(read(Heads(Some("item16"))).unwrap().is_empty());
+    let versions = read(Versions(&app, None)).unwrap();
+    assert_eq!(versions.len(), 16);
+    assert_eq!(versions[15].revision, Revision(2));
+    let last = read(Versions(&app, Some(Revision(2)))).unwrap();
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].summary, "version0");
+    assert_eq!(read(Exact(&app, Revision(1))).unwrap(), last);
+    assert!(read(Versions(&app, Some(Revision(1)))).unwrap().is_empty());
+    assert!(read(Exact(&app, Revision(18))).unwrap().is_empty());
+    store
+        .db
+        .execute_batch("UPDATE application_versions SET version='bad' WHERE revision=17")
+        .unwrap();
+    assert!(matches!(
+        read(Heads(None)),
+        Err(WorkbenchError::Encoding(_))
+    ));
+    store.db.execute_batch("UPDATE application_versions SET version=(SELECT version FROM application_versions WHERE revision=16) WHERE revision=17").unwrap();
+    assert!(matches!(
+        read(Versions(&app, None)),
+        Err(WorkbenchError::Invalid)
+    ));
+    store
+        .db
+        .execute_batch("DROP TABLE application_versions")
+        .unwrap();
+    assert!(matches!(
+        read(Heads(None)),
+        Err(WorkbenchError::Database(_))
+    ));
+}
+
+#[test]
+fn application_summary_rechecks_sources_before_paging() {
+    let mut store = Store::open(":memory:").unwrap();
+    let (linked, mut source) = simulation_bundle();
+    put_simulation(&store, &source);
+    for i in 0..17 {
+        let id = format!("tail{i:02}");
+        store
+            .commit_application(
+                &access(),
+                "live",
+                &ResourceKey {
+                    id: id.clone(),
+                    ..key()
+                },
+                Revision(0),
+                &id,
+                ApplicationChange::Publish(bundle()),
+                || Ok(()),
+            )
+            .unwrap();
+        commit(
+            &mut store,
+            i,
+            &format!("publish{i}"),
+            ApplicationChange::Publish(bundle()),
+        )
+        .unwrap();
+    }
+    commit(&mut store, 17, "linked", ApplicationChange::Publish(linked)).unwrap();
+    let app = key();
+    let heads =
+        |store: &Store| store.app_summaries(&access(), "live", remote(), Heads(None), || Ok(()));
+    assert_eq!(heads(&store).unwrap()[0].revision, Revision(18));
+    let hidden = |store: &Store| {
+        let page = heads(store).unwrap();
+        assert_eq!(page.len(), 16);
+        assert_eq!(page[0].key.id, "tail00");
+        assert_eq!(page[15].key.id, "tail15");
+        let history = store
+            .app_summaries(&access(), "live", remote(), Versions(&app, None), || Ok(()))
+            .unwrap();
+        assert_eq!(history.len(), 16);
+        assert_eq!(history[0].revision, Revision(17));
+        assert_eq!(history[15].revision, Revision(2));
+        assert!(store
+            .app_summaries(
+                &access(),
+                "live",
+                remote(),
+                Exact(&app, Revision(18)),
+                || Ok(())
+            )
+            .unwrap()
+            .is_empty());
+    };
+    store.source_access.trade = false;
+    hidden(&store);
+    store.source_access.trade = true;
+    source.revision = Revision(2);
+    put_simulation(&store, &source);
+    hidden(&store);
+    store
+        .db
+        .execute_batch("UPDATE documents SET document='broken'")
+        .unwrap();
+    assert!(matches!(heads(&store), Err(WorkbenchError::Encoding(_))));
+    store.db.execute_batch("DELETE FROM documents").unwrap();
+    hidden(&store);
 }

@@ -1,6 +1,8 @@
 use super::*;
+use crate::workbench::application::app_summary;
+use aleph_browser_provider_ipc::RuntimeSupport;
 use aleph_protocol::workbench::{
-    application::{validate_version, AppBundle, AppVersion, OutputKind},
+    application::{validate_version, AppBundle, AppSummary, AppVersion, OutputKind},
     catalog::valid_id,
 };
 use std::collections::BTreeMap;
@@ -30,6 +32,49 @@ fn number(revision: Revision) -> Result<i64> {
     i64::try_from(revision.0).map_err(|_| WorkbenchError::Overflow)
 }
 
+// Supplied by Core from the negotiated connection and host, never deserialized.
+#[derive(Clone, Copy)]
+pub(crate) struct ApplicationView {
+    pub(crate) negotiated: bool,
+    pub(crate) local: bool,
+    pub(crate) support: RuntimeSupport,
+}
+
+pub(crate) enum SummaryQuery<'a> {
+    Exact(&'a ResourceKey, Revision),
+    Heads(Option<&'a str>),
+    Versions(&'a ResourceKey, Option<Revision>),
+}
+
+fn read_scope(
+    db: &Connection,
+    access: &Access,
+    instance: &str,
+    key: Option<&ResourceKey>,
+) -> Result<String> {
+    let scope = access.scope(Action::Read)?;
+    if key.is_some_and(|k| k.session != access.session) {
+        return Err(WorkbenchError::Denied);
+    }
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pending_deletions WHERE session=?)",
+        [&access.session],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(WorkbenchError::Denied);
+    }
+    if instance.trim().is_empty() || instance.len() > 256 {
+        return Err(WorkbenchError::Invalid);
+    }
+    if let Some(key) = key {
+        if key.kind != ResourceKind::Application {
+            return Err(WorkbenchError::Invalid);
+        }
+        check_id(&key.id)?;
+    }
+    Ok(scope)
+}
+
 struct Application<'a> {
     access: &'a Access,
     scope: String,
@@ -46,23 +91,7 @@ impl<'a> Application<'a> {
         key: &'a ResourceKey,
         sources: SourceAccess,
     ) -> Result<Self> {
-        let scope = access.scope(Action::Read)?;
-        if key.session != access.session
-            || db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pending_deletions WHERE session=?)",
-                [&access.session],
-                |r| r.get::<_, bool>(0),
-            )?
-        {
-            return Err(WorkbenchError::Denied);
-        }
-        if key.kind != ResourceKind::Application
-            || instance.trim().is_empty()
-            || instance.len() > 256
-        {
-            return Err(WorkbenchError::Invalid);
-        }
-        check_id(&key.id)?;
+        let scope = read_scope(db, access, instance, Some(key))?;
         Ok(Self {
             access,
             scope,
@@ -72,8 +101,7 @@ impl<'a> Application<'a> {
         })
     }
 
-    fn check(&self, db: &Connection, version: &AppVersion) -> Result<()> {
-        validate_version(version).map_err(|_| WorkbenchError::Invalid)?;
+    fn check_sources(&self, db: &Connection, version: &AppVersion) -> Result<()> {
         if !version.bundle.sources.is_empty() && !self.sources.trade {
             return Err(WorkbenchError::Denied);
         }
@@ -83,7 +111,7 @@ impl<'a> Application<'a> {
         Ok(())
     }
 
-    fn load(&self, db: &Connection, at: Revision) -> Result<AppVersion> {
+    fn load_validated(&self, db: &Connection, at: Revision) -> Result<AppVersion> {
         if at.0 == 0 {
             return Err(WorkbenchError::Invalid);
         }
@@ -106,12 +134,125 @@ impl<'a> Application<'a> {
         if version.key != *self.key || version.revision != at {
             return Err(WorkbenchError::Invalid);
         }
-        self.check(db, &version)?;
+        validate_version(&version).map_err(|_| WorkbenchError::Invalid)?;
+        Ok(version)
+    }
+
+    fn load(&self, db: &Connection, at: Revision) -> Result<AppVersion> {
+        let version = self.load_validated(db, at)?;
+        self.check_sources(db, &version)?;
         Ok(version)
     }
 }
 
 impl Store {
+    // Resume from the last visible id (heads) or revision (versions), exclusively.
+    pub(crate) fn app_summaries<G>(
+        &self,
+        access: &Access,
+        instance: &str,
+        view: ApplicationView,
+        query: SummaryQuery<'_>,
+        current: impl FnOnce() -> Result<G>,
+    ) -> Result<Vec<AppSummary>> {
+        let _authority = current()?;
+        if !view.negotiated {
+            return Ok(Vec::new());
+        }
+        let tx = self.db.unchecked_transaction()?;
+        let key = match query {
+            SummaryQuery::Exact(key, _) | SummaryQuery::Versions(key, _) => Some(key),
+            SummaryQuery::Heads(_) => None,
+        };
+        let scope = match read_scope(&tx, access, instance, key) {
+            Err(WorkbenchError::Denied) => return Ok(Vec::new()),
+            result => result?,
+        };
+        let mut page = Vec::new();
+        let mut visit = |key: &ResourceKey, revision| -> Result<bool> {
+            let app = Application {
+                access,
+                scope: scope.clone(),
+                instance,
+                key,
+                sources: self.source_access,
+            };
+            let version = match app.load_validated(&tx, revision) {
+                Err(WorkbenchError::NotFound) if matches!(query, SummaryQuery::Exact(..)) => {
+                    return Ok(false)
+                }
+                result => result?,
+            };
+            // Only source failures may turn a valid stored version into a hidden item.
+            match app.check_sources(&tx, &version) {
+                Err(
+                    WorkbenchError::Denied | WorkbenchError::NotFound | WorkbenchError::Invalid,
+                ) => return Ok(true),
+                result => result?,
+            }
+            if let Some(summary) =
+                app_summary(&version, true, view.negotiated, view.local, &view.support)
+                    .map_err(|_| WorkbenchError::Invalid)?
+            {
+                page.push(summary);
+            }
+            Ok(page.len() < 16)
+        };
+        match query {
+            SummaryQuery::Exact(key, revision) => {
+                visit(key, revision)?;
+            }
+            SummaryQuery::Heads(after) => {
+                if let Some(id) = after {
+                    check_id(id)?;
+                }
+                // Choose the actual head before checking visibility. Never promote an older row.
+                let mut stmt = tx.prepare(
+                    "SELECT app_id,MAX(revision) FROM application_versions
+                    WHERE session=? AND scope=? AND instance=? AND app_id>?
+                    GROUP BY app_id ORDER BY app_id",
+                )?;
+                let mut rows = stmt.query(params![
+                    access.session,
+                    scope,
+                    instance,
+                    after.unwrap_or("")
+                ])?;
+                while let Some(row) = rows.next()? {
+                    let key = ResourceKey {
+                        session: access.session.clone(),
+                        kind: ResourceKind::Application,
+                        id: row.get(0)?,
+                    };
+                    check_id(&key.id)?;
+                    if !visit(&key, Revision(row.get::<_, i64>(1)? as u64))? {
+                        break;
+                    }
+                }
+            }
+            SummaryQuery::Versions(key, before) => {
+                let ceiling = match before {
+                    Some(Revision(0)) => return Err(WorkbenchError::Invalid),
+                    Some(at) => number(at)? - 1,
+                    None => i64::MAX,
+                };
+                let mut stmt = tx.prepare(
+                    "SELECT revision FROM application_versions
+                    WHERE session=? AND scope=? AND instance=? AND app_id=? AND revision<=?
+                    ORDER BY revision DESC",
+                )?;
+                let mut rows =
+                    stmt.query(params![access.session, scope, instance, key.id, ceiling])?;
+                while let Some(row) = rows.next()? {
+                    if !visit(key, Revision(row.get::<_, i64>(0)? as u64))? {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(page)
+    }
+
     pub(crate) fn app_version<G>(
         &self,
         access: &Access,
@@ -200,7 +341,8 @@ impl Store {
             bundle,
             config,
         };
-        app.check(&tx, &version)?;
+        validate_version(&version).map_err(|_| WorkbenchError::Invalid)?;
+        app.check_sources(&tx, &version)?;
         tx.execute(
             "INSERT INTO application_versions(
                 session,scope,instance,app_id,revision,version,request,fingerprint)
