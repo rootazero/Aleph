@@ -1,4 +1,4 @@
-use aleph_protocol::workbench::Revision;
+use aleph_protocol::workbench::{ResourceKind, Revision};
 use nsh_core::{prelude::*, JsonValue};
 use shared_ui_logic::panel::workbench::{WorkbenchModel as State, WorkspaceEffect, WorkspaceEvent};
 
@@ -10,8 +10,8 @@ fn decimal_revision(resource: &JsonValue) -> bool {
 }
 
 fn decode_event(mut event: JsonValue) -> Option<WorkspaceEvent> {
+    let application = event.pointer("/key/kind").and_then(JsonValue::as_str) == Some("application");
     if decimal_revision(&event) {
-        let application = event["key"]["kind"] == "application";
         for path in ["/result/revision", "/revision"] {
             if let Some(value) = event.pointer_mut(path) {
                 if application {
@@ -26,7 +26,20 @@ fn decode_event(mut event: JsonValue) -> Option<WorkspaceEvent> {
             }
         }
     }
-    serde_json::from_value(event).ok()
+    let event = serde_json::from_value(event).ok()?;
+    // Serde also accepts positional keys and externally tagged unit variants.
+    match &event {
+        WorkspaceEvent::Open { key, .. }
+        | WorkspaceEvent::Offer { key, .. }
+        | WorkspaceEvent::Resolve { key, .. }
+        | WorkspaceEvent::Save { key, .. }
+        | WorkspaceEvent::RevokeResource { key, .. }
+            if key.kind == ResourceKind::Application && !application =>
+        {
+            None
+        }
+        _ => Some(event),
+    }
 }
 
 /// Keeps resource requests and local editor state for one mounted chat.
@@ -165,6 +178,52 @@ mod tests {
             assert_eq!(show["resource"]["revision"], revision);
             assert_eq!(show["viewport"]["base_revision"], large);
         }
+    }
+
+    #[test]
+    fn application_dispatch_rejects_alternate_keys_before_consuming_requests() {
+        let scope = json!({"endpoint":"ipc","subject":"me","connection":"1","project":"p","project_generation":1,"session":"s","run":"r","generation":1});
+        let key = json!({"session":"s","kind":"application","id":"app"});
+        for alternate in [
+            json!(["s", "application", "app"]),
+            json!({"session":"s","kind":{"application":null},"id":"app"}),
+        ] {
+            let mut model = WorkbenchModel::new();
+            model.dispatch(json!({"type":"switch","scope":scope,"workspace":[{"id":"catalog","status":"enabled","documentKind":"surface","accepts":["surface"]}]}));
+            let open = json!({"type":"open","scope":scope,"key":key});
+            let pending = model.dispatch(open);
+            let resolve = |request: &JsonValue| json!({"type":"resolve","scope":scope,"key":key,"request":request,"result":{"status":"granted","revision":"1"},"activity":idle()});
+            let mut invalid = resolve(&pending["request"]);
+            invalid["key"] = alternate.clone();
+            invalid["result"]["revision"] = json!(1);
+            for event in [
+                invalid,
+                json!({"type":"offer","scope":scope,"key":alternate}),
+                json!({"type":"open","scope":scope,"key":alternate}),
+                json!({"type":"revoke_resource","scope":scope,"key":alternate}),
+            ] {
+                assert_eq!(
+                    model.dispatch(event.clone())["reason"],
+                    "invalid_event",
+                    "{event}"
+                );
+            }
+            let show = model.dispatch(resolve(&pending["request"]));
+            assert_eq!(show["resource"]["revision"], "1");
+            let save = json!({"type":"save","scope":scope,"key":alternate,"revision":1,"viewport":{"scroll":7,"zoom":1.0}});
+            assert_eq!(model.dispatch(save)["reason"], "invalid_event");
+        }
+    }
+
+    #[test]
+    fn workbench_dispatch_retains_legacy_document_key_forms() {
+        let mut model = WorkbenchModel::new();
+        let scope = json!({"endpoint":"ipc","subject":"me","connection":"1","project":"p","project_generation":1,"session":"s","run":"r","generation":1});
+        model.dispatch(json!({"type":"switch","scope":scope,"workspace":[{"id":"canvas","status":"enabled","documentKind":"canvas","accepts":[]}]}));
+        let pending =
+            model.dispatch(json!({"type":"open","scope":scope,"key":["s","canvas","doc"]}));
+        let show = model.dispatch(json!({"type":"resolve","scope":scope,"key":{"session":"s","kind":{"canvas":null},"id":"doc"},"request":pending["request"],"result":{"status":"granted","revision":1},"activity":idle()}));
+        assert_eq!(show["resource"]["revision"], 1);
     }
 
     fn idle() -> serde_json::Value {
