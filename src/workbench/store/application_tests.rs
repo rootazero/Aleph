@@ -474,7 +474,7 @@ fn application_versions_recheck_simulation_on_read_save_and_replay() {
 }
 
 #[test]
-fn publish_application_is_internal_only() {
+fn publish_application_requires_agent_authority() {
     use crate::builtin_tools::workbench::WorkbenchArgs;
     use crate::workbench::{Command, DocumentCall};
 
@@ -482,15 +482,22 @@ fn publish_application_is_internal_only() {
     let get = serde_json::json!({"action":"get", "key":ResourceKey { kind: ResourceKind::Document, ..key() }});
     let args: WorkbenchArgs = serde_json::from_value(get.clone()).unwrap();
     assert_eq!(serde_json::to_value(args).unwrap(), get);
-    assert!(!schema.contains("publish_application"));
-    assert!(!schema.contains("AppBundle"));
+    assert!(schema.contains("publish_application"));
+    assert!(schema.contains("AppBundle"));
     let mut store = Store::open(":memory:").unwrap();
     for kind in [ResourceKind::Application, ResourceKind::Document] {
         let key = ResourceKey { kind, ..key() };
         let frame = serde_json::json!({"action":"publish_application", "key":key,
             "base_revision":"0", "request_id":"new", "bundle":bundle()});
-        assert!(serde_json::from_value::<Command>(frame.clone()).is_err());
-        assert!(serde_json::from_value::<WorkbenchArgs>(frame).is_err());
+        let valid = kind == ResourceKind::Application;
+        assert_eq!(
+            serde_json::from_value::<Command>(frame.clone()).is_ok(),
+            valid
+        );
+        assert_eq!(
+            serde_json::from_value::<WorkbenchArgs>(frame.clone()).is_ok(),
+            valid
+        );
         let command = Command::PublishApplication {
             key,
             base_revision: Revision(0),
@@ -498,7 +505,7 @@ fn publish_application_is_internal_only() {
             bundle: bundle(),
         };
         assert_eq!(command.session(), access().session);
-        assert!(serde_json::to_value(&command).is_err());
+        assert_eq!(serde_json::to_value(&command).unwrap(), frame);
         let call = DocumentCall {
             store: &mut store,
             instance: Some("live"),

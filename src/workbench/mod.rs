@@ -117,10 +117,11 @@ pub enum Command {
     Apply {
         edit: Edit,
     },
-    // Only the internal agent path can submit publications.
-    #[serde(skip)]
-    #[schemars(skip)]
     PublishApplication {
+        #[serde(
+            deserialize_with = "aleph_protocol::workbench::application::deserialize_application_key"
+        )]
+        #[schemars(schema_with = "aleph_protocol::workbench::application::application_key_schema")]
         key: ResourceKey,
         base_revision: Revision,
         request_id: String,

@@ -1,6 +1,7 @@
 //! Static bundle checks only. Core authorizes snapshot access and the host
 //! independently enforces runtime isolation and resource limits.
 use super::{catalog::valid_id, Object, ResourceKey, ResourceKind, Revision};
+use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{de, Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -84,6 +85,7 @@ impl<'de> Deserialize<'de> for AppSummary {
 }
 
 workbench_object! {
+    #[derive(JsonSchema)]
     pub struct AppBundle {
         pub entry: String,
         #[serde(deserialize_with = "deserialize_assets")]
@@ -144,14 +146,16 @@ fn unique_map<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 workbench_object! {
+    #[derive(JsonSchema)]
     pub struct Asset {
         pub media_type: MediaType,
         pub content: String,
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]
+#[schemars(!try_from)]
 pub enum MediaType {
     #[serde(rename = "text/html")]
     Html,
@@ -172,8 +176,8 @@ impl TryFrom<String> for MediaType {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InputSpec {
     Integer {
         id: String,
@@ -235,8 +239,9 @@ impl InputSpec {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", try_from = "String")]
+#[schemars(!try_from)]
 pub enum OutputKind {
     Quote,
     SaveVersion,
@@ -253,7 +258,9 @@ impl TryFrom<String> for OutputKind {
 }
 
 workbench_object! {
+    #[derive(JsonSchema)]
     pub struct SnapshotRef {
+        #[schemars(schema_with = "simulation_key_schema")]
         #[serde(deserialize_with = "deserialize_simulation_key")]
         pub key: ResourceKey,
         pub revision: Revision,
@@ -261,7 +268,24 @@ workbench_object! {
     }
 }
 
-fn deserialize_application_key<'de, D: Deserializer<'de>>(d: D) -> Result<ResourceKey, D::Error> {
+fn typed_key_schema(generator: &mut SchemaGenerator, kind: ResourceKind) -> Schema {
+    let mut schema = ResourceKey::json_schema(generator);
+    schema.get_mut("properties").unwrap()["kind"] =
+        serde_json::json!({"type":"string","enum":[kind]});
+    schema
+}
+
+pub fn application_key_schema(generator: &mut SchemaGenerator) -> Schema {
+    typed_key_schema(generator, ResourceKind::Application)
+}
+
+fn simulation_key_schema(generator: &mut SchemaGenerator) -> Schema {
+    typed_key_schema(generator, ResourceKind::Simulation)
+}
+
+pub fn deserialize_application_key<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<ResourceKey, D::Error> {
     typed_key(d, ResourceKind::Application)
 }
 

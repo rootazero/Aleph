@@ -80,7 +80,7 @@ fn command_kind(command: &Command) -> Result<Option<ResourceKind>, Error> {
 
 fn parse(method: &str, mut params: Value) -> Result<Command, Error> {
     let action = method.strip_prefix("workbench.").ok_or(Error::Invalid)?;
-    if params.get("include_catalog").is_some() {
+    if action == "publish_application" || params.get("include_catalog").is_some() {
         return Err(Error::Invalid);
     }
     if params
@@ -2925,6 +2925,9 @@ mod tests {
     }
     #[test]
     fn workbench_rpc_rejects_injected_actions_mode_and_identity() {
+        let mut params = serde_json::to_value(super::publication("s")).unwrap();
+        params.as_object_mut().unwrap().remove("action");
+        assert!(parse("workbench.publish_application", params).is_err());
         assert!(parse("workbench.list", json!({"session":"s"})).is_ok());
         assert!(parse(
             "workbench.list",

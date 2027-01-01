@@ -18,6 +18,7 @@ impl AlephTool for WorkbenchTool {
     const DESCRIPTION: &'static str = concat!(
         "Sheets, documents and surfaces (list with include_catalog=true for keys and catalog_versions, v2 only if listed this turn). Create at revision '0', edit last read revision. Reuse request_id only for identical retries or receipts. ",
         "Import/export artifact_id (markdown documents, csv sheets, html export either). Put_block upserts IDs. Copy_grid snapshots with new IDs; read before edit_grid. Set_cell is literal. Paste string, {number: decimal string} or {formula: =SUM(A1:B2)} rows. Read display cells and input sources. Zero-based. ",
+        "Use publish_application only on an authorized live root turn that negotiated workspace apps. Key kind application, base_revision '0' for new apps. Bundle entry index.html, assets map paths to {media_type (text/html, text/css, text/javascript), content}. Publish never runs the app or confirms actions. ",
         "Default v1. V2 adds embeds and present_answer (inline cumulative block, finish with complete=true). Never upgrade. Form/dashboard: <=256 unique ASCII alphanumeric/-/_ IDs, one placement each, omit parent for roots, depth <=8. Start complete=false, append_components then finish_surface. Set_input/move_component after finish. Refresh_reference pins a newer same-source revision. Buttons name inputs or design selections. Writes never send."
     );
     type Args = WorkbenchArgs;

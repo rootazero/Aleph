@@ -202,6 +202,16 @@ fn workspace_document_schema() -> serde_json::Value {
     }
     ops.extend(refs);
     schema["$defs"].as_object_mut().unwrap().extend(grid);
+
+    // Providers flatten the action union using the first occurrence of each
+    // property. Expose both key domains there while each branch stays strict.
+    let mut key = schema["$defs"]["ResourceKey"].clone();
+    if let Some(kinds) = key["properties"]["kind"]["enum"].as_array_mut() {
+        kinds.push(serde_json::json!(
+            aleph_protocol::workbench::ResourceKind::Application
+        ));
+        schema["properties"] = serde_json::json!({"key":key});
+    }
     schema
 }
 
@@ -817,7 +827,33 @@ mod tests {
         assert!(serde_json::from_value::<WorkbenchArgs>(apply).is_ok());
 
         use crate::providers::protocols::openai_common::openai_strict_schema::deref_json_schema;
-        let encoded = schema.to_string();
+        // The full nine-action schema is charged by registry_schema_bytes_ratchet.
+        // Keep the original eight-action budget independent of the new branch.
+        let mut legacy = schema.clone();
+        let branches = legacy["oneOf"].as_array_mut().unwrap();
+        assert_eq!(branches.len(), 9);
+        branches.retain(|b| b["properties"]["action"]["const"] != "publish_application");
+        assert_eq!(branches.len(), 8);
+        let mut key = legacy["$defs"]["ResourceKey"].clone();
+        assert_eq!(
+            key["properties"]["kind"]["enum"].as_array().unwrap().len(),
+            12
+        );
+        key["properties"]["kind"]["enum"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("application"));
+        assert_eq!(
+            legacy.as_object_mut().unwrap().remove("properties"),
+            Some(json!({"key":key}))
+        );
+        // All publication-only definitions are single-use and already inlined.
+        let encoded = legacy.to_string();
+        for name in legacy["$defs"].as_object().unwrap().keys() {
+            assert!(encoded.contains(&format!("\"#/$defs/{name}\"")), "{name}");
+        }
+        deref_json_schema(&mut legacy);
+        assert!(!legacy.to_string().contains("\"$ref\""));
         let guidance = &original["$defs"]["AnswerBlock"]["properties"]["inputs"]["description"];
         let answer = schema["oneOf"]
             .as_array()
@@ -868,6 +904,7 @@ mod tests {
         // Undo the two model-only changes before comparing every original constraint.
         let mut actual = expand_private_definitions(schema.clone(), &original);
         let mut expected = expand_private_definitions(original, schema);
+        actual.as_object_mut().unwrap().remove("properties");
         let actions = actual.as_object_mut().unwrap().remove("oneOf").unwrap();
         let mut commands = actions.as_array().unwrap().clone();
         let answer = commands.remove(
@@ -916,6 +953,83 @@ mod tests {
             "{} bytes",
             encoded.len()
         );
+    }
+
+    fn publication_args() -> serde_json::Value {
+        serde_json::json!({"action":"publish_application","key":{"session":"s","kind":"application","id":"a"},
+            "base_revision":"0","request_id":"r","bundle":{"entry":"index.html","summary":"demo",
+            "assets":{"index.html":{"media_type":"text/html","content":"<p>Hello</p>"}},
+            "inputs":[{"kind":"integer","id":"n","min":1,"max":2,"default":1},{"kind":"boolean","id":"b","default":true}],
+            "outputs":["quote","save_version"],"sources":[{"key":{"session":"s","kind":"simulation","id":"sim"},"revision":"1","fields":["bars.close"]}]}})
+    }
+
+    #[test]
+    fn workspace_document_publish_application_contract() {
+        use crate::builtin_tools::workbench::WorkbenchArgs;
+        use serde_json::json;
+        let schema = super::workspace_document_schema();
+        let raw = schemars::schema_for!(WorkbenchArgs).to_value();
+        let validators = [&schema, &raw].map(|s| jsonschema::validator_for(s).unwrap());
+        let publish = publication_args();
+        let args: WorkbenchArgs = serde_json::from_value(publish.clone()).unwrap();
+        let WorkbenchArgs::Document(crate::workbench::Command::PublishApplication {
+            bundle, ..
+        }) = &args
+        else {
+            panic!("expected publication");
+        };
+        aleph_protocol::workbench::application::validate_bundle(bundle).unwrap();
+        assert_eq!(serde_json::to_value(args).unwrap(), publish);
+        for validator in &validators {
+            assert!(validator.is_valid(&publish));
+        }
+        for (path, value) in [
+            ("/key", json!(["s", "application", "a"])),
+            ("/key/kind", json!("document")),
+            ("/key/kind", json!({"application":null})),
+            (
+                "/bundle/assets/index.html/media_type",
+                json!({"text/html":null}),
+            ),
+            ("/bundle/inputs/0", json!(["integer", "n", 0, 2, 1])),
+            ("/bundle/inputs/1/default", json!(1)),
+            ("/bundle/outputs/0", json!({"quote":null})),
+            ("/bundle/sources/0/key/kind", json!("application")),
+            ("/bundle/sources/0/key", json!(["s", "simulation", "sim"])),
+        ] {
+            let mut bad = publish.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            for validator in &validators {
+                assert!(!validator.is_valid(&bad), "{path}");
+            }
+            assert!(
+                serde_json::from_value::<WorkbenchArgs>(bad).is_err(),
+                "{path}"
+            );
+        }
+        for path in [
+            "",
+            "/key",
+            "/bundle",
+            "/bundle/assets/index.html",
+            "/bundle/inputs/0",
+            "/bundle/sources/0",
+            "/bundle/sources/0/key",
+        ] {
+            let mut bad = publish.clone();
+            bad.pointer_mut(path).unwrap()["extra"] = json!(true);
+            for validator in &validators {
+                assert!(!validator.is_valid(&bad), "{path}");
+            }
+            assert!(
+                serde_json::from_value::<WorkbenchArgs>(bad).is_err(),
+                "{path}"
+            );
+        }
+        let get = json!({"action":"get","key":publish["key"]});
+        for validator in &validators {
+            assert!(!validator.is_valid(&get));
+        }
     }
 
     #[test]
@@ -969,7 +1083,7 @@ mod tests {
             let props = &params["properties"];
             assert_eq!(params["required"], json!(["action"]));
             let actions = props["action"]["enum"].as_array().unwrap();
-            assert_eq!(actions.len(), 8);
+            assert_eq!(actions.len(), 9);
             for branch in schema["oneOf"].as_array().unwrap() {
                 let fields = &branch["properties"];
                 assert!(actions.contains(&fields["action"]["const"]));
@@ -984,6 +1098,47 @@ mod tests {
             deref_json_schema(&mut params);
             ensure_property_types(&mut params);
             assert!(!params.to_string().contains("\"$ref\""));
+            for adapted in [&params, &gemini] {
+                let validator = jsonschema::validator_for(adapted).unwrap();
+                for call in [
+                    publication_args(),
+                    json!({"action":"get","key":{"session":"s","kind":"document","id":"a"}}),
+                ] {
+                    validator.validate(&call).unwrap();
+                }
+                let props = &adapted["properties"];
+                let kinds = props["key"]["properties"]["kind"]["enum"]
+                    .as_array()
+                    .unwrap();
+                assert_eq!(kinds.len(), 13);
+                assert!(kinds.contains(&json!("application")));
+                assert!(!kinds.contains(&json!("simulation")));
+                let bundle = &props["bundle"]["properties"];
+                assert_eq!(
+                    bundle["sources"]["items"]["properties"]["key"]["properties"]["kind"]["enum"],
+                    json!(["simulation"])
+                );
+                assert_eq!(
+                    bundle["outputs"]["items"]["enum"],
+                    json!(["quote", "save_version"])
+                );
+                assert_eq!(bundle["assets"]["type"], "object");
+            }
+            let bundle = &params["properties"]["bundle"]["properties"];
+            assert_eq!(
+                bundle["assets"]["additionalProperties"]["properties"]["media_type"]["enum"],
+                json!(["text/html", "text/css", "text/javascript"])
+            );
+            assert_eq!(
+                bundle["inputs"]["items"]["oneOf"].as_array().unwrap().len(),
+                2
+            );
+            let defaults = &gemini["properties"]["bundle"]["properties"]["inputs"]["items"]
+                ["properties"]["default"];
+            assert_eq!(
+                defaults["anyOf"],
+                json!([{"type":"integer"},{"type":"boolean"}])
+            );
             let ops = params["properties"]["edit"]["properties"]["ops"]["items"]["oneOf"]
                 .as_array()
                 .unwrap();
