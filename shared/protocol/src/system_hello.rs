@@ -67,6 +67,7 @@ pub enum Feature {
     WorkspaceCatalogV2,
     WorkspaceSelectionV2,
     WorkspaceSelectionV3,
+    WorkspaceSelectionV4,
     WorkspaceTradeV1,
     /// Simulation reads encode bar and fill timestamps as decimal u64 strings.
     WorkspaceTradeTimeV1,
@@ -92,6 +93,7 @@ impl Serialize for Feature {
             Feature::WorkspaceCatalogV2 => s.serialize_str("workspace_catalog_v2"),
             Feature::WorkspaceSelectionV2 => s.serialize_str("workspace_selection_v2"),
             Feature::WorkspaceSelectionV3 => s.serialize_str("workspace_selection_v3"),
+            Feature::WorkspaceSelectionV4 => s.serialize_str("workspace_selection_v4"),
             Feature::WorkspaceTradeV1 => s.serialize_str("workspace_trade_v1"),
             Feature::WorkspaceTradeTimeV1 => s.serialize_str("workspace_trade_time_v1"),
             Feature::WorkspaceTray => s.serialize_str("workspace_tray"),
@@ -119,6 +121,7 @@ impl<'de> Deserialize<'de> for Feature {
             "workspace_catalog_v2" => Feature::WorkspaceCatalogV2,
             "workspace_selection_v2" => Feature::WorkspaceSelectionV2,
             "workspace_selection_v3" => Feature::WorkspaceSelectionV3,
+            "workspace_selection_v4" => Feature::WorkspaceSelectionV4,
             "workspace_trade_v1" => Feature::WorkspaceTradeV1,
             "workspace_trade_time_v1" => Feature::WorkspaceTradeTimeV1,
             "workspace_tray" => Feature::WorkspaceTray,
@@ -148,6 +151,7 @@ impl Feature {
                 | Feature::WorkspaceCatalogV2
                 | Feature::WorkspaceSelectionV2
                 | Feature::WorkspaceSelectionV3
+                | Feature::WorkspaceSelectionV4
                 | Feature::WorkspaceTradeV1
                 | Feature::WorkspaceTradeTimeV1
         )
@@ -232,6 +236,21 @@ pub fn admits_selection_v3(
         }
 }
 
+/// Wire support only. Research access must be checked separately by the gateway.
+pub fn admits_selection_v4(features: &[Feature]) -> bool {
+    use Feature::*;
+    [
+        WorkspaceV1,
+        WorkspaceCatalogV1,
+        WorkspaceCatalogV2,
+        LiveEvents,
+        ChatTranscript,
+        WorkspaceSelectionV4,
+    ]
+    .iter()
+    .all(|feature| features.contains(feature))
+}
+
 /// Select distinct implemented features in the client's preference order.
 pub fn negotiate_features(requested: &[Feature], implemented: &[Feature]) -> Vec<Feature> {
     let mut negotiated = Vec::new();
@@ -257,6 +276,9 @@ pub fn negotiate_features(requested: &[Feature], implemented: &[Feature]) -> Vec
         && !admits_selection_v3(&negotiated, &Component::Chart)
     {
         negotiated.retain(|feature| *feature != Feature::WorkspaceSelectionV3);
+    }
+    if !admits_selection_v4(&negotiated) {
+        negotiated.retain(|feature| *feature != Feature::WorkspaceSelectionV4);
     }
     if !admits_design_review(&negotiated) {
         negotiated.retain(|feature| *feature != Feature::WorkspaceDesignReviewV1);
@@ -538,5 +560,32 @@ mod tests {
         assert_eq!(back.subject, None);
         assert!(!back.first_ai_required);
         assert_eq!(serde_json::to_value(&back).unwrap(), wire);
+    }
+
+    #[test]
+    fn selection_v4_requires_explicit_bilateral_support_and_history() {
+        use Feature::*;
+        let v4: Feature = serde_json::from_str(r#""workspace_selection_v4""#).unwrap();
+        assert_eq!(v4, WorkspaceSelectionV4);
+        assert!(v4.is_known());
+        assert_eq!(
+            serde_json::to_string(&v4).unwrap(),
+            r#""workspace_selection_v4""#
+        );
+        let full = [
+            WorkspaceV1,
+            WorkspaceCatalogV1,
+            WorkspaceCatalogV2,
+            LiveEvents,
+            ChatTranscript,
+            v4.clone(),
+        ];
+        assert_eq!(negotiate_features(&full, &full), full);
+        for missing in &full {
+            let partial: Vec<_> = full.iter().filter(|f| *f != missing).cloned().collect();
+            assert!(!admits_selection_v4(&partial));
+            assert!(!negotiate_features(&partial, &full).contains(&v4));
+            assert!(!negotiate_features(&full, &partial).contains(&v4));
+        }
     }
 }

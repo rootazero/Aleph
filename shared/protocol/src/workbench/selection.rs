@@ -128,6 +128,26 @@ impl Selection {
                         }
                     })
             }
+            4 => {
+                let [item] = self.items.as_slice() else {
+                    return false;
+                };
+                let SelectionRange::Evidence {
+                    run_id,
+                    source_id,
+                    digest,
+                } = &item.range
+                else {
+                    return false;
+                };
+                item.component == Component::Evidence
+                    && item.key.kind == super::ResourceKind::Research
+                    && item.revision.0 > 0
+                    && valid_file_version(digest)
+                    // Match the research capture locator byte limit.
+                    && [&item.key.session, &item.key.id, &item.session_instance, run_id, source_id]
+                        .iter().all(|s| s.len() <= 8192 && !s.trim().is_empty())
+            }
             _ => false,
         }
     }
@@ -168,6 +188,11 @@ pub enum Side {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SelectionRange {
+    Evidence {
+        run_id: String,
+        source_id: String,
+        digest: String,
+    },
     Cells(CellRange),
     Lines(LineRange),
     Paragraph {
@@ -270,9 +295,18 @@ impl<'de> Deserialize<'de> for SelectionRange {
             block: Option<String>,
             #[serde(default, deserialize_with = "present")]
             symbol: Option<String>,
+            #[serde(default, deserialize_with = "present")]
+            run_id: Option<String>,
+            #[serde(default, deserialize_with = "present")]
+            source_id: Option<String>,
+            #[serde(default, deserialize_with = "present")]
+            digest: Option<String>,
         }
         match Object::<Fields>::deserialize(d)?.0 {
             Fields {
+                run_id: None,
+                source_id: None,
+                digest: None,
                 kind: RangeKind::Cells,
                 block: None,
                 symbol: None,
@@ -287,6 +321,9 @@ impl<'de> Deserialize<'de> for SelectionRange {
                 end: None,
             } => Ok(Self::Cells(CellRange { rows, columns })),
             Fields {
+                run_id: None,
+                source_id: None,
+                digest: None,
                 kind: RangeKind::Lines,
                 block: None,
                 symbol: None,
@@ -309,6 +346,9 @@ impl<'de> Deserialize<'de> for SelectionRange {
                 end,
             })),
             Fields {
+                run_id: None,
+                source_id: None,
+                digest: None,
                 kind: RangeKind::Paragraph,
                 block: Some(block),
                 symbol: None,
@@ -323,6 +363,9 @@ impl<'de> Deserialize<'de> for SelectionRange {
                 end: None,
             } => Ok(Self::Paragraph { block }),
             Fields {
+                run_id: None,
+                source_id: None,
+                digest: None,
                 kind: RangeKind::Time,
                 block: None,
                 symbol: Some(symbol),
@@ -336,6 +379,27 @@ impl<'de> Deserialize<'de> for SelectionRange {
                 start: Some(Endpoint::Time(start)),
                 end: Some(Endpoint::Time(end)),
             } => Ok(Self::Time { symbol, start, end }),
+            Fields {
+                kind: RangeKind::Evidence,
+                run_id: Some(run_id),
+                source_id: Some(source_id),
+                digest: Some(digest),
+                block: None,
+                symbol: None,
+                rows: None,
+                columns: None,
+                reference: None,
+                owner: None,
+                path: None,
+                side: None,
+                version: None,
+                start: None,
+                end: None,
+            } => Ok(Self::Evidence {
+                run_id,
+                source_id,
+                digest,
+            }),
             _ => Err(de::Error::custom("invalid selection range")),
         }
     }
@@ -354,6 +418,7 @@ pub enum Component {
     Diff,
     Paragraph,
     Chart,
+    Evidence,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -363,6 +428,7 @@ pub enum RangeKind {
     Lines,
     Paragraph,
     Time,
+    Evidence,
 }
 
 #[cfg(test)]

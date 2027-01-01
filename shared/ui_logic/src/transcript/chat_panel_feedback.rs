@@ -153,6 +153,9 @@ fn summarize(raw: Value) -> Option<Feedback> {
             },
         });
     }
+    if selection.version != 1 {
+        return None;
+    }
     let mut cells = 0usize;
     for item in &selection.items {
         if item.key.kind != ResourceKind::Sheet
@@ -209,4 +212,15 @@ impl Message {
         (self.role == "user" && feedback.session == session && feedback.instance == instance?)
             .then_some(feedback.counts)
     }
+}
+
+#[test]
+fn workspace_feedback_v4_has_no_panel_count_until_authorized() {
+    let raw = serde_json::json!({"version":4,"items":[{
+        "key":{"kind":"research","session":"room","id":"study"},
+        "revision":"7","session_instance":"live","component":"evidence",
+        "range":{"type":"evidence","run_id":"run","source_id":"source-2","digest":"a".repeat(64)}
+    }]});
+    assert!(Selection::deserialize(raw.clone()).is_ok());
+    assert!(summarize(raw).is_none());
 }

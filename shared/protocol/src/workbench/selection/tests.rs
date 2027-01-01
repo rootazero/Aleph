@@ -223,3 +223,117 @@ fn v3_locators_are_strict_and_homogeneous() {
         .is_err());
     }
 }
+
+fn research_selection() -> Value {
+    // SHA-256 of the stored excerpt "April was 8 QA-CHOSEN-482".
+    json!({"version":4,"items":[{
+        "key":{"kind":"research","session":"room","id":"b463a546-5122-4b55-86cc-072088c1f499"},
+        "revision":"7","session_instance":"live","component":"evidence",
+        "range":{"type":"evidence","run_id":"b5b3477d-6dad-4537-b3c4-c689b95b22fa","source_id":"source-2",
+        "digest":"f204ec92bd09ce48d79a2dbcf2f524b33afa6b4922dce754ccd15509fa2dcb78"}
+    }]})
+}
+
+#[test]
+fn selection_v4_roundtrips_one_stored_source() {
+    let mut wire = message();
+    wire["selection"] = research_selection();
+    let feedback: WorkspaceFeedback = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(feedback).unwrap(), wire);
+}
+
+#[test]
+fn selection_v4_rejects_mixed_ranges_and_invalid_coordinates() {
+    let wire = research_selection();
+    let item = &wire["items"][0];
+    let reject = |v: Value| {
+        assert!(
+            serde_json::from_value::<Selection>(v.clone()).is_err(),
+            "{v}"
+        )
+    };
+    for (pointer, bad) in [
+        ("/version", json!([1, 2, 3, 5])),
+        ("/items", json!([[], [item, item], {}])),
+        ("/items/0", json!([{}, [item]])),
+        ("/items/0/key", json!([{}, ["room", "research", "id"]])),
+        ("/items/0/key/kind", json!(["sheet",{"research":null}])),
+        ("/items/0/component", json!(["chart",{"evidence":null}])),
+        (
+            "/items/0/revision",
+            json!([7, "0", "07", "+7", "18446744073709551616"]),
+        ),
+        (
+            "/items/0/range",
+            json!([{},["evidence","run","source","hash"],{"type":"paragraph","block":"b"}]),
+        ),
+        (
+            "/items/0/range/digest",
+            json!([
+                "a".repeat(63),
+                "A".repeat(64),
+                "g".repeat(64),
+                "a".repeat(65)
+            ]),
+        ),
+    ] {
+        for value in bad.as_array().unwrap() {
+            let mut v = wire.clone();
+            *v.pointer_mut(pointer).unwrap() = value.clone();
+            reject(v);
+        }
+    }
+    for field in [
+        "key/session",
+        "key/id",
+        "session_instance",
+        "range/run_id",
+        "range/source_id",
+    ] {
+        for bad in [
+            json!(""),
+            json!(" \t"),
+            json!("é".repeat(4097)),
+            Value::Null,
+        ] {
+            let mut v = wire.clone();
+            *v.pointer_mut(&format!("/items/0/{field}")).unwrap() = bad;
+            reject(v);
+        }
+    }
+    for path in ["", "/items/0", "/items/0/key", "/items/0/range"] {
+        for field in ["excerpt", "title", "path", "block", "rows", "unknown"] {
+            let mut v = wire.clone();
+            v.pointer_mut(path).unwrap()[field] = json!("forged");
+            reject(v);
+        }
+    }
+    for field in [
+        "version",
+        "component",
+        "session",
+        "run_id",
+        "source_id",
+        "digest",
+    ] {
+        let name = format!("\"{field}\":");
+        let raw = wire
+            .to_string()
+            .replace(&name, &format!("{name}\"fake\",{name}"));
+        assert!(serde_json::from_str::<Selection>(&raw).is_err());
+    }
+    for field in ["type", "run_id", "source_id", "digest"] {
+        let mut v = wire.clone();
+        v["items"][0]["range"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        reject(v);
+    }
+    let mut boundary = wire.clone();
+    boundary["items"][0]["range"]["source_id"] = json!("é".repeat(4096));
+    assert!(serde_json::from_value::<Selection>(boundary).is_ok());
+    let mut legacy = message()["selection"].take();
+    legacy["items"][0]["range"]["source_id"] = json!("source-2");
+    reject(legacy);
+}

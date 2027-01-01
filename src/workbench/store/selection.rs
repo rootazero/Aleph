@@ -125,7 +125,9 @@ impl Store {
                 return Err(Denied);
             }
             let cells = match &item.range {
-                SelectionRange::Paragraph { .. } | SelectionRange::Time { .. } => {
+                SelectionRange::Paragraph { .. }
+                | SelectionRange::Time { .. }
+                | SelectionRange::Evidence { .. } => {
                     // A time range costs at least one bar. Only the live snapshot knows its size.
                     remaining = remaining.checked_sub(1).ok_or(TooLarge)?;
                     continue;
@@ -150,7 +152,7 @@ impl Store {
             axis(rows)?;
             axis(columns)?;
         }
-        if matches!(selection.version, 2 | 3) {
+        if matches!(selection.version, 2..=4) {
             // History has no values to render, but locators still pay the escaped byte cost.
             let mut bytes = vec![0; MAX_BYTES];
             let mut serializer =
@@ -167,6 +169,9 @@ impl Store {
         selection: &Selection,
     ) -> Result<Vec<evidence::Plan>> {
         Self::validate_selection_locators(&access.session, instance, selection)?;
+        if selection.version == 4 {
+            return Err(Denied);
+        }
         let mut plans = Vec::new();
         if selection.version == 2 {
             for (index, item) in selection.items.iter().enumerate() {
@@ -223,7 +228,8 @@ impl Store {
         snapshots: &[evidence::Snapshot],
         audience: Audience,
     ) -> Result<String> {
-        if (selection.version == 1 && !self.source_access.sheets)
+        if selection.version == 4
+            || (selection.version == 1 && !self.source_access.sheets)
             || (selection.version == 2
                 && (snapshots.is_empty() || !self.catalog.is_some_and(|c| c.v2)))
         {
@@ -335,6 +341,7 @@ impl Store {
                     .map_err(|_| TooLarge)?;
                     continue;
                 }
+                SelectionRange::Evidence { .. } => return Err(Denied),
                 SelectionRange::Cells(cells) => cells,
             };
             let rows = &cells.rows;
