@@ -5024,6 +5024,21 @@ export type Args = {
   "web.pair_failed": undefined;
   "web.pair_params": undefined;
   "web.pair_refused": { "status": string };
+  "workbench.application.empty": undefined;
+  "workbench.application.error": undefined;
+  "workbench.application.history": undefined;
+  "workbench.application.missing": undefined;
+  "workbench.application.more": undefined;
+  "workbench.application.name": { "id": string };
+  "workbench.application.no_history": undefined;
+  "workbench.application.older": undefined;
+  "workbench.application.open": { "id": string };
+  "workbench.application.readonly": undefined;
+  "workbench.application.remote": undefined;
+  "workbench.application.title": undefined;
+  "workbench.application.unavailable": undefined;
+  "workbench.application.version": { "revision": string };
+  "workbench.application.view": { "revision": string };
   "workbench.panel.activity": undefined;
   "workbench.panel.approvals": undefined;
   "workbench.panel.attach": undefined;
@@ -40494,6 +40509,111 @@ export function createTranslator(current: () => Locale): Translator {
         switch (current()) {
           case "en": return "pairing refused (HTTP " + String(args["status"]) + ")";
           case "zh-Hans": return "配对被拒绝（HTTP " + String(args["status"]) + "）";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.application.empty":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No applications available";
+          case "zh-Hans": return "暂无可用应用";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.application.error":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Could not load application summaries";
+          case "zh-Hans": return "无法加载应用摘要";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.application.history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Version history";
+          case "zh-Hans": return "版本历史";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.application.missing":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "This version is no longer available";
+          case "zh-Hans": return "此版本已失效或不可访问";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.application.more":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "More applications";
+          case "zh-Hans": return "更多应用";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.application.name":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Application · " + String(args["id"]);
+          case "zh-Hans": return "应用 · " + String(args["id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.application.no_history":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "No other versions available";
+          case "zh-Hans": return "暂无其他可用版本";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.application.older":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Older versions";
+          case "zh-Hans": return "更早版本";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.application.open":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "id") || typeof args["id"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "View " + String(args["id"]);
+          case "zh-Hans": return "查看 " + String(args["id"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.application.readonly":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Read-only summary";
+          case "zh-Hans": return "只读摘要";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.application.remote":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Read-only on remote connections";
+          case "zh-Hans": return "远程连接只读";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.application.title":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Simulated applications";
+          case "zh-Hans": return "模拟应用";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.application.unavailable":
+        if (args !== undefined) throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Read-only · Runtime unavailable";
+          case "zh-Hans": return "只读 · 运行环境不可用";
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.application.version":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "revision") || typeof args["revision"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "Version " + String(args["revision"]);
+          case "zh-Hans": return "版本 " + String(args["revision"]);
+        }
+        throw new RangeError("Unknown locale");
+      case "workbench.application.view":
+        if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "revision") || typeof args["revision"] !== "string") throw new TypeError("Invalid arguments for " + key);
+        switch (current()) {
+          case "en": return "View version " + String(args["revision"]);
+          case "zh-Hans": return "查看版本 " + String(args["revision"]);
         }
         throw new RangeError("Unknown locale");
       case "workbench.panel.activity":

@@ -1,4 +1,21 @@
 {
+  "application": {
+    "title": "模拟应用",
+    "name": "应用 · {id}",
+    "version": "版本 {revision}",
+    "remote": "远程连接只读",
+    "unavailable": "只读 · 运行环境不可用",
+    "readonly": "只读摘要",
+    "empty": "暂无可用应用",
+    "missing": "此版本已失效或不可访问",
+    "error": "无法加载应用摘要",
+    "open": "查看 {id}",
+    "history": "版本历史",
+    "older": "更早版本",
+    "more": "更多应用",
+    "view": "查看版本 {revision}",
+    "no_history": "暂无其他可用版本"
+  },
   "panel": {
     "files": "文件",
     "conversation_files": "会话文件",

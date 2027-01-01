@@ -107,6 +107,7 @@ export type ConnectionState = {
   native_browser_workspace?: true;
   workspace_tray?: true;
   workspace_v1?: boolean;
+  workspace_apps_v1?: true;
   workspace_selection_v2?: boolean;
   workspace_selection_v3?: boolean;
   workspace_selection_v3_paragraph?: boolean;

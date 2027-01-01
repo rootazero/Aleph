@@ -24,6 +24,7 @@ export function projectPanelView(snapshot: unknown, stored: string | null, state
   return PanelModel.view(snapshot, stored, {
     connected: state.state === "connected",
     workspace_v1: state.workspace_v1,
+    workspace_apps_v1: state.workspace_apps_v1,
     workspace_selection_v2: state.workspace_selection_v2,
     workspace_selection_v3: state.workspace_selection_v3,
     workspace_selection_v3_paragraph: state.workspace_selection_v3_paragraph,

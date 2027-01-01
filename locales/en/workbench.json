@@ -1,4 +1,21 @@
 {
+  "application": {
+    "title": "Simulated applications",
+    "name": "Application · {id}",
+    "version": "Version {revision}",
+    "remote": "Read-only on remote connections",
+    "unavailable": "Read-only · Runtime unavailable",
+    "readonly": "Read-only summary",
+    "empty": "No applications available",
+    "missing": "This version is no longer available",
+    "error": "Could not load application summaries",
+    "open": "View {id}",
+    "history": "Version history",
+    "older": "Older versions",
+    "more": "More applications",
+    "view": "View version {revision}",
+    "no_history": "No other versions available"
+  },
   "panel": {
     "files": "Files",
     "conversation_files": "Conversation files",

@@ -6515,6 +6515,29 @@
     "web.settings_section": {},
     "web.turn_id": {},
     "web.user_disconnect": {},
+    "workbench.application.empty": {},
+    "workbench.application.error": {},
+    "workbench.application.history": {},
+    "workbench.application.missing": {},
+    "workbench.application.more": {},
+    "workbench.application.name": {
+      "id": "string"
+    },
+    "workbench.application.no_history": {},
+    "workbench.application.older": {},
+    "workbench.application.open": {
+      "id": "string"
+    },
+    "workbench.application.readonly": {},
+    "workbench.application.remote": {},
+    "workbench.application.title": {},
+    "workbench.application.unavailable": {},
+    "workbench.application.version": {
+      "revision": "string"
+    },
+    "workbench.application.view": {
+      "revision": "string"
+    },
     "workbench.panel.activity": {},
     "workbench.panel.approvals": {},
     "workbench.panel.attach": {},

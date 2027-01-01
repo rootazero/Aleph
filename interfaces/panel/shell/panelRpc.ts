@@ -30,6 +30,7 @@ export function readConnection(value: unknown): ConnectionState | null {
   if (raw.native_browser_workspace === true) connection.native_browser_workspace = true;
   if (state === "connected" && typeof raw.max_message_bytes === "number" && raw.max_message_bytes > 0) connection.max_message_bytes = raw.max_message_bytes;
   if (state === "connected" && typeof raw.workspace_v1 === "boolean") connection.workspace_v1 = raw.workspace_v1;
+  if (connection.live_events && connection.workspace_v1 && raw.workspace_apps_v1 === true) connection.workspace_apps_v1 = true;
   if (connection.live_events && connection.workspace_v1 && typeof raw.workspace_selection_v2 === "boolean") {
     connection.workspace_selection_v2 = raw.workspace_selection_v2;
   }
@@ -60,6 +61,7 @@ export function connectionChanged(previous: ConnectionState, next: ConnectionSta
     next.live_events !== previous.live_events || next.native_browser_workspace !== previous.native_browser_workspace ||
     next.max_message_bytes !== previous.max_message_bytes || next.workspace_v1 !== previous.workspace_v1 ||
     next.workspace_design_review_v1 !== previous.workspace_design_review_v1 ||
+    next.workspace_apps_v1 !== previous.workspace_apps_v1 ||
     next.workspace_selection_v3 !== previous.workspace_selection_v3 ||
     next.workspace_selection_v3_paragraph !== previous.workspace_selection_v3_paragraph ||
     next.workspace_selection_v3_time !== previous.workspace_selection_v3_time ||
