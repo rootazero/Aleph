@@ -24,6 +24,7 @@
   :focus-visible { outline: 3px solid #146ac2; outline-offset: 3px }
   #error { color: #a32c33; margin: 0 }
   #error:empty { display: none }
+  #error:not(:empty) ~ * { display: none }
 </style>
 </head>
 <body>
