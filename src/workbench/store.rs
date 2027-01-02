@@ -184,6 +184,20 @@ impl Store {
             request TEXT NOT NULL, created INTEGER NOT NULL, fingerprint BLOB NOT NULL, receipt TEXT NOT NULL,
             PRIMARY KEY(session,scope,resource,request),
             FOREIGN KEY(session,scope,resource) REFERENCES documents(session,scope,resource) ON DELETE CASCADE);")?;
+        // Older writers omit this nullable column. Never backfill unvalidated history.
+        if !db.column_exists(None, "application_versions", "source_hint_v1")? {
+            db.execute(
+                "ALTER TABLE application_versions ADD COLUMN source_hint_v1 BLOB",
+                [],
+            )?;
+        }
+        db.execute_batch(
+            "CREATE TRIGGER IF NOT EXISTS invalidate_application_source_hint_v1
+             AFTER UPDATE ON application_versions WHEN NEW.source_hint_v1 IS NOT NULL
+             BEGIN
+               UPDATE application_versions SET source_hint_v1=NULL WHERE rowid=NEW.rowid;
+             END;",
+        )?;
         // Pre-instance intents cannot be attributed to a live session safely.
         if !db.column_exists(None, "pending_deletions", "instance")? {
             db.execute("ALTER TABLE pending_deletions ADD COLUMN instance TEXT", [])?;

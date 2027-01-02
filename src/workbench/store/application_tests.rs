@@ -1034,3 +1034,168 @@ fn application_summary_first_page_rejects_text_revision() {
         "{result:?}"
     );
 }
+
+#[test]
+fn application_summary_skips_hidden_payloads_until_visible_tail() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let mut store = Store::open(":memory:").unwrap();
+    let (mut linked, mut simulation) = simulation_bundle();
+    linked.assets.get_mut("index.html").unwrap().content = "x".repeat(32768);
+    put_simulation(&store, &simulation);
+    let tail = ResourceKey {
+        id: "zz-last".into(),
+        ..key()
+    };
+    store
+        .commit_application(
+            &access(),
+            "live",
+            &tail,
+            Revision(0),
+            "end",
+            ApplicationChange::Publish(bundle()),
+            || Ok(()),
+        )
+        .unwrap();
+    commit(&mut store, 0, "first", ApplicationChange::Publish(bundle())).unwrap();
+    for i in 0..20 {
+        let id = format!("hidden{i}");
+        store
+            .commit_application(
+                &access(),
+                "live",
+                &ResourceKey {
+                    id: id.clone(),
+                    ..key()
+                },
+                Revision(0),
+                &id,
+                ApplicationChange::Publish(linked.clone()),
+                || Ok(()),
+            )
+            .unwrap();
+        commit(
+            &mut store,
+            i + 1,
+            &format!("publish{i}"),
+            ApplicationChange::Publish(linked.clone()),
+        )
+        .unwrap();
+    }
+    // Each load_validated prepares one uncached SELECT of the payload column.
+    let loads = Arc::new(AtomicUsize::new(0));
+    let counter = loads.clone();
+    store.db.authorizer(Some(move |ctx: AuthContext<'_>| {
+        if let AuthAction::Read {
+            table_name: "application_versions",
+            column_name: "version",
+        } = ctx.action
+        {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+        Authorization::Allow
+    }));
+    let hidden = |store: &Store| {
+        let app = key();
+        for (query, expected) in [(Heads(None), &tail), (Versions(&app, None), &app)] {
+            loads.store(0, Ordering::Relaxed);
+            let page = store
+                .app_summaries(&access(), "live", remote(), query, || Ok(()))
+                .unwrap();
+            assert_eq!(page.len(), 1);
+            assert_eq!(&page[0].key, expected);
+            assert_eq!(page[0].revision, Revision(1));
+            assert_eq!(loads.load(Ordering::Relaxed), 1);
+        }
+    };
+    store.source_access.trade = false;
+    hidden(&store);
+    store.source_access.trade = true;
+    simulation.revision = Revision(2);
+    put_simulation(&store, &simulation);
+    hidden(&store);
+    store.db.execute_batch("DELETE FROM documents").unwrap();
+    hidden(&store);
+    store.db.execute_batch("UPDATE application_versions SET version=json_set(version,'$.parent','999') WHERE revision=21").unwrap();
+    for query in [Heads(None), Versions(&key(), None)] {
+        assert!(matches!(
+            store.app_summaries(&access(), "live", remote(), query, || Ok(())),
+            Err(WorkbenchError::Invalid)
+        ));
+    }
+}
+
+#[test]
+fn application_source_hints_preserve_legacy_rows_and_writers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("apps.db");
+    let old = Connection::open(&path).unwrap();
+    old.execute_batch(
+        "CREATE TABLE application_versions(
+        session TEXT NOT NULL, scope TEXT NOT NULL, instance TEXT NOT NULL,
+        app_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision > 0),
+        version TEXT NOT NULL, request TEXT NOT NULL, fingerprint BLOB NOT NULL,
+        PRIMARY KEY(session,scope,instance,app_id,revision),
+        UNIQUE(session,scope,instance,request));",
+    )
+    .unwrap();
+    let app = key();
+    let (linked, simulation) = simulation_bundle();
+    let raw = serde_json::to_string(&aleph_protocol::workbench::application::AppVersion {
+        key: app.clone(),
+        revision: Revision(1),
+        parent: None,
+        bundle: linked,
+        config: Default::default(),
+    })
+    .unwrap();
+    let insert = |instance: &str| {
+        old.execute(
+        "INSERT INTO application_versions(session,scope,instance,app_id,revision,version,request,fingerprint)
+         VALUES(?,?,?,?,1,?,'first',X'00')",
+        params![app.session,access().scope(Action::Read).unwrap(),instance,app.id,raw],
+    ).unwrap()
+    };
+    insert("live");
+    let mut store = Store::open(&path).unwrap();
+    insert("other");
+    assert_eq!(
+        old.query_row(
+            "SELECT count(*) FROM application_versions WHERE version=? AND source_hint_v1 IS NULL",
+            [&raw],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
+    );
+    old.execute(
+        "DELETE FROM application_versions WHERE instance='other'",
+        [],
+    )
+    .unwrap();
+    put_simulation(&store, &simulation);
+    commit(&mut store, 1, "saved", save(1)).unwrap();
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    let heads = || store.app_summaries(&access(), "live", remote(), Heads(None), || Ok(()));
+    assert_eq!(heads().unwrap()[0].revision, Revision(2));
+    let hint: Vec<u8> = old
+        .query_row(
+            "SELECT source_hint_v1 FROM application_versions WHERE revision=2",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    old.execute("DELETE FROM documents", []).unwrap();
+    assert!(heads().unwrap().is_empty());
+    // Simulate a damaged hint supplied by a writer that bypassed UPDATE invalidation.
+    let mut damaged = hint;
+    *damaged.last_mut().unwrap() ^= 1;
+    old.execute("INSERT OR REPLACE INTO application_versions
+        SELECT session,scope,instance,app_id,revision,'bad',request,fingerprint,? FROM application_versions WHERE revision=2", [damaged]).unwrap();
+    assert!(matches!(heads(), Err(WorkbenchError::Encoding(_))));
+}

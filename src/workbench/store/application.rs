@@ -2,7 +2,9 @@ use super::*;
 use crate::workbench::application::{app_summary, snapshot_for};
 use aleph_browser_provider_ipc::RuntimeSupport;
 use aleph_protocol::workbench::{
-    application::{validate_version, AppBundle, AppSummary, AppVersion, OutputKind, Snapshot},
+    application::{
+        validate_version, AppBundle, AppSummary, AppVersion, OutputKind, Snapshot, SnapshotRef,
+    },
     catalog::valid_id,
 };
 use std::collections::BTreeMap;
@@ -104,17 +106,60 @@ impl<'a> Application<'a> {
     fn check_sources(
         &self,
         db: &Connection,
-        version: &AppVersion,
+        sources: &[SnapshotRef],
         mut visit: impl FnMut(&Document) -> Result<()>,
     ) -> Result<()> {
-        if !version.bundle.sources.is_empty() && !self.sources.trade {
+        if !sources.is_empty() && !self.sources.trade {
             return Err(WorkbenchError::Denied);
         }
-        for source in &version.bundle.sources {
+        for source in sources {
             let document = load_reference(db, self.access, source.key.clone(), source.revision)?;
             visit(&document)?;
         }
         Ok(())
+    }
+
+    fn summary_sources_visible(&self, db: &Connection, sources: &[SnapshotRef]) -> Result<bool> {
+        match self.check_sources(db, sources, |_| Ok(())) {
+            Ok(()) => Ok(true),
+            Err(WorkbenchError::Denied | WorkbenchError::NotFound | WorkbenchError::Invalid) => {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    // Bind the hint to this row and detect accidental damage. It can only exclude a
+    // candidate. A visible result still requires the full version and its own sources.
+    fn source_checksum(&self, at: Revision, bytes: &[u8]) -> Result<[u8; 32]> {
+        let identity = serde_json::to_vec(&(self.key, at, &self.scope, self.instance))?;
+        Ok(Sha256::new()
+            .chain_update(identity)
+            .chain_update(bytes)
+            .finalize()
+            .into())
+    }
+
+    fn source_hint(&self, version: &AppVersion) -> Result<Option<Vec<u8>>> {
+        if version.bundle.sources.is_empty() {
+            return Ok(None);
+        }
+        let mut bytes = serde_json::to_vec(&version.bundle.sources)?;
+        bytes.extend_from_slice(&self.source_checksum(version.revision, &bytes)?);
+        Ok(Some(bytes))
+    }
+
+    fn hidden_by_hint(&self, db: &Connection, at: Revision, hint: &[u8]) -> Result<bool> {
+        let Some((bytes, checksum)) = hint.split_last_chunk::<32>() else {
+            return Ok(false);
+        };
+        if &self.source_checksum(at, bytes)? != checksum {
+            return Ok(false);
+        }
+        let Ok(sources) = serde_json::from_slice::<Vec<SnapshotRef>>(bytes) else {
+            return Ok(false);
+        };
+        Ok(!self.summary_sources_visible(db, &sources)?)
     }
 
     fn load_validated(&self, db: &Connection, at: Revision) -> Result<AppVersion> {
@@ -146,7 +191,7 @@ impl<'a> Application<'a> {
 
     fn load(&self, db: &Connection, at: Revision) -> Result<AppVersion> {
         let version = self.load_validated(db, at)?;
-        self.check_sources(db, &version, |_| Ok(()))?;
+        self.check_sources(db, &version.bundle.sources, |_| Ok(()))?;
         Ok(version)
     }
 }
@@ -175,7 +220,7 @@ impl Store {
             result => result?,
         };
         let mut page = Vec::new();
-        let mut visit = |key: &ResourceKey, revision| -> Result<bool> {
+        let mut visit = |key: &ResourceKey, revision, hint: Option<&[u8]>| -> Result<bool> {
             let app = Application {
                 access,
                 scope: scope.clone(),
@@ -183,18 +228,19 @@ impl Store {
                 key,
                 sources: self.source_access,
             };
+            if let Some(bytes) = hint {
+                if app.hidden_by_hint(&tx, revision, bytes)? {
+                    return Ok(true);
+                }
+            }
             let version = match app.load_validated(&tx, revision) {
                 Err(WorkbenchError::NotFound) if matches!(query, SummaryQuery::Exact(..)) => {
                     return Ok(false)
                 }
                 result => result?,
             };
-            // Only source failures may turn a valid stored version into a hidden item.
-            match app.check_sources(&tx, &version, |_| Ok(())) {
-                Err(
-                    WorkbenchError::Denied | WorkbenchError::NotFound | WorkbenchError::Invalid,
-                ) => return Ok(true),
-                result => result?,
+            if !app.summary_sources_visible(&tx, &version.bundle.sources)? {
+                return Ok(true);
             }
             if let Some(summary) =
                 app_summary(&version, true, view.negotiated, view.local, &view.support)
@@ -206,17 +252,18 @@ impl Store {
         };
         match query {
             SummaryQuery::Exact(key, revision) => {
-                visit(key, revision)?;
+                visit(key, revision, None)?;
             }
             SummaryQuery::Heads(after) => {
                 // A synthetic first-page bound could hide malformed keys before validation.
                 // Choose the actual head before checking visibility. Never promote an older row.
+                // SQLite takes bare columns from the unique MAX row (revision is part of the PK).
                 let mut stmt;
                 let mut rows = match after {
                     Some(id) => {
                         check_id(id)?;
                         stmt = tx.prepare(
-                            "SELECT app_id,MAX(revision) FROM application_versions
+                            "SELECT app_id,MAX(revision),source_hint_v1 FROM application_versions
                              WHERE session=? AND scope=? AND instance=? AND app_id>?
                              GROUP BY app_id ORDER BY app_id",
                         )?;
@@ -224,7 +271,7 @@ impl Store {
                     }
                     None => {
                         stmt = tx.prepare(
-                            "SELECT app_id,MAX(revision) FROM application_versions
+                            "SELECT app_id,MAX(revision),source_hint_v1 FROM application_versions
                              WHERE session=? AND scope=? AND instance=?
                              GROUP BY app_id ORDER BY app_id",
                         )?;
@@ -238,7 +285,11 @@ impl Store {
                         id: row.get(0)?,
                     };
                     check_id(&key.id)?;
-                    if !visit(&key, Revision(row.get::<_, i64>(1)? as u64))? {
+                    if !visit(
+                        &key,
+                        Revision(row.get::<_, i64>(1)? as u64),
+                        row.get_ref(2)?.as_blob().ok(),
+                    )? {
                         break;
                     }
                 }
@@ -250,7 +301,7 @@ impl Store {
                     Some(at) => {
                         let cursor = number(at)?;
                         stmt = tx.prepare(
-                            "SELECT revision FROM application_versions
+                            "SELECT revision,source_hint_v1 FROM application_versions
                              WHERE session=? AND scope=? AND instance=? AND app_id=? AND revision<?
                              ORDER BY revision DESC",
                         )?;
@@ -258,7 +309,7 @@ impl Store {
                     }
                     None => {
                         stmt = tx.prepare(
-                            "SELECT revision FROM application_versions
+                            "SELECT revision,source_hint_v1 FROM application_versions
                              WHERE session=? AND scope=? AND instance=? AND app_id=?
                              ORDER BY revision DESC",
                         )?;
@@ -266,7 +317,11 @@ impl Store {
                     }
                 };
                 while let Some(row) = rows.next()? {
-                    if !visit(key, Revision(row.get::<_, i64>(0)? as u64))? {
+                    if !visit(
+                        key,
+                        Revision(row.get::<_, i64>(0)? as u64),
+                        row.get_ref(1)?.as_blob().ok(),
+                    )? {
                         break;
                     }
                 }
@@ -290,7 +345,7 @@ impl Store {
         let app = Application::new(&tx, access, instance, key, self.source_access)?;
         let version = app.load_validated(&tx, at)?;
         let mut snapshots = Vec::with_capacity(version.bundle.sources.len());
-        app.check_sources(&tx, &version, |document| {
+        app.check_sources(&tx, &version.bundle.sources, |document| {
             snapshots.push(snapshot_for(access, &version, document)?);
             Ok(())
         })?;
@@ -373,11 +428,11 @@ impl Store {
             config,
         };
         validate_version(&version).map_err(|_| WorkbenchError::Invalid)?;
-        app.check_sources(&tx, &version, |_| Ok(()))?;
+        app.check_sources(&tx, &version.bundle.sources, |_| Ok(()))?;
         tx.execute(
             "INSERT INTO application_versions(
-                session,scope,instance,app_id,revision,version,request,fingerprint)
-             VALUES(?,?,?,?,?,?,?,?)",
+                session,scope,instance,app_id,revision,version,request,fingerprint,source_hint_v1)
+             VALUES(?,?,?,?,?,?,?,?,?)",
             params![
                 key.session,
                 app.scope,
@@ -386,7 +441,8 @@ impl Store {
                 number(revision)?,
                 serde_json::to_string(&version)?,
                 request,
-                &fingerprint[..]
+                &fingerprint[..],
+                app.source_hint(&version)?
             ],
         )?;
         tx.commit()?;
