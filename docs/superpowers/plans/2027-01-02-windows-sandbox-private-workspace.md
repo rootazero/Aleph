@@ -1,5 +1,7 @@
 # Windows 原生沙箱私有工作区与延迟写回 Implementation Plan
 
+> **2027-01-02 进度**　任务 1–3 已完成一轮独立实验，仍未通过生产验收。逐文件写回缺少完整的断电和并发保证，低完整性目标未能在普通副本中创建预期文件，作业清空与映射清理尚无联合成功证明。任务 4–7 暂停。当前生产行为见 [Windows 分阶段复跑](../../reference/SANDBOX.md#windows-分阶段复跑)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 让 Windows 原生命令只在受保护的私有副本中运行，成功退出且复核通过后由 Core 逐文件完整提交，保留原工作区权限和外部编辑。

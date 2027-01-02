@@ -1,5 +1,7 @@
 # Windows 沙箱工作区恢复实施计划
 
+> **历史计划**　原地授权与撤回方案已停止。仅保留原验收条件、测试和实验记录。后续请按[私有工作区实施计划](2027-01-02-windows-sandbox-private-workspace.md)核对前置条件。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在正常退出和单进程被强制结束后，核验并恢复本次 Windows 沙箱引入的权限与空占位目录，保护原有文件、其他任务及外部变更。
