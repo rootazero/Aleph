@@ -1,4 +1,4 @@
-import { cleanup, signal, Text, View } from "nsh";
+import { cleanup, effect, signal, Text, untracked, View } from "nsh";
 import type { Translator } from "../../i18n";
 import type { PanelSdk } from "../../shell/sdk";
 import { PanelAction } from "../../ui";
@@ -12,6 +12,7 @@ type Source = { source_seq: string; run_id: string; block_id: string; revision: 
 type LinkedSheet = { key: ResourceKey; source: Source; factor: number | null };
 export type AnswerSheets = {
   sdk: PanelSdk;
+  identity(): string | null;
   owner(): string | null;
   session(): string | null;
   project(): string | undefined;
@@ -130,32 +131,43 @@ export function ContinueAnalysis(props: { actions: AnswerSheets; row: AnswerRow;
 
 export function OriginalMessage(props: { actions: AnswerSheets; draft: Draft; t: Translator }) {
   const { actions, draft, t } = props;
-  const key = draft.key, instance = draft.instance(), owner = actions.owner();
+  const key = draft.key, instance = draft.instance(), owner = actions.identity();
   const origin = signal<Source | null>(null), revoked = signal(false);
   const failed = signal(false), busy = signal(false);
   let mounted = true;
   cleanup(() => { mounted = false; });
-  const active = () => mounted && !!owner && owner === actions.owner() && draft.current() && draft.instance() === instance;
+  const needsLookup = signal(true);
+  const active = () => mounted && !!owner && owner === actions.owner() && actions.session() === key.session && draft.current() && draft.instance() === instance;
   actions.setTitle(() => origin() && !revoked() && active() ? t("chat.panel.answer_sheet_title", { id: key.id.slice(-8) }) : undefined);
   async function check(jump: boolean) {
     if (!instance || !active() || busy()) return;
     const navigation = actions.navigation(jump);
+    if (!jump) failed.set(false);
     busy.set(true);
     try {
       const sheets = await linked(actions.sdk, key.session, instance, { key });
       if (!active()) return;
       const source = sheets.length === 1 ? sheets[0].source : null;
-      if (!jump) origin.set(source);
+      if (!jump) { needsLookup.set(false); origin.set(source); }
       else if (navigation === actions.navigation() && draft.status() === "saved") {
         const original = origin();
         const matches = source && original && sameSource(source, original);
         if (sheets.length <= 1) revoked.set(!matches);
         failed.set(!matches || !actions.back(instance, original));
       }
-    } catch { if (jump && active()) failed.set(true); }
+    } catch {
+      if (active()) { needsLookup.set(false); failed.set(true); }
+    }
     finally { if (mounted) busy.set(false); }
   }
-  void check(false);
-  return <If when={origin() && active()}><PanelAction label={t("chat.panel.answer_back")} disabled={busy() || draft.status() !== "saved"}
-    onPress={() => void check(true)} /><If when={failed()}><Text>{t("chat.panel.answer_missing")}</Text></If></If>;
+  effect(() => {
+    if (needsLookup() && active() && !busy()) untracked(() => { void check(false); });
+  });
+  return <If when={active()}>
+    <If when={origin()}><PanelAction label={t("chat.panel.answer_back")} disabled={busy() || draft.status() !== "saved"}
+      onPress={() => void check(true)} /></If>
+    <If when={failed()}><Text>{t("chat.panel.answer_missing")}</Text>
+      <If when={!origin()}><PanelAction label={t("workbench.panel.retry")} disabled={busy()} onPress={() => needsLookup.set(true)} /></If>
+    </If>
+  </If>;
 }

@@ -28151,6 +28151,82 @@ test("structured chat answer explicitly saves the trial once and returns from it
   expect(rpcParams(app, "chat.send")).toEqual([]);
 });
 
+for (const scenario of ["compose", "mount composing", "retry", "retry composing", "switch", "revoke", "unlinked"] as const) {
+  test(`structured chat answer initial source lookup handles ${scenario}`, async () => {
+    const paths = workspacePaths.slice();
+    const pending = deferredReply<void>();
+    const initialChecks = scenario === "mount composing" ? 0 : scenario === "retry composing" ? 2 : 1;
+    const title = "id:workspace-title >> role:header[Answer sheet · ed-sheet]";
+    let checks = 0, source = answerSource;
+    const app = await openChat(answerWorkspace({
+      "workbench.get": async () => {
+        if (scenario === "mount composing") await pending.wait();
+        return { session_instance: "one", can_edit: true, document: { key: answerSheetKey, revision: "7",
+          body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: {} } } };
+      },
+      "workbench.list": async p => {
+        if (!(p as { key?: unknown }).key) return { session_instance: "one", keys: [answerSheetKey] };
+        if (++checks === 1) {
+          if (scenario === "retry" || scenario === "retry composing") return new FixtureRefusal("Temporary failure", -32000);
+          if (scenario === "compose" || scenario === "switch" || scenario === "revoke") await pending.wait();
+        }
+        if (scenario === "retry composing" && checks === 2) await pending.wait();
+        return { session_instance: "one", sheets: scenario === "unlinked" ? [] : [{ key: answerSheetKey, source, factor: 1 }] };
+      },
+    }, true, paths), { platform: "web", width: 1760, reducedMotion: true });
+    await app.waitFor("label:Quantity");
+    await openChatView(app, "Sheets");
+    await app.press("linked-sheet");
+    if (scenario === "retry" || scenario === "retry composing" || scenario === "unlinked") {
+      await app.waitFor("label:A 1");
+      await app.wait(100);
+      expect(checks).toBe(1);
+      if (scenario !== "unlinked") {
+        await app.waitFor("Original message unavailable");
+        await app.press("Retry");
+      }
+    }
+    if (scenario !== "retry" && scenario !== "unlinked") {
+      try {
+        await app.waitUntil(() => pending.hasStarted());
+        if (scenario === "switch") {
+          await app.press("label:Start new conversation");
+          await app.waitFor("label:Quantity", { state: "gone" });
+        } else if (scenario === "revoke") {
+          paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+          await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+          await app.waitFor("Continue analysis", { state: "gone" });
+        } else await app.compose("label:Message", "zhong");
+      } finally { pending.resolve(); }
+      await app.wait(150);
+      if (scenario === "compose" || scenario === "mount composing" || scenario === "retry composing") {
+        expect(app.shows("label:A 1")).toBe(true);
+        expect(checks).toBe(initialChecks);
+        await app.compose("label:Message", "");
+      }
+    }
+    if (scenario === "switch" || scenario === "revoke" || scenario === "unlinked") {
+      expect(app.shows("Back to original message")).toBe(false);
+      expect(app.shows("Retry")).toBe(false);
+      expect(app.shows(title)).toBe(false);
+      expect(checks).toBe(1);
+    } else {
+      await app.waitFor("Back to original message");
+      expect(checks).toBe(initialChecks + 1);
+      expect(app.shows(title)).toBe(true);
+      source = { ...answerSource, source_seq: "41" };
+      await app.press("Back to original message");
+      await app.waitFor("Original message unavailable");
+      expect(app.shows("label:A 1")).toBe(true);
+      source = answerSource;
+      await app.press("Back to original message");
+      await app.waitFor("label:A 1", { state: "gone" });
+    }
+    expect(rpcParams(app, "workbench.create")).toEqual([]);
+    expect(rpcParams(app, "chat.send")).toEqual([]);
+  });
+}
+
 for (const writable of [true, false]) {
   test(`structured chat answer revokes the title for a ${writable ? "missing" : "replaced"} source and retries only the original`, async () => {
     let result: "original" | "invalid" | "unconfirmed" = "original";

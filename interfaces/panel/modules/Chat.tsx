@@ -3870,13 +3870,18 @@ export function Chat(props: {
   };
   const canOpenResult = () => !workbench.pinned() && !workbench.pendingLeave() && !workbench.picking() &&
     (!workbench.loaded()?.sheet || workbench.loaded()?.sheet?.status() === "saved");
+  function answerOwner() {
+    const owner = sheetOwner();
+    return owner && JSON.stringify([owner, conversationEpoch, binding(), sdk.workspaceGeneration()]);
+  }
   const answerSheets: AnswerSheets = {
+    identity: answerOwner,
     sdk, session: sessionKey, navigation: workbench.navigation, project: () => workbench.scope()?.project,
     owner() {
-      const owner = resultOwner(), session = sessionKey();
+      const owner = answerOwner(), session = sessionKey();
       if (!owner || !session || !sdk.chatForeground() || !sessionReady() || historyFailed() || recovering() || loading() ||
           composing() || team() || !workbench.available("sheet") || !sheetAvailable(sdk, session)) return null;
-      return JSON.stringify([owner, conversationEpoch, binding(), sdk.workspaceGeneration()]);
+      return owner;
     },
     current: row => rows.get(row.key)?.() === row && keys().includes(row.key),
     canOpen: canOpenResult,
