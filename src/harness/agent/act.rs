@@ -90,6 +90,7 @@ use crate::thinker::nudges::DEFERRED_TOOL_RESULT_REASON;
 use crate::tools::concurrency::with_scheduled_claim;
 use crate::tools::directory_transition;
 use crate::tools::execution_journal::ExecutionJournal;
+use crate::tools::name_repair::repair_for_dispatch;
 use tokio_util::sync::CancellationToken;
 
 impl AgentHarness {
@@ -101,11 +102,13 @@ impl AgentHarness {
     /// batch and trigger repair from the execution log.
     ///
     /// Returns the number of tool calls that succeeded (not errored).
-    pub(crate) async fn act(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn act_with_repairs(
         &self,
         session_id: &SessionId,
         turn_id: TurnId,
         tool_calls: Vec<NativeToolCall>,
+        repaired: HashSet<String>,
         callback: &mut dyn HarnessCallback,
         iteration: usize,
         run_cancel: &CancellationToken,
@@ -170,6 +173,7 @@ impl AgentHarness {
                 session_id,
                 turn_id,
                 tool_calls,
+                repaired,
                 callback,
                 iteration,
                 &budget_turn_id,
@@ -227,6 +231,7 @@ impl AgentHarness {
         session_id: &SessionId,
         turn_id: TurnId,
         tool_calls: Vec<NativeToolCall>,
+        mut repaired: HashSet<String>,
         callback: &mut dyn HarnessCallback,
         iteration: usize,
         budget_turn_id: &crate::tools::turn_budget::TurnId,
@@ -244,24 +249,8 @@ impl AgentHarness {
                 let private_input =
                     crate::tools::protected_input::project_arguments(&call.name, &call.arguments)
                         .map(|projected| std::mem::replace(&mut call.arguments, projected));
-                let repair = private_input
-                    .is_none()
-                    .then(|| {
-                        crate::tools::name_repair::repair_tool_name(&call.name, &offered_names)
-                    })
-                    .flatten()
-                    .filter(|repair| {
-                        repair.tier != crate::tools::name_repair::RepairTier::Exact
-                            && repair.name != call.name
-                    });
-                if let Some(repair) = repair {
-                    tracing::debug!(
-                        original = %call.name,
-                        repaired = %repair.name,
-                        tier = ?repair.tier,
-                        "tool name auto-repaired",
-                    );
-                    call.name = repair.name;
+                if private_input.is_none() {
+                    repair_for_dispatch(&call.id, &mut call.name, &offered_names, &mut repaired);
                 }
                 (call, private_input)
             })
@@ -356,6 +345,7 @@ impl AgentHarness {
                     session_id,
                     turn_id,
                     group,
+                    &repaired,
                     &claims[range],
                     callback,
                     iteration,
@@ -368,6 +358,7 @@ impl AgentHarness {
                     session_id,
                     turn_id,
                     group,
+                    &repaired,
                     &mut memo,
                     callback,
                     iteration,
@@ -444,6 +435,7 @@ impl AgentHarness {
         session_id: &SessionId,
         turn_id: TurnId,
         tool_calls: Vec<(NativeToolCall, Option<serde_json::Value>)>,
+        repaired: &HashSet<String>,
         memo: &mut BatchMemo,
         callback: &mut dyn HarnessCallback,
         iteration: usize,
@@ -482,10 +474,10 @@ impl AgentHarness {
                 Admission::Ready(admitted) => *admitted,
             };
 
-            // A per-call child of the run token, so a selective tool-level
-            // abort (or a run-wide cancel) drops only THIS call.
+            // A selective abort cancels only this call's child token.
+            let child = run_cancel.child_token();
             let (execution, _in_flight_guard) =
-                self.execute_call(session_id, turn_id, &mut admitted, run_cancel.child_token());
+                self.execute_call(session_id, turn_id, &mut admitted, repaired, child);
             let (outcome, dur_ms) = execution.await;
 
             let cache_key = admitted.cache_key;
@@ -698,6 +690,7 @@ impl AgentHarness {
         session_id: &SessionId,
         turn_id: TurnId,
         tool_calls: Vec<NativeToolCall>,
+        repaired: &HashSet<String>,
         scheduled: &[crate::tools::concurrency::ConcurrencyClaim],
         callback: &mut dyn HarnessCallback,
         iteration: usize,
@@ -747,7 +740,7 @@ impl AgentHarness {
             // Each parallel call owns a fresh child token, so a cancelled run
             // or an aborting group short-circuits every in-flight call.
             let (execution, guard) =
-                self.execute_call(session_id, turn_id, admitted, abort.child_token());
+                self.execute_call(session_id, turn_id, admitted, repaired, abort.child_token());
             in_flight_guards.extend(guard);
             // Dispatch re-checks the claim the group was formed by. A rewrite
             // has already serialized the group, so it carries none.
@@ -818,12 +811,14 @@ impl AgentHarness {
         session_id: &SessionId,
         turn_id: TurnId,
         admitted: &mut AdmittedCall,
+        repaired: &HashSet<String>,
         cancel: CancellationToken,
     ) -> (
         BoxFuture<'static, (JournaledOutcome, u64)>,
         Option<crate::tools::in_flight::InFlightGuard>,
     ) {
         let call = &admitted.call;
+        let exact_name = !repaired.contains(&call.id);
         let guard = self
             .deps
             .in_flight_tool_calls
@@ -858,11 +853,12 @@ impl AgentHarness {
                                 None,
                             ),
                             None => {
-                                crate::tools::result_processing::with_result_source(
+                                crate::tools::result_processing::with_dispatch_result_source(
                                     result_store,
                                     &admission_session,
                                     &call_id,
                                     &name,
+                                    exact_name,
                                     tools.execute_with_cancel_effective(&name, args, cancel),
                                 )
                                 .await

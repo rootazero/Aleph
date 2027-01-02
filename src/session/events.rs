@@ -254,6 +254,9 @@ impl std::fmt::Display for ParkReason {
     }
 }
 
+/// A locator-only block on the original user row. Never a model attachment.
+pub(crate) const WORKSPACE_FEEDBACK_BLOCK: &str = "workspace_feedback";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MessageContent {
     /// Free-form text body (UI-displayable).
@@ -796,6 +799,9 @@ pub enum SessionEvent {
     /// Rows written before 2026-09-13 always carried the three as numbers and
     /// decode as `Some`.
     AssistantRunMeta {
+        // Keep unreadable future presentations isolated from transcript recovery.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<serde_json::Value>,
         turn_id: TurnId,
         run_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1418,6 +1424,7 @@ pub(crate) mod fixtures {
             (
                 "AssistantRunMeta",
                 SessionEvent::AssistantRunMeta {
+                    answer: None,
                     turn_id: t,
                     run_id: "r".into(),
                     author_agent_id: None,
@@ -2329,6 +2336,7 @@ mod tests {
     #[test]
     fn a_run_meta_without_a_gauge_keeps_the_keys_off_the_wire_and_decodes_as_none() {
         let meta = SessionEvent::AssistantRunMeta {
+            answer: None,
             turn_id: uuid::Uuid::new_v4(),
             run_id: "r-no-gauge".into(),
             author_agent_id: None,
@@ -2342,7 +2350,7 @@ mod tests {
             at: 3,
         };
         let json = serde_json::to_string(&meta).unwrap();
-        for key in ["context_tokens", "context_window", "total_tokens"] {
+        for key in ["answer", "context_tokens", "context_window", "total_tokens"] {
             assert!(
                 !json.contains(key),
                 "{key} must be absent, not null: {json}"

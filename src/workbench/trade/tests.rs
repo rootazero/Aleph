@@ -237,14 +237,72 @@ fn wire_round_trip_and_office_isolation() {
     assert!(wire["body"]["cash"]["total"].is_string());
     assert!(wire["body"]["bars"][0]["open"].is_string());
     assert_eq!(serde_json::from_value::<Document>(wire).unwrap(), doc);
-    // Only a read-only catalog source can name a simulation in the tool schema.
+    // Only catalog references and published application snapshots may read simulations.
     let mut schema = serde_json::to_value(schemars::schema_for!(Command)).unwrap();
-    let kinds = schema["$defs"]["SourceKind"]["enum"]
+    use serde_json::json;
+    // Removing the allowed fields below is safe only if no pointer can alias them.
+    fn assert_direct_refs(value: &serde_json::Value) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                if let Some(reference) = fields.get("$ref") {
+                    let name = reference
+                        .as_str()
+                        .and_then(|path| path.strip_prefix("#/$defs/"))
+                        .unwrap_or_default();
+                    assert!(
+                        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                        "unexpected schema reference: {reference}"
+                    );
+                }
+                fields.values().for_each(assert_direct_refs);
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(assert_direct_refs),
+            _ => {}
+        }
+    }
+    assert_direct_refs(&schema);
+    let mut publications = schema["oneOf"]
         .as_array_mut()
-        .unwrap();
+        .unwrap()
+        .iter_mut()
+        .filter(|branch| branch["properties"]["action"]["const"] == "publish_application");
+    let publication = &mut publications.next().unwrap()["properties"];
+    assert!(publications.next().is_none());
+    assert_eq!(
+        publication["key"]["properties"]["kind"],
+        json!({"type": "string", "enum": ["application"]})
+    );
+    assert_eq!(
+        publication["bundle"].take(),
+        json!({"$ref": "#/$defs/AppBundle"})
+    );
+    let defs = &mut schema["$defs"];
+    assert_eq!(
+        defs["AppBundle"]["properties"]["sources"].take(),
+        json!({"type": "array", "items": {"$ref": "#/$defs/SnapshotRef"}})
+    );
+    assert_eq!(
+        defs["SnapshotRef"]["properties"]["key"]["properties"]["kind"].take(),
+        json!({"type": "string", "enum": ["simulation"]})
+    );
+    assert_eq!(
+        defs["Reference"]["properties"]["key"].take(),
+        json!({"$ref": "#/$defs/SourceKey"})
+    );
+    assert_eq!(
+        defs["SourceKey"]["properties"]["kind"].take(),
+        json!({"$ref": "#/$defs/SourceKind"})
+    );
+    let kinds = defs["SourceKind"]["enum"].as_array_mut().unwrap();
     let index = kinds.iter().position(|kind| kind == "simulation").unwrap();
     kinds.remove(index);
-    assert!(!schema.to_string().contains("simulation"));
+    // Any remaining reference would expose a source type through another field.
+    let remaining = schema.to_string();
+    assert!(!remaining.contains("simulation"));
+    for name in ["AppBundle", "SnapshotRef", "SourceKey", "SourceKind"] {
+        assert!(!remaining.contains(&format!("#/$defs/{name}")), "{name}");
+    }
     assert!(formats::snapshot(
         &doc,
         Revision(0),

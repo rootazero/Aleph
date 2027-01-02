@@ -211,6 +211,7 @@ function standIn() {
     chatComposer: () => null,
     researchDrafts: () => null,
     rememberChatComposer: () => {},
+    restoreFeedbackDraft: () => {},
     acquireChatSend: () => null,
     observationPosition: () => null,
     rememberObservation: () => {},
@@ -834,6 +835,19 @@ test("a host rejection while Shell still sees the old socket never retries or gr
     { topic: "aleph.rpc", envelope: { method: "chat.send", params: { message: "voice", run_only: true }, voice_binding: BINDING } },
   ]);
 });
+test("selection v2 follows the current live workspace connection", () => {
+  const raw = { ...CONNECTED, live_events: true, workspace_v1: true, workspace_selection_v2: true };
+  const current = readConnection(raw)!;
+  expect(current.workspace_selection_v2).toBe(true);
+  const revoked = readConnection({ ...raw, workspace_selection_v2: false })!;
+  expect(revoked.workspace_selection_v2).toBe(false);
+  expect(connectionChanged(current, revoked)).toBe(true);
+  for (const patch of [{ state: "disconnected" }, { live_events: false }, { workspace_v1: false },
+    { workspace_selection_v2: "true" }, { workspace_selection_v2: undefined }]) {
+    expect(readConnection({ ...raw, ...patch })?.workspace_selection_v2).toBe(undefined);
+  }
+});
+
 test("workspace room binding follows the authorized claim without changing global selection", () => {
   const fake = standIn();
   const selection = { project_id: "global-a", generation: 47 };
@@ -999,4 +1013,122 @@ test("i18n_capability_receipt_switch follows the runtime state even without memb
   expect(capabilityReceiptMessage({ item: { ...item, runtime_state: "enabled", members: [member] },
     outcome: "applied", message: "External <detail>" })).toBe("External <detail>");
   expect(capabilityReceiptMessage({ item, outcome: "apply_failed", message: "Remote refusal" })).toBe("Remote refusal");
+});
+
+test("transportInterrupted requires a disconnected host with a subject and endpoint", () => {
+  const loss = { ...CONNECTED, state: "disconnected", subject: "device", transportInterrupted: true };
+  const accepted = readConnection(loss)!;
+  expect(accepted.transportInterrupted).toBe(true);
+  expect(connectionChanged(accepted, readConnection({ ...loss, transportInterrupted: false })!)).toBe(true);
+  for (const patch of [{ subject: " " }, { endpoint: "" }, { state: "connected" }, { transportInterrupted: 1 }]) {
+    expect(readConnection({ ...loss, ...patch })?.transportInterrupted).toBe(undefined);
+  }
+});
+
+
+test("sheet feedback interrupted before dispatch has no unknown receipt", () => {
+  let generation = 1;
+  const sends = createChatSends(() => generation, () => true, () => {});
+  const id = sends.composerId("s");
+  const request = { params: { idempotency_key: "first" }, owner: "same", textOwner: "chat", binding: null, text: "note", files: [] };
+  const finish = sends.beginChatSend(id, "first", request)!;
+  expect(sends.chatSendPending(id)).toBe(true);
+  generation++;
+  sends.reconnect(true);
+  finish(true);
+  expect(sends.chatSendUnknown(sends.composerId("s"))).toBe(false);
+  const next = sends.composerId("s");
+  sends.beginChatSend(next, "first", request);
+  sends.dispatchFeedback(next);
+  generation++;
+  sends.reconnect(true);
+  expect(sends.chatSendUnknown(sends.composerId("s"))).toBe(true);
+  expect(sends.feedbackRequest(sends.composerId("s"))).toBe(undefined);
+});
+
+test("sheet feedback lookup follows one attempt and never crosses a connection generation", () => {
+  let generation = 1;
+  const sends = createChatSends(() => generation, () => true, () => {});
+  const id = sends.composerId("s");
+  const request = { params: { idempotency_key: "first" }, owner: "same", textOwner: "chat", binding: null, text: "review", files: [] };
+  const finish = sends.beginChatSend(id, "first", request)!;
+  expect(sends.beginChatSend(id, "first")).toBe(null);
+  finish(true);
+  expect(sends.feedbackRequest(id)).toBe(request);
+  expect(sends.feedbackRequest(sends.composerId("other"))).toBe(undefined);
+  const missing = sends.beginChatSend(id, "first")!;
+  sends.dismissChatSendUnknown(id);
+  expect(sends.beginChatSend(id, "first")).toBe(null);
+  missing(false, true);
+  expect(sends.feedbackRequest(id)).toBe(request);
+  const found = sends.beginChatSend(id, "first")!;
+  found(false);
+  found(true);
+  expect(sends.feedbackRequest(id)).toBe(undefined);
+  expect(sends.chatSendUnknown(id)).toBe(false);
+  sends.beginChatSend(id, "first", request)!(true);
+  generation++;
+  sends.reconnect(true);
+  expect(sends.feedbackRequest(sends.composerId("s"))).toBe(undefined);
+});
+
+test("design review follows the current live workspace connection", () => {
+  const raw = { ...CONNECTED, live_events: true, workspace_v1: true, workspace_design_review_v1: true };
+  const current = readConnection(raw)!;
+  expect(current.workspace_design_review_v1).toBe(true);
+  const revoked = readConnection({ ...raw, workspace_design_review_v1: false })!;
+  expect(revoked.workspace_design_review_v1).toBe(false);
+  expect(connectionChanged(current, revoked)).toBe(true);
+  for (const patch of [{ state: "disconnected" }, { live_events: false }, { workspace_v1: false },
+    { workspace_design_review_v1: "true" }, { workspace_design_review_v1: undefined }]) {
+    expect(readConnection({ ...raw, ...patch })?.workspace_design_review_v1).toBe(undefined);
+  }
+});
+
+test("selection v4 tracks only an explicit current workspace grant", () => {
+  const raw = { ...CONNECTED, live_events: true, workspace_v1: true, workspace_selection_v4: true };
+  const granted = readConnection(raw)!;
+  expect(granted.workspace_selection_v4).toBe(true);
+  const revoked = readConnection({ ...raw, workspace_selection_v4: false })!;
+  expect(revoked.workspace_selection_v4).toBe(false);
+  expect(connectionChanged(granted, revoked)).toBe(true);
+  for (const patch of [{ state: "disconnected" }, { state: "connecting" }, { live_events: false },
+    { workspace_v1: false }, { workspace_selection_v4: "true" }, { workspace_selection_v4: undefined }]) {
+    const current = readConnection({ ...raw, ...patch })!;
+    expect(current.workspace_selection_v4).toBe(undefined);
+    expect(connectionChanged(granted, current)).toBe(true);
+  }
+});
+
+test("workspace app summaries change independently of selection grants", () => {
+  const raw = { ...CONNECTED, live_events: true, workspace_v1: true, workspace_selection_v4: true };
+  const granted = readConnection({ ...raw, workspace_apps_v1: true })!;
+  expect(granted.workspace_apps_v1).toBe(true);
+  for (const workspace_apps_v1 of [false, "true", undefined]) {
+    const revoked = readConnection({ ...raw, workspace_apps_v1 })!;
+    expect(revoked.workspace_apps_v1).toBe(undefined);
+    expect(revoked.workspace_selection_v4).toBe(true);
+    expect(connectionChanged(granted, revoked)).toBe(true);
+  }
+});
+
+test("selection v3 tracks each current source independently", () => {
+  const raw = { ...CONNECTED, live_events: true, workspace_v1: true, workspace_selection_v3: true,
+    workspace_selection_v3_paragraph: true, workspace_selection_v3_time: true };
+  const both = readConnection(raw)!;
+  expect(both.workspace_selection_v3).toBe(true);
+  for (const key of ["workspace_selection_v3_paragraph", "workspace_selection_v3_time"] as const) {
+    const single = readConnection({ ...raw, [key]: false })!;
+    expect(single.workspace_selection_v3).toBe(true);
+    expect(single[key]).toBe(false);
+    expect(connectionChanged(both, single)).toBe(true);
+  }
+  for (const patch of [{ state: "disconnected" }, { live_events: false }, { workspace_v1: false },
+    { workspace_selection_v3: "true" }, { workspace_selection_v3: false }, { workspace_selection_v3_time: "true" },
+    { workspace_selection_v3_paragraph: false, workspace_selection_v3_time: false }]) {
+    const current = readConnection({ ...raw, ...patch })!;
+    expect(current.workspace_selection_v3).toBe(undefined);
+    expect(current.workspace_selection_v3_paragraph).toBe(undefined);
+    expect(current.workspace_selection_v3_time).toBe(undefined);
+  }
 });

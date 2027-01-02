@@ -1,23 +1,103 @@
-use super::{office, playback::TradeRequest, Access, Action, Commit, WorkbenchError};
+pub(crate) mod answer;
+pub(crate) mod application;
+mod design_review;
+pub(crate) mod evidence;
+mod selection;
+use super::{
+    office, playback::TradeRequest, Access, Action, CatalogAccess, Commit, WorkbenchError,
+};
 use crate::utils::sqlite_open::open_sqlite_safe;
 use aleph_protocol::workbench::{
+    catalog::{Reference, SourceKind, Surface},
     Body, Document, Edit, ExportReceipt, Receipt, ResourceKey, ResourceKind, Revision,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
 type Result<T> = std::result::Result<T, WorkbenchError>;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
+impl CatalogAccess {
+    fn check(self, document: &Document) -> Result<()> {
+        match &document.body {
+            Body::Surface(surface) if self.allows(surface.catalog_version) => Ok(()),
+            _ => Err(WorkbenchError::Denied),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SourceAccess {
+    pub sheets: bool,
+    pub documents: bool,
+    pub trade: bool,
+}
+
+impl SourceAccess {
+    fn key(self, reference: &Reference) -> Result<ResourceKey> {
+        let key = reference.key.resource().ok_or(WorkbenchError::Denied)?;
+        let allowed = match key.kind {
+            ResourceKind::Sheet => self.sheets,
+            ResourceKind::Document => self.documents,
+            ResourceKind::Simulation => self.trade,
+            _ => false,
+        };
+        allowed.then_some(key).ok_or(WorkbenchError::Denied)
+    }
+
+    fn catalog_sources(
+        self,
+        db: &Connection,
+        surface: &mut Surface,
+        access: &Access,
+        proof: Option<&evidence::Snapshot>,
+        mut visit: impl FnMut(&Reference, &Document) -> Result<()>,
+    ) -> Result<Vec<Value>> {
+        let mut sources = Vec::new();
+        for reference in &mut surface.references {
+            if reference.key.kind == SourceKind::Evidence {
+                let proof = proof.ok_or(WorkbenchError::Denied)?;
+                reference.available = Some(proof.available(reference));
+                sources.push(proof.view(reference)?);
+                continue;
+            }
+            // Reads retain the availability decision from get. Write candidates have no flags.
+            if !reference.available.unwrap_or(proof.is_some()) {
+                continue;
+            }
+            let key = self.key(reference)?;
+            let mut source = match load_reference(db, access, key, reference.revision) {
+                Ok(doc) => doc,
+                Err(WorkbenchError::NotFound | WorkbenchError::Invalid) => {
+                    reference.available = Some(false);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            reference.available = Some(true);
+            apply_market_visibility(&mut source);
+            visit(reference, &source)?;
+            sources.push(super::composition::source_preview(reference, source)?);
+        }
+        Ok(sources)
+    }
+}
+
 pub struct Store {
     pub(super) db: Connection,
+    // Only internal recovery may return the raw bytes of an unsupported surface.
+    catalog: Option<CatalogAccess>,
+    evidence: Option<evidence::Snapshot>,
+    source_access: SourceAccess,
 }
 
 #[derive(serde::Serialize)]
 enum Mutation {
     Create(Document),
     Import(Document, String),
+    AnswerSheet(Document, answer::AnswerOrigin),
     Edit(Edit),
     Trade(TradeRequest),
 }
@@ -56,15 +136,40 @@ impl Access {
 
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let db = open_sqlite_safe(path.as_ref())?;
+        let mut db = open_sqlite_safe(path.as_ref())?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS pending_deletions(
             session TEXT PRIMARY KEY, deleted INTEGER NOT NULL, instance TEXT);
             CREATE TABLE IF NOT EXISTS design_drafts(
             session TEXT NOT NULL, scope TEXT NOT NULL, instance TEXT NOT NULL, canvas TEXT NOT NULL,
             PRIMARY KEY(session,scope,instance,canvas));
+            CREATE TABLE IF NOT EXISTS design_reviews(
+            session TEXT NOT NULL, scope TEXT NOT NULL, instance TEXT NOT NULL,
+            review_id TEXT NOT NULL, revision INTEGER NOT NULL, snapshot TEXT NOT NULL,
+            request TEXT NOT NULL, fingerprint BLOB NOT NULL,
+            PRIMARY KEY(session,scope,instance,review_id,revision),
+            UNIQUE(session,scope,instance,request));
+            CREATE TABLE IF NOT EXISTS application_versions(
+            session TEXT NOT NULL, scope TEXT NOT NULL, instance TEXT NOT NULL,
+            app_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision > 0),
+            version TEXT NOT NULL, request TEXT NOT NULL, fingerprint BLOB NOT NULL,
+            PRIMARY KEY(session,scope,instance,app_id,revision),
+            UNIQUE(session,scope,instance,request));
             CREATE TABLE IF NOT EXISTS documents(
             session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
             document TEXT NOT NULL, PRIMARY KEY(session,scope,resource));
+            CREATE TABLE IF NOT EXISTS evidence_origins(
+                session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL, binding TEXT NOT NULL,
+                PRIMARY KEY(session,scope,resource),
+                FOREIGN KEY(session,scope,resource) REFERENCES documents(session,scope,resource) ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS answer_sheet_origins(
+                session TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL,
+                instance TEXT NOT NULL, assistant_seq TEXT NOT NULL, run_id TEXT NOT NULL,
+                block_id TEXT NOT NULL, revision INTEGER NOT NULL, series TEXT NOT NULL,
+                input_id TEXT, multiplier INTEGER, CHECK((input_id IS NULL) = (multiplier IS NULL)),
+                PRIMARY KEY(session,scope,resource),
+                FOREIGN KEY(session,scope,resource) REFERENCES documents(session,scope,resource) ON DELETE CASCADE);
+            CREATE INDEX IF NOT EXISTS answer_sheet_message ON answer_sheet_origins(
+                session,scope,instance,assistant_seq);
             CREATE TABLE IF NOT EXISTS office_exports(
             session TEXT NOT NULL, scope TEXT NOT NULL, request TEXT NOT NULL,
             receipt TEXT NOT NULL, pending BLOB, digest BLOB NOT NULL,
@@ -79,11 +184,81 @@ impl Store {
             request TEXT NOT NULL, created INTEGER NOT NULL, fingerprint BLOB NOT NULL, receipt TEXT NOT NULL,
             PRIMARY KEY(session,scope,resource,request),
             FOREIGN KEY(session,scope,resource) REFERENCES documents(session,scope,resource) ON DELETE CASCADE);")?;
+        // Avoid a write lock on ordinary opens. A concurrent opener may finish the
+        // upgrade while we wait for IMMEDIATE, so inspect the schema again inside.
+        let hints_ready = |db: &Connection| -> rusqlite::Result<bool> {
+            db.query_row(
+                "SELECT count(*)=2 FROM sqlite_schema WHERE type='trigger'
+                 AND tbl_name='application_versions' AND name IN
+                 ('clear_inserted_application_hint','invalidate_application_source_hint_v1')",
+                [],
+                |row| row.get(0),
+            )
+        };
+        if !hints_ready(&db)? {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if !hints_ready(&tx)? {
+                if !tx.column_exists(None, "application_versions", "source_hint_v1")? {
+                    tx.execute(
+                        "ALTER TABLE application_versions ADD COLUMN source_hint_v1 BLOB",
+                        [],
+                    )?;
+                }
+                // Replace the original catch-all UPDATE trigger. Only a separate hint-only
+                // update may attach a hint after a validated insert in the same transaction.
+                tx.execute_batch(
+                    "DROP TRIGGER IF EXISTS invalidate_application_source_hint_v1;
+                     CREATE TRIGGER invalidate_application_source_hint_v1
+                     AFTER UPDATE OF session,scope,instance,app_id,revision,version ON application_versions
+                     WHEN NEW.source_hint_v1 IS NOT NULL BEGIN
+                       UPDATE application_versions SET source_hint_v1=NULL WHERE rowid=NEW.rowid;
+                     END;
+                     CREATE TRIGGER IF NOT EXISTS clear_inserted_application_hint
+                     AFTER INSERT ON application_versions WHEN NEW.source_hint_v1 IS NOT NULL BEGIN
+                       UPDATE application_versions SET source_hint_v1=NULL WHERE rowid=NEW.rowid;
+                     END;",
+                )?;
+            }
+            tx.commit()?;
+        }
         // Pre-instance intents cannot be attributed to a live session safely.
         if !db.column_exists(None, "pending_deletions", "instance")? {
             db.execute("ALTER TABLE pending_deletions ADD COLUMN instance TEXT", [])?;
         }
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            catalog: None,
+            evidence: None,
+            source_access: SourceAccess {
+                sheets: true,
+                documents: true,
+                trade: true,
+            },
+        })
+    }
+
+    pub(crate) fn with_catalog_access(mut self, catalog: CatalogAccess) -> Self {
+        self.catalog = Some(catalog);
+        self
+    }
+
+    pub(crate) fn with_source_access(mut self, access: SourceAccess) -> Self {
+        self.source_access = access;
+        self
+    }
+
+    pub(crate) fn source_key(&self, reference: &Reference) -> Result<ResourceKey> {
+        self.source_access.key(reference)
+    }
+
+    pub(crate) fn catalog_sources(
+        &self,
+        surface: &mut Surface,
+        access: &Access,
+        visit: impl FnMut(&Reference, &Document) -> Result<()>,
+    ) -> Result<Vec<Value>> {
+        self.source_access
+            .catalog_sources(&self.db, surface, access, self.evidence.as_ref(), visit)
     }
 
     pub fn create(
@@ -299,6 +474,18 @@ impl Store {
         let _authority = current()?;
         let (key, action) = match &mutation {
             Mutation::Create(doc) | Mutation::Import(doc, _) => (&doc.key, Action::Create),
+            Mutation::AnswerSheet(doc, _) => {
+                access.authorize(Action::Read, &doc.key)?;
+                access.authorize(Action::Copy, &doc.key)?;
+                if tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pending_deletions WHERE session=?)",
+                    [&access.session],
+                    |row| row.get::<_, bool>(0),
+                )? {
+                    return Err(WorkbenchError::Denied);
+                }
+                (&doc.key, Action::Create)
+            }
             Mutation::Edit(edit) => (&edit.key, Action::Edit),
             Mutation::Trade(req) => (&req.key, req.action()),
         };
@@ -312,9 +499,40 @@ impl Store {
             return Err(WorkbenchError::Invalid);
         }
         let resource = serde_json::to_string(key)?;
+        let catalog = self.catalog.filter(|_| key.kind == ResourceKind::Surface);
+        // Check the persisted version before replay, conflict details or source resolution.
+        let surface = if key.kind == ResourceKind::Surface {
+            if let (Some(versions), Mutation::Create(doc)) = (catalog, &mutation) {
+                versions.check(doc)?;
+            }
+            let stored = load(&tx, &scope, key, &resource)?;
+            if let (Some(versions), Some(doc)) = (catalog, &stored) {
+                versions.check(doc)?;
+            }
+            stored
+        } else {
+            None
+        };
+        if let Some(Document {
+            body: Body::Surface(surface),
+            ..
+        }) = &surface
+        {
+            evidence::check(
+                self.evidence.as_ref(),
+                surface,
+                Some(&tx),
+                &scope,
+                key,
+                true,
+            )?;
+        }
         let payload = serde_json::to_vec(&mutation)?;
         let fingerprint = Sha256::digest(&payload);
         if let Some((prior, receipt)) = lookup(&tx, &scope, key, &resource, request)? {
+            if catalog.is_some() && surface.is_none() {
+                return Err(WorkbenchError::Denied);
+            }
             if prior != fingerprint.as_slice() {
                 return Err(WorkbenchError::RequestMismatch);
             }
@@ -323,10 +541,18 @@ impl Store {
         if payload.len() > MAX_BYTES || request.len() > MAX_BYTES {
             return Err(WorkbenchError::TooLarge);
         }
-        let current = load(&tx, &scope, key, &resource)?;
+        let current = if key.kind == ResourceKind::Surface {
+            surface
+        } else {
+            load(&tx, &scope, key, &resource)?
+        };
+        let origin = match &mutation {
+            Mutation::AnswerSheet(_, source) => Some(source.clone()),
+            _ => None,
+        };
         let (mut doc, ops) = match mutation {
             Mutation::Trade(req) => (req.apply(current, has_viewer)?, Vec::new()),
-            Mutation::Create(doc) | Mutation::Import(doc, _) => {
+            Mutation::Create(doc) | Mutation::Import(doc, _) | Mutation::AnswerSheet(doc, _) => {
                 if doc.revision != Revision(0) {
                     return Err(WorkbenchError::Invalid);
                 }
@@ -353,8 +579,32 @@ impl Store {
         match (&doc.key.kind, &mut doc.body) {
             (ResourceKind::Surface, Body::Surface(surface)) => {
                 super::catalog::apply(surface, ops, |reference| {
-                    check_reference(&tx, access, reference)
+                    if reference.key.kind
+                        == aleph_protocol::workbench::catalog::SourceKind::Evidence
+                    {
+                        return self
+                            .evidence
+                            .as_ref()
+                            .filter(|proof| proof.available(reference))
+                            .map(|_| ())
+                            .ok_or(WorkbenchError::Denied);
+                    }
+                    load_reference(
+                        &tx,
+                        access,
+                        self.source_access.key(reference)?,
+                        reference.revision,
+                    )
+                    .map(|_| ())
                 })?;
+                evidence::check(
+                    self.evidence.as_ref(),
+                    surface,
+                    None,
+                    &scope,
+                    &doc.key,
+                    true,
+                )?;
             }
             (ResourceKind::Simulation, Body::Simulation(_)) if trade => {}
             (ResourceKind::Sheet, Body::Sheet(grid)) => office::apply(grid, ops)?,
@@ -411,6 +661,19 @@ impl Store {
                 return Err(WorkbenchError::TooLarge);
             }
         }
+        // The persisted bytes above must never contain the projected availability flags.
+        if let (Some(proof), Body::Surface(surface)) = (&self.evidence, &mut doc.body) {
+            let sources =
+                self.source_access
+                    .catalog_sources(&tx, surface, access, Some(proof), |_, _| Ok(()))?;
+            let editor =
+                super::composition::surface_editor(&doc, proof.instance(), access, sources);
+            // Reserve a normal Panel UUID. The handler checks the actual read ID separately.
+            let mut response =
+                serde_json::json!({"jsonrpc":"2.0","id":uuid::Uuid::nil().to_string()});
+            response["result"] = editor;
+            super::composition::check_wire_budget(&response)?;
+        }
         let receipt = Receipt {
             key: doc.key,
             request_id: request.into(),
@@ -434,8 +697,26 @@ impl Store {
                 serde_json::to_string(&receipt)?
             ],
         )?;
+        if let Some(proof) = &self.evidence {
+            if action == Action::Create {
+                proof.insert(&tx, &access.session, &scope, &resource)?;
+            }
+        }
+        if let Some(origin) = origin {
+            origin.insert(&tx, &access.session, &scope, &resource)?;
+        }
         tx.commit()?;
-        Ok((Commit::Written(receipt), next))
+        let catalog_version = match doc.body {
+            Body::Surface(surface) => Some(surface.catalog_version),
+            _ => None,
+        };
+        Ok((
+            Commit::Written(super::Written {
+                receipt,
+                catalog_version,
+            }),
+            next,
+        ))
     }
 
     pub fn get(&self, access: &Access, key: &ResourceKey) -> Result<Document> {
@@ -451,38 +732,75 @@ impl Store {
         let snapshot = self.db.unchecked_transaction()?;
         let mut doc = load(&snapshot, &scope, key, &serde_json::to_string(key)?)?
             .ok_or(WorkbenchError::NotFound)?;
+        if let Some(versions) = self.catalog.filter(|_| key.kind == ResourceKind::Surface) {
+            versions.check(&doc)?;
+        }
         if let Body::Surface(surface) = &mut doc.body {
-            super::catalog::validate_surface(surface, access)?;
+            evidence::check(
+                self.evidence.as_ref(),
+                surface,
+                Some(&snapshot),
+                &scope,
+                key,
+                false,
+            )?;
+            if self.evidence.is_none() {
+                super::catalog::validate_surface(surface, access)?;
+            } else {
+                super::composition::validate_composition(surface)?;
+            }
             for reference in &mut surface.references {
-                reference.available = Some(match check_reference(&snapshot, access, reference) {
-                    Ok(()) => true,
-                    Err(
-                        WorkbenchError::Denied | WorkbenchError::NotFound | WorkbenchError::Invalid,
-                    ) => false,
-                    Err(error) => return Err(error),
-                });
+                if reference.key.kind == aleph_protocol::workbench::catalog::SourceKind::Evidence {
+                    reference.available = Some(
+                        self.evidence
+                            .as_ref()
+                            .is_some_and(|proof| proof.available(reference)),
+                    );
+                    continue;
+                }
+                let key = self.source_key(reference)?;
+                if self.evidence.is_some() {
+                    access.authorize(Action::Read, &key)?;
+                }
+                reference.available = Some(
+                    match load_reference(&snapshot, access, key, reference.revision) {
+                        Ok(_) => true,
+                        Err(
+                            WorkbenchError::Denied
+                            | WorkbenchError::NotFound
+                            | WorkbenchError::Invalid,
+                        ) => false,
+                        Err(error) => return Err(error),
+                    },
+                );
             }
         }
-        let mut waiting = false;
-        if let Body::Simulation(sim) = &mut doc.body {
-            waiting = super::trade::waiting_for_data(sim);
-            sim.bars.truncate(sim.cursor as usize);
-            let visible: std::collections::HashSet<_> =
-                sim.bars.iter().map(|bar| &bar.symbol).collect();
-            sim.positions.retain(|symbol, _| visible.contains(symbol));
-        }
+        let waiting = apply_market_visibility(&mut doc);
         Ok((doc, waiting))
     }
 
     pub fn list(&self, access: &Access) -> Result<Vec<ResourceKey>> {
         let scope = access.scope(Action::Read)?;
         let mut stmt = self.db.prepare(
-            "SELECT resource FROM documents WHERE session=? AND scope=? ORDER BY resource",
+            "SELECT resource, CASE WHEN json_extract(resource, '$.kind')='surface'
+                AND json_type(document, '$.body.catalog_version')='integer'
+                AND json_extract(document, '$.body.kind')='surface'
+                THEN json_extract(document, '$.body.catalog_version') END
+             FROM documents WHERE session=? AND scope=?
+                AND json_extract(resource, '$.kind') IS NOT 'application' ORDER BY resource",
         )?;
-        let rows = stmt.query_map(params![access.session, scope], |row| {
-            row.get::<_, String>(0)
-        })?;
-        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+        let mut rows = stmt.query(params![access.session, scope])?;
+        let mut keys = Vec::new();
+        while let Some(row) = rows.next()? {
+            let key: ResourceKey = serde_json::from_str(&row.get::<_, String>(0)?)?;
+            if let Some(versions) = self.catalog.filter(|_| key.kind == ResourceKind::Surface) {
+                if !row.get::<_, u32>(1).is_ok_and(|v| versions.allows(v)) {
+                    continue;
+                }
+            }
+            keys.push(key);
+        }
+        Ok(keys)
     }
 
     pub(crate) fn design_drafts<G>(
@@ -530,7 +848,15 @@ impl Store {
         if !create && !edit {
             return Err(WorkbenchError::Denied);
         }
-        let raw: Option<String> = self.db.query_row(
+        let snapshot = self.db.unchecked_transaction()?;
+        if let Some(versions) = self.catalog.filter(|_| key.kind == ResourceKind::Surface) {
+            if let Some(doc) = load(&snapshot, &scope, key, &serde_json::to_string(key)?)? {
+                versions.check(&doc)?;
+            } else {
+                return Ok(None);
+            }
+        }
+        let raw: Option<String> = snapshot.query_row(
             "SELECT receipt FROM receipts WHERE session=? AND scope=? AND resource=? AND request=?
              AND ((created=1 AND ?) OR (created=0 AND ?))",
             params![key.session, scope, serde_json::to_string(key)?, request_id, create, edit],
@@ -549,7 +875,8 @@ impl Store {
 
     pub(crate) fn has_documents(&self, session: &str) -> Result<bool> {
         Ok(self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM documents WHERE session=?1 UNION ALL SELECT 1 FROM design_drafts WHERE session=?1)",
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE session=?1 UNION ALL SELECT 1 FROM design_drafts WHERE session=?1
+             UNION ALL SELECT 1 FROM application_versions WHERE session=?1)",
             [session],
             |row| row.get(0),
         )?)
@@ -560,7 +887,8 @@ impl Store {
     pub(crate) fn prepare_deletion(&self, session: &str, instance: &str) -> Result<bool> {
         let inserted = self.db.execute(
             "INSERT OR IGNORE INTO pending_deletions(session,deleted,instance)
-             SELECT ?1,0,?2 WHERE EXISTS(SELECT 1 FROM documents WHERE session=?1 UNION ALL SELECT 1 FROM design_drafts WHERE session=?1)",
+             SELECT ?1,0,?2 WHERE EXISTS(SELECT 1 FROM documents WHERE session=?1 UNION ALL SELECT 1 FROM design_drafts WHERE session=?1
+             UNION ALL SELECT 1 FROM application_versions WHERE session=?1)",
             [session, instance],
         )?;
         Ok(inserted == 1)
@@ -619,6 +947,11 @@ impl Store {
             ));
         }
         tx.execute("DELETE FROM office_exports WHERE session=?", [session])?;
+        tx.execute(
+            "DELETE FROM application_versions WHERE session=?",
+            [session],
+        )?;
+        tx.execute("DELETE FROM design_reviews WHERE session=?", [session])?;
         tx.execute("DELETE FROM design_drafts WHERE session=?", [session])?;
         tx.execute("DELETE FROM documents WHERE session=?", [session])?;
         tx.commit()?;
@@ -628,6 +961,11 @@ impl Store {
     pub fn purge(&mut self, session: &str) -> Result<()> {
         let tx = self.db.transaction()?;
         tx.execute("DELETE FROM office_exports WHERE session=?", [session])?;
+        tx.execute(
+            "DELETE FROM application_versions WHERE session=?",
+            [session],
+        )?;
+        tx.execute("DELETE FROM design_reviews WHERE session=?", [session])?;
         tx.execute("DELETE FROM design_drafts WHERE session=?", [session])?;
         tx.execute("DELETE FROM documents WHERE session=?", [session])?;
         tx.commit()?;
@@ -635,25 +973,39 @@ impl Store {
     }
 }
 
-fn check_reference(
+fn apply_market_visibility(doc: &mut Document) -> bool {
+    let mut waiting = false;
+    if let Body::Simulation(sim) = &mut doc.body {
+        waiting = super::trade::waiting_for_data(sim);
+        sim.bars.truncate(sim.cursor as usize);
+        let visible: std::collections::HashSet<_> =
+            sim.bars.iter().map(|bar| &bar.symbol).collect();
+        sim.positions.retain(|symbol, _| visible.contains(symbol));
+    }
+    waiting
+}
+
+fn load_reference(
     db: &Connection,
     access: &Access,
-    reference: &aleph_protocol::workbench::catalog::Reference,
-) -> Result<()> {
-    let key = reference.key.resource();
+    key: ResourceKey,
+    revision: Revision,
+) -> Result<Document> {
     let scope = access.authorize(Action::Read, &key)?;
     let doc =
         load(db, &scope, &key, &serde_json::to_string(&key)?)?.ok_or(WorkbenchError::NotFound)?;
     if doc.key != key
-        || doc.revision != reference.revision
+        || doc.revision != revision
         || !matches!(
-            (key.kind, doc.body),
-            (ResourceKind::Sheet, Body::Sheet(_)) | (ResourceKind::Simulation, Body::Simulation(_))
+            (key.kind, &doc.body),
+            (ResourceKind::Sheet, Body::Sheet(_))
+                | (ResourceKind::Simulation, Body::Simulation(_))
+                | (ResourceKind::Document, Body::Document(_))
         )
     {
         return Err(WorkbenchError::Invalid);
     }
-    Ok(())
+    Ok(doc)
 }
 
 fn load(
@@ -687,7 +1039,7 @@ fn load(
         if header.key != *key || header.body.kind != "surface" {
             return Err(WorkbenchError::Invalid);
         }
-        if header.body.catalog_version != aleph_protocol::workbench::catalog::CATALOG_VERSION {
+        if !super::composition::supports_catalog(header.body.catalog_version) {
             return Ok(Some(Document {
                 key: header.key,
                 revision: header.revision,
@@ -719,3 +1071,10 @@ fn lookup(
     raw.map(|(fingerprint, s)| Ok((fingerprint, serde_json::from_str(&s)?)))
         .transpose()
 }
+
+#[cfg(test)]
+mod application_tests;
+#[cfg(test)]
+mod design_review_tests;
+#[cfg(test)]
+mod evidence_tests;

@@ -39,7 +39,7 @@
 //! [codex-apply-patch]: https://github.com/openai/codex/tree/main/codex-rs/apply-patch
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
@@ -294,8 +294,9 @@ make several coordinated edits at once."#;
 
         let mut outcomes: Vec<FileOutcome> = Vec::with_capacity(plans.len());
         let mut all_ok = true;
+        let mut moved_links = HashSet::new();
         for plan in plans {
-            let outcome = plan.commit().await;
+            let outcome = plan.commit(&mut moved_links).await;
             if !outcome.success {
                 all_ok = false;
             }
@@ -814,7 +815,7 @@ enum Effect {
 }
 
 impl Planned {
-    async fn commit(self) -> FileOutcome {
+    async fn commit(self, moved_links: &mut HashSet<PathBuf>) -> FileOutcome {
         let Planned { src, effect } = self;
         match effect {
             Effect::Add { path, body } => {
@@ -853,6 +854,7 @@ impl Planned {
             }
             Effect::Delete { path, old } => match tokio::fs::remove_file(&path).await {
                 Ok(()) => {
+                    moved_links.remove(&path);
                     let change = match &old {
                         Ok(text) => super::diff::compute_file_change(
                             &path.to_string_lossy(),
@@ -893,6 +895,10 @@ impl Planned {
                     return fail("update", &src, format!("write-back failed: {e}"))
                         .with_tool_failure(&write_to, aleph_protocol::FileChangeKind::Modified);
                 }
+                // A moved link can resolve to different bytes than the planned body.
+                // Atomic replacement restores a known target, but this update's
+                // pre-image still came from that unverified pending body.
+                let mut versions_known = !moved_links.remove(&write_to);
                 let final_path = match rename {
                     Some((from, to)) => {
                         if let Some(parent) = to.parent() {
@@ -922,15 +928,24 @@ impl Planned {
                             )
                             .with_tool_failure(&to, aleph_protocol::FileChangeKind::Modified);
                         }
+                        if from != write_to {
+                            moved_links.insert(to.clone());
+                            versions_known = false;
+                        } else {
+                            moved_links.remove(&to);
+                        }
                         to
                     }
                     None => write_to,
                 };
-                let change = super::diff::compute_file_change(
+                let mut change = super::diff::compute_file_change(
                     &final_path.to_string_lossy(),
                     Some(&old),
                     Some(&content),
                 );
+                if !versions_known {
+                    change.versions = None;
+                }
                 FileOutcome {
                     path: final_path.display().to_string(),
                     op: "update",
@@ -1933,12 +1948,17 @@ mod tests {
             .as_ref()
             .expect("update commit carries a FileChange");
         assert_eq!(update_change.kind, aleph_protocol::FileChangeKind::Modified);
+        use sha2::{Digest, Sha256};
+        let versions = update_change.versions.as_ref().unwrap();
+        assert_eq!(versions.before, hex::encode(Sha256::digest(b"one\ntwo\n")));
+        assert_eq!(versions.after, hex::encode(Sha256::digest(b"one\nTWO\n")));
 
         let add_change = outcomes[1]
             .change
             .as_ref()
             .expect("add commit carries a FileChange");
         assert_eq!(add_change.kind, aleph_protocol::FileChangeKind::Created);
+        assert!(add_change.versions.is_none());
     }
 
     /// A Delete commit's `FileChange` reports the pre-image's line count as
@@ -1961,5 +1981,83 @@ mod tests {
             .expect("delete commit carries a FileChange");
         assert_eq!(change.kind, aleph_protocol::FileChangeKind::Deleted);
         assert_eq!(change.removed, 3);
+    }
+
+    fn replacement(path: &str, dest: Option<&str>, old: &str, new: &str) -> PatchOp {
+        PatchOp::Update {
+            path: path.into(),
+            move_to: dest.map(String::from),
+            hunks: vec![Hunk {
+                header: None,
+                lines: vec![HunkLine::Remove(old.into()), HunkLine::Add(new.into())],
+                eof_anchor: false,
+            }],
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn relative_link_move_withholds_versions() {
+        check_relative_link_move(false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pending_update_after_relative_link_move_withholds_versions() {
+        check_relative_link_move(true).await;
+    }
+
+    #[cfg(unix)]
+    async fn check_relative_link_move(follow_up: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for (name, value) in [("a", "old\n"), ("b", "other\n")] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join("real.txt"), value).unwrap();
+        }
+        std::os::unix::fs::symlink("real.txt", root.join("a/link")).unwrap();
+        let mut ops = vec![replacement("a/link", Some("b/link"), "old", "new")];
+        if follow_up {
+            ops.push(replacement("b/link", None, "new", "last"));
+        }
+        let (ok, outcomes) = ApplyPatchTool::new().execute(&ops, Some(&root)).await;
+        assert!(ok, "{outcomes:?}");
+        assert_eq!(outcomes.len(), ops.len());
+        assert_eq!(
+            std::fs::read_to_string(root.join("a/real.txt")).unwrap(),
+            "new\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("b/link")).unwrap(),
+            if follow_up { "last\n" } else { "other\n" }
+        );
+        for outcome in outcomes.iter().rev() {
+            let change = outcome.change.as_ref().unwrap();
+            assert_eq!(change.path, root.join("b/link").to_string_lossy());
+            assert!(!change.hunks.is_empty());
+            assert!(change.versions.is_none(), "{change:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn ordinary_move_and_pending_update_keep_exact_versions() {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("first"), "old\n").unwrap();
+        let ops = [
+            replacement("first", Some("second"), "old", "new"),
+            replacement("second", None, "new", "last"),
+        ];
+        let (ok, outcomes) = ApplyPatchTool::new().execute(&ops, Some(dir.path())).await;
+        assert!(ok, "{outcomes:?}");
+        assert_eq!(outcomes.len(), 2);
+        for (outcome, (old, new)) in outcomes
+            .iter()
+            .zip([("old\n", "new\n"), ("new\n", "last\n")])
+        {
+            let versions = outcome.change.as_ref().unwrap().versions.as_ref().unwrap();
+            assert_eq!(versions.before, hex::encode(Sha256::digest(old)));
+            assert_eq!(versions.after, hex::encode(Sha256::digest(new)));
+        }
     }
 }

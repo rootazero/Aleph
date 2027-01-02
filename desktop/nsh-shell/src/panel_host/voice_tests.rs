@@ -29,7 +29,7 @@ fn host() -> Handle {
 
 // Use real client dispatch, wire ordering, and responses on Windows too, where
 // production desktop IPC is disabled. Only the test carrier is a WebSocket.
-async fn install(shared: &Shared) -> (Arc<AlephClient>, Peer, Value) {
+async fn connected_peer() -> (Arc<AlephClient>, Peer) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let config = CliConfig::default();
@@ -41,7 +41,11 @@ async fn install(shared: &Shared) -> (Arc<AlephClient>, Peer, Value) {
         reply(&mut peer, hello, json!({"role":"operator"})).await;
         peer
     });
-    let client = Arc::new(client.unwrap().0);
+    (Arc::new(client.unwrap().0), peer)
+}
+
+async fn install(shared: &Shared) -> (Arc<AlephClient>, Peer, Value) {
+    let (client, peer) = connected_peer().await;
     shared.link().install_client(
         client.clone(),
         client.hello_subject(),
@@ -592,6 +596,90 @@ fn panel_host_rpc_forwards_structured_error_data_and_preserves_generic_errors() 
                 .await
                 .unwrap();
                 assert_eq!(call.await, json!({"error": error}));
+            }
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[test]
+fn transport_interruption_is_scoped_to_the_authenticated_client() {
+    let endpoint = "wss://gw.example/ws";
+    let host = Handle::start(
+        HostChannel::default(),
+        Target::Remote(endpoint.into()),
+        true,
+        true,
+        Arc::default(),
+        || {},
+    )
+    .unwrap();
+    host.runtime.as_ref().unwrap().block_on(async {
+        timeout(Duration::from_secs(5), async {
+            let shared = &host.shared;
+            while shared.link().state == "connecting" {
+                tokio::task::yield_now().await;
+            }
+            for code in [Some(4001), Some(1000), Some(1008), Some(4999), None] {
+                let (client, mut peer) = connected_peer().await;
+                shared
+                    .link()
+                    .install_client(client.clone(), Some("device".into()), false);
+                let mut rpc = std::pin::pin!(shared.rpc(json!({"method": "chat.history"})));
+                assert!(poll!(&mut rpc).is_pending());
+                wire(&mut peer, "chat.history").await;
+                if let Some(code) = code {
+                    peer.send(Message::Close(Some(
+                        tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                            code: code.into(),
+                            reason: "device_revoked".into(),
+                        },
+                    )))
+                    .await
+                    .unwrap();
+                }
+                drop(peer);
+                while client.is_connected() {
+                    tokio::task::yield_now().await;
+                }
+                let (_sender, stream) = mpsc::channel(1);
+                let attempt = shared.link().attempt;
+                let forward = forward_events(
+                    Arc::downgrade(shared),
+                    Arc::downgrade(&client),
+                    attempt,
+                    stream,
+                    None,
+                );
+                tokio::join!(rpc, forward);
+                let state = shared.connection();
+                assert_eq!(state["state"], "disconnected");
+                assert_eq!(state["subject"], "device");
+                assert_eq!(state["endpoint"], endpoint);
+                assert_eq!(state["pairing"], true);
+                assert_eq!(
+                    state.get("transportInterrupted"),
+                    code.is_none().then_some(&Value::Bool(true))
+                );
+                if code.is_none() {
+                    shared.connect(None, None);
+                    while shared.link().state == "connecting" {
+                        tokio::task::yield_now().await;
+                    }
+                    let refused = shared.connection();
+                    assert_eq!(refused["state"], "disconnected");
+                    assert_eq!(refused["subject"], Value::Null);
+                    assert!(refused.get("transportInterrupted").is_none());
+                }
+                let (next, _next_peer) = connected_peer().await;
+                shared
+                    .link()
+                    .install_client(next, Some("replacement".into()), false);
+                shared.lost(&client);
+                assert_eq!(shared.connection()["state"], "connected");
+                assert!(shared.connection().get("transportInterrupted").is_none());
+                shared.disconnect();
             }
         })
         .await

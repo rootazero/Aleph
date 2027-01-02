@@ -7,7 +7,9 @@
 //! user a receipt* — that rule lives with [`DeliveryOutcome`], and this is its
 //! one implementation for stream surfaces.
 
-use super::{durable, register_run, BusyQueueConfig, DeliveryOutcome, TicketGuard};
+use super::{
+    durable, register_run_with_policy, BusyQueueConfig, DeliveryOutcome, Registration, TicketGuard,
+};
 use crate::gateway::agent_instance::{AgentInstance, AgentRegistry};
 use crate::gateway::execution_engine::{ExecutionError, RunRequest};
 use crate::gateway::handlers::agent::{AgentRunManager, QueuedChatRun};
@@ -66,7 +68,7 @@ pub(crate) fn paired_shell_owners_for_run(
         .flatten()
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(unix, windows)))]
 pub(crate) async fn with_paired_shell_worker_fixture<F: std::future::Future>(
     request: &RunRequest,
     owners: PanelShellOwners,
@@ -131,16 +133,12 @@ where
     R: crate::executor::ToolRegistry + 'static,
     E: EventEmitter + Send + Sync + 'static,
 {
-    let ticket =
-        register_queue_ticket(&request, cfg.max_per_session).ok_or("Queue admission refused")?;
-    if !durable::QueuedRunPayload::from_request(&request, locale)
-        .is_some_and(durable::record_enqueued)
-    {
-        return Err("Could not persist queued input");
-    }
-    if ticket.is_cancelled() {
-        durable::record_settled(&request.run_id, durable::SettleReason::Purged);
-    }
+    let ticket = register_panel_queue_ticket(
+        &request,
+        cfg.max_per_session,
+        locale,
+        crate::gateway::handlers::agent::AcceptedMessage::has_feedback(),
+    )?;
     let paired_run = owners.and_then(|owners| PairedShellRun::capture(&request, owners));
     spawn_registered_run(
         engine,
@@ -177,8 +175,8 @@ where
     E: EventEmitter + Send + Sync + 'static,
 {
     // Keep arrival order: take the ticket before waiting on the manager's run map.
-    let ticket =
-        register_queue_ticket(&request, cfg.max_per_session).ok_or("Queue admission refused")?;
+    let ticket = register_queue_ticket(&request, cfg.max_per_session, Registration::Journaled)
+        .ok_or("Queue admission refused")?;
     if !durable::QueuedRunPayload::from_request(&request, locale)
         .is_some_and(durable::record_for_review)
     {
@@ -267,16 +265,47 @@ where
     Ok(())
 }
 
-fn register_queue_ticket(request: &RunRequest, max_per_session: usize) -> Option<TicketGuard> {
+fn register_panel_queue_ticket(
+    request: &RunRequest,
+    max_per_session: usize,
+    locale: Locale,
+    has_feedback: bool,
+) -> Result<TicketGuard, &'static str> {
+    // A recovered queue entry could only replay the text without its live selection.
+    let registration = if has_feedback {
+        Registration::LiveFeedback
+    } else {
+        Registration::Journaled
+    };
+    let ticket = register_queue_ticket(request, max_per_session, registration)
+        .ok_or("Queue admission refused")?;
+    if registration == Registration::Journaled
+        && !durable::QueuedRunPayload::from_request(request, locale)
+            .is_some_and(durable::record_enqueued)
+    {
+        return Err("Could not persist queued input");
+    }
+    if ticket.is_cancelled() {
+        durable::record_settled(&request.run_id, durable::SettleReason::Purged);
+    }
+    Ok(ticket)
+}
+
+fn register_queue_ticket(
+    request: &RunRequest,
+    max_per_session: usize,
+    registration: Registration,
+) -> Option<TicketGuard> {
     if request.owns_worktree() {
         return None;
     }
     // A side question waits on the derived execution session, not the addressed session.
-    register_run(
+    register_run_with_policy(
         &request.session_key,
         &request.metadata,
         max_per_session,
         &request.run_id,
+        registration,
     )
 }
 
@@ -331,13 +360,16 @@ fn spawn_registered_run<P, R, E>(
                     let token = cancellation.map(|c| c.token());
                     let mut attempt = || async {
                         let mut next = request.clone();
-                        if let Err(error) = super::check_pending_directory(
-                            &mut next,
-                            &agent,
-                            super::PendingDirectory::Live { loopback },
-                        )
-                        .await
-                        {
+                        let pending = async {
+                            crate::gateway::handlers::agent::AcceptedMessage::check_queued_feedback(&next).await?;
+                            super::check_pending_directory(
+                                &mut next,
+                                &agent,
+                                super::PendingDirectory::Live { loopback },
+                            )
+                            .await
+                        };
+                        if let Err(error) = pending.await {
                             let result = match cancellation {
                                 Some(c) => c.finish(Err(error)),
                                 None => Err(error),
@@ -471,4 +503,84 @@ fn spawn_registered_run<P, R, E>(
             tracing::warn!("Failed to emit run error event: {}", emit_err);
         }
     });
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    use crate::gateway::busy_queue::{
+        cancel_queued_run, mark_admitted_with, register_run_in_lane, try_mark_admitted,
+        waiting_since,
+    };
+    use crate::routing::session_key::SessionKey;
+
+    fn request(id: &str) -> RunRequest {
+        RunRequest {
+            run_id: id.into(),
+            input: "Check A1".into(),
+            session_key: SessionKey::main(id),
+            metadata: Default::default(),
+            attachments: Vec::new(),
+            pending_media: Default::default(),
+            timeout_secs: None,
+            workspace_override: None,
+            max_iterations_override: None,
+            model_override: None,
+            telecom_public: None,
+            telecom_authority: None,
+        }
+    }
+
+    #[test]
+    fn selection_admission_withdraws_only_one_ticket_without_a_receipt() {
+        let first = request("feedback-first");
+        let lane = first.session_key.to_key_string();
+        let ticket = register_panel_queue_ticket(&first, 2, Locale::En, true).unwrap();
+        let next = register_run_in_lane(&lane, 2, "feedback-next").unwrap();
+        assert!(ticket.is_front());
+        assert!(!next.is_front());
+        assert!(register_run_in_lane(&lane, 2, "feedback-overflow").is_none());
+        assert!(register_run_in_lane("other", 2, &first.run_id).is_none());
+        assert_eq!(try_mark_admitted(&lane, &first.run_id).unwrap(), None);
+        assert!(waiting_since(&lane, &first.run_id).is_none());
+        mark_admitted_with(&lane, &first.run_id, |_, _| panic!("duplicate settlement")).unwrap();
+        assert!(next.is_front());
+        assert!(!cancel_queued_run(&first.run_id));
+        assert!(matches!(
+            try_mark_admitted(&lane, "feedback-next"),
+            Err(ExecutionError::Failed(_))
+        ));
+        assert!(next.is_front());
+    }
+
+    #[test]
+    fn ordinary_queue_ticket_requires_a_receipt() {
+        let input = request("ordinary-no-receipt");
+        let lane = input.session_key.to_key_string();
+        let ticket = register_queue_ticket(&input, 1, Registration::Journaled).unwrap();
+        assert!(matches!(
+            try_mark_admitted(&lane, &input.run_id),
+            Err(ExecutionError::Failed(_))
+        ));
+        assert!(ticket.is_front());
+        assert!(waiting_since(&lane, &input.run_id).is_some());
+    }
+
+    #[test]
+    fn selection_respects_run_conflicts_and_stop() {
+        let input = request("feedback-stop");
+        let lane = input.session_key.to_key_string();
+        let existing = register_run_in_lane("other-stop", 1, &input.run_id).unwrap();
+        assert!(register_panel_queue_ticket(&input, 1, Locale::En, true).is_err());
+        drop(existing);
+        let ticket = register_panel_queue_ticket(&input, 1, Locale::En, true).unwrap();
+        assert!(cancel_queued_run(&input.run_id));
+        assert!(ticket.is_cancelled());
+        assert!(matches!(
+            try_mark_admitted(&lane, &input.run_id),
+            Err(ExecutionError::Cancelled)
+        ));
+        drop(ticket);
+        assert!(waiting_since(&lane, &input.run_id).is_none());
+    }
 }

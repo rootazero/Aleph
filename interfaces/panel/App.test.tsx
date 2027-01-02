@@ -1,3 +1,5 @@
+import { signal } from "nsh";
+import { submitComposer } from "./modules/Chat";
 import { createTranslator } from "./i18n";
 import { designSelectionFixture } from "./modules/chat/designSelectionFixture";
 // The shell's flows against a stand-in embedding host: `aleph.rpc` answers
@@ -44,7 +46,7 @@ const COMMUNITY_TAB = {
 const OVERVIEW_LAYOUT = JSON.stringify({
   version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" },
 });
-const openPanel = (options: OpenOptions) => open("./App.tsx", {
+const openPanel = (options: OpenOptions, entry = "./App.tsx") => open(entry, {
   platform: "macos", width: 1024, height: 768,
   storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT },
   ...options,
@@ -18514,8 +18516,8 @@ test("Chat Design releases a reopened viewer received after leaving Chat", async
     .toEqual([{ action: "close", viewer_id: "late" }]);
 });
 
-async function openChat(handlers: ReturnType<typeof gateway>, options: Partial<OpenOptions> = {}) {
-  const app = await openPanel({ ...options, host: { handlers } });
+async function openChat(handlers: ReturnType<typeof gateway>, options: Partial<OpenOptions> = {}, entry?: string) {
+  const app = await openPanel({ ...options, host: { handlers } }, entry);
   await openModuleTab(app, "Sessions");
   await app.press("label:Open chat Release notes");
   await app.waitFor("Earlier answer");
@@ -20824,7 +20826,8 @@ test("an older page failure is retryable without losing the visible transcript",
   ]);
 });
 
-test("a successful reply keeps revealing before terminal history replaces its live row", async () => {
+for (const interrupt of ["never", "streaming", "settling", "settled"] as const)
+test(`a successful reply keeps revealing before terminal history replaces its live row · ${interrupt}`, async () => {
   const reply = `Reply start ${"visible text ".repeat(48)}Reply end`;
   let ended = false;
   const { handlers } = chatGateway({
@@ -20837,6 +20840,16 @@ test("a successful reply keeps revealing before terminal history replaces its li
     }),
   });
   const app = await openChat(handlers, { clock: {}, reducedMotion: false });
+  const disconnect = async () => {
+    const shown = app.texts().find(text => text.startsWith("Reply start"));
+    expect(shown).toBeDefined();
+    await app.host.send("aleph.connection", interruptedChat);
+    await app.waitFor("Reconnect");
+    expect(app.texts().find(text => text.startsWith("Reply start"))).toBe(shown);
+    expect(app.shows("text:" + reply)).toBe(interrupt === "settled");
+    expect(app.shows("Incomplete response · Read-only while offline")).toBe(interrupt !== "settled");
+    expect(app.shows("Read-only while offline")).toBe(interrupt === "settled");
+  };
   await app.type("label:Message", "start a long reply");
   await app.press("Send");
   await app.waitFor("Stop");
@@ -20844,6 +20857,7 @@ test("a successful reply keeps revealing before terminal history replaces its li
   await app.wait(200);
   expect(app.shows("text:" + reply)).toBe(false);
   expect(app.shows("id:chat-reveal-edge")).toBe(true);
+  if (interrupt === "streaming") return disconnect();
   const reads = rpcParams(app, "chat.history").length;
   ended = true;
   await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 2 } });
@@ -20851,11 +20865,13 @@ test("a successful reply keeps revealing before terminal history replaces its li
   expect(rpcParams(app, "chat.history").length).toBe(reads);
   expect(app.shows("text:" + reply)).toBe(false);
   expect(app.shows("id:chat-reply-status")).toBe(true);
+  if (interrupt === "settling") return disconnect();
   await app.wait(6500);
   await app.waitFor("Thought blocks");
   expect(app.shows("id:chat-reveal-edge")).toBe(false);
   expect(app.shows("id:chat-reply-status")).toBe(false);
   expect(rpcParams(app, "chat.history").length).toBe(reads + 1);
+  if (interrupt === "settled") await disconnect();
 });
 
 test("terminal history gets one follow-up when the committed stamp arrives late", async () => {
@@ -23068,17 +23084,24 @@ for (const [name, session, pending] of [
   expect([sent.mode, sent.exec_tier]).toEqual(pending ? ["work", "ask"] : [undefined, undefined]);
 });
 
-for (const outcome of ["refused", "accepted", "unknown", "retry"] as const) test(`desktop light repair roster thinking_picker first-turn ${outcome} during history`, async () => {
+for (const outcome of ["refused", "accepted", "unknown", "retry", "unauthorized"] as const) test(`desktop light repair roster thinking_picker first-turn ${outcome} during history`, async () => {
   const history = deferredReply<void>();
   let sent = false;
-  let retry = outcome === "retry";
+  let retry = outcome === "retry" || outcome === "unauthorized";
   const app = await openThinkingDraft({
     "chat.history": async () => {
       if (!sent) {
         await history.wait();
-        return thinkingHistory({ agent_id: "writer", agent_binding: { agent_id: "writer", revision: 2 }, last_run: neverRan });
+        const stale = thinkingHistory({ agent_id: "writer", agent_binding: { agent_id: "writer", revision: 2 }, last_run: neverRan });
+        if (outcome === "unauthorized") {
+          return { ...stale, messages: [{ role: "assistant", content: "Stale first-turn history" }], count: 1, total: 1 };
+        }
+        return stale;
       }
-      if (retry) { retry = false; return new FixtureRefusal("History unavailable"); }
+      if (retry) {
+        retry = false;
+        return outcome === "unauthorized" ? new FixtureRefusal("History denied", -32000) : new FixtureRefusal("History unavailable", -32099);
+      }
       if (outcome === "accepted") return { ...thinkingHistory({ mode: "work", exec_tier: "ask" }), active_run: "r-2" };
       return thinkingHistory({ last_run: neverRan });
     },
@@ -23102,6 +23125,14 @@ for (const outcome of ["refused", "accepted", "unknown", "retry"] as const) test
     history.resolve();
     await Promise.all([saving, sending]);
   }
+  if (outcome === "unauthorized") {
+    await app.waitFor("Retry history");
+    expect(app.shows("History denied")).toBe(true);
+    expect(app.shows("Stale first-turn history")).toBe(false);
+    expect(app.enabled("Send")).toBe(false);
+    expect(rpcCalls(app, "chat.send")).toBe(1);
+    await app.press("Retry history");
+  }
   if (outcome === "retry") {
     await app.waitFor("Retry history");
     expect(app.enabled("label:Team chats")).toBe(false);
@@ -23120,6 +23151,16 @@ for (const outcome of ["refused", "accepted", "unknown", "retry"] as const) test
   }
   expect(rpcCalls(app, "chat.send")).toBe(1);
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-2", expected_revision: 1, mode: "work", exec_tier: "ask" });
+  if (outcome === "unauthorized") {
+    expect(app.shows("Stale first-turn history")).toBe(false);
+    expect(app.shows("Mode · Auto")).toBe(true);
+    expect(app.shows("Execution permissions · Default")).toBe(true);
+    await app.press("Send");
+    const [, manual] = rpcParams(app, "chat.send");
+    expect(manual.session_key).toBe("s-2");
+    expect([manual.mode, manual.exec_tier]).toEqual([undefined, undefined]);
+    await app.waitUntil(() => app.enabled("label:Team chats"));
+  }
   await app.press("label:Team chats");
   await app.waitFor("Leader · Review Agent");
 });
@@ -24308,14 +24349,28 @@ test("desktop composer keeps its draft and send action when the window narrows",
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Keep this compact draft" });
 });
 
+test("desktop composer confirms a candidate before the next Return sends it", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers);
+  await app.compose("label:Message", "你好");
+  expect(app.value("label:Message")).toBe("");
+  await app.submit("label:Message");
+  expect(app.value("label:Message")).toBe("你好");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+  expect(rpcParams(app, "chat.send")).toHaveLength(1);
+  expect(rpcParams(app, "chat.send")[0].message).toBe("你好");
+});
+
 test("desktop composer leaves uncommitted input method text out of sends", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers);
   await app.compose("label:Message", "nihao");
   expect(app.value("label:Message")).toBe("");
-  await app.submit("label:Message");
-  expect(rpcCalls(app, "chat.send")).toBe(0);
   await app.compose("label:Message", "");
+  expect(app.value("label:Message")).toBe("");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
   await app.paste("label:Message", { text: "你好" });
   await app.press("label:Send");
   expect(rpcParams(app, "chat.send")).toHaveLength(1);
@@ -25375,10 +25430,6 @@ test("stop aborts the running reply", async () => {
   expect(rpcParams(app, "chat.abort")[0]).toEqual({ run_id: "r-1", session_key: "s-1" });
 });
 
-// Return in the middle of a composition is the platform's (the input method
-// commits the candidate); the harness's `submit` focuses the input first,
-// which commits, so that case is checked on a real Mac. Here: a composition
-// that ended must not leave the composer refusing to send.
 test("an ended composition does not block sending", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers);
@@ -25413,6 +25464,42 @@ test("GTK can submit committed text after a missing composition-end event", asyn
   const app = await openChat(handlers, { platform: "linux" });
   await app.type("label:Message", "中国");
   await app.compose("label:Message", "zhongguo");
+  expect(app.enabled("Send")).toBe(false);
+  expect(rpcParams(app, "chat.send").length).toBe(0);
+
+  // Headless Return always ends preedit. Invoke the same handler directly
+  // with the stale flag and read the committed value from the live input.
+  const composing = signal(true);
+  const sent: (string | null)[] = [];
+  let finished = false;
+  submitComposer("linux", composing, () => {
+    expect(composing()).toBe(false);
+    finished = true;
+  }, () => {
+    expect(finished).toBe(true);
+    sent.push(app.value("label:Message"));
+  });
+  expect(sent).toEqual(["中国"]);
+});
+
+test("non-Linux submit waits for composition to end", () => {
+  const composing = signal(true);
+  const events: string[] = [];
+  const submit = () => submitComposer("macos", composing, () => events.push("finish"), () => events.push("send"));
+  submit();
+  expect(composing()).toBe(true);
+  expect(events).toEqual([]);
+  composing.set(false);
+  submit();
+  expect(events).toEqual(["send"]);
+});
+
+test("GTK sends the committed draft once after normal composition cancellation", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers, { platform: "linux" });
+  await app.type("label:Message", "中国");
+  await app.compose("label:Message", "zhongguo");
+  await app.compose("label:Message", "");
   expect(rpcParams(app, "chat.send").length).toBe(0);
   await app.submit("label:Message");
   await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
@@ -26335,6 +26422,65 @@ test("TeamsRunActivity private Workflow targets its team and keeps the receipt i
   expect(rpcCalls(app, "workflow.confirm")).toBe(1);
 });
 
+test("TeamsRunActivity reloads private Workflow receipts on each return and ignores a late result after revocation", async () => {
+  const previous = deferredReply<unknown>();
+  let revoked = false;
+  let delay = false;
+  let version = 0;
+  const snapshot = (id: number) => ({ includes_teams: true, runs: [{ kind: "workflow", team_id: "release", session: "s-1",
+    name: "Weekly report", run_id: `weekly-${id}`, steps: [{ task_id: "write", step_id: "draft", subject: "Draft summary", status: "pending" }] }] });
+  const late = snapshot(3);
+  let returned = false;
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: revoked ? [] : [{ id: "release", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "workflow.list_runs": params => {
+      if ((params as { session?: string }).session !== "s-1") return { runs: [] };
+      if (revoked) return { runs: [{ ...late.runs[0], team_id: undefined, run_id: "personal" }] };
+      return delay ? previous.wait() : snapshot(version);
+    },
+    "workflow.pending": () => ({ includes_teams: true, pending: [] }),
+    "swarm.list_runs": () => ({ includes_teams: true, runs: [] }), "swarm.pending": () => ({ includes_teams: true, pending: [] }),
+  });
+  const rpc = handlers["aleph.rpc"];
+  handlers["aleph.rpc"] = async call => {
+    const reply = await rpc(call);
+    if (reply.result === late) returned = true;
+    return reply;
+  };
+  const app = await openChat(handlers);
+  const reads = () => rpcParams(app, "workflow.list_runs").filter(params => params.session === "s-1").length;
+  await app.waitFor("label:View task weekly-0 write");
+  for (const next of [1, 2]) {
+    await app.press("label:Release team");
+    await app.waitFor("label:Back to conversation");
+    const before = reads();
+    version = next;
+    await app.press("label:Back to conversation");
+    await app.waitFor(`label:View task weekly-${next} write`);
+    expect(reads() > before).toBe(true);
+  }
+  delay = true;
+  const refresh = app.press("Refresh progress");
+  let readsAfterRevocation: number;
+  try {
+    await previous.started;
+    revoked = true;
+    await app.host.send("aleph.event", { topic: "team.changed", data: { team_id: "release" } });
+    // team.changed clears rows immediately. Only the new personal snapshot proves the refresh finished.
+    await app.waitFor("Workflow · Weekly report · personal");
+    readsAfterRevocation = reads();
+    expect(app.shows("label:View task weekly-2 write")).toBe(false);
+  } finally { previous.resolve(late); await refresh; }
+  await app.waitUntil(() => returned);
+  // Let NSH settle the reply without triggering another activity read.
+  await app.host.send("test.settle");
+  expect(reads()).toBe(readsAfterRevocation);
+  expect(app.shows("label:View task weekly-3 write")).toBe(false);
+  expect(app.shows("Workflow · Weekly report · personal")).toBe(true);
+  expect(app.shows("label:View task weekly-2 write")).toBe(false);
+});
+
 test("TeamsRunActivity restores an unresolved command before retrying with its original request", async () => {
   const runs = new Set<string>();
   let reads = 0;
@@ -27015,6 +27161,163 @@ test("Project room rescue opens the confirmed independent conversation without s
   expect(rpcCalls(app, "agent.resume")).toBe(0);
 });
 
+function historySourceMessages() {
+  const research = { version: 4, items: [{ key: { kind: "research", session: "s-1", id: "study" },
+    component: "evidence", session_instance: "one", revision: "7",
+    range: { type: "evidence", source_id: "secret-source", run_id: "secret-run", digest: "a".repeat(64) } }] };
+  const sources = ["document", "simulation"].map(kind => ({ role: "user", content: `Review ${kind}`,
+    workspace_feedback: { version: 3, items: [{ key: { session: "s-1", kind, id: "private" }, session_instance: "one",
+      revision: "7", component: kind === "document" ? "paragraph" : "chart", range: kind === "document"
+        ? { type: "paragraph", block: "private" } : { type: "time", symbol: "private", start: "0", end: "18446744073709551615" } }] } }));
+  return [...sources, { role: "user", content: "Study", workspace_feedback: research }];
+}
+
+for (const view of ["document", "trade", "legacy", "research"]) test(`workspace selection v3 history respects ${view} grant`, async () => {
+  const paths = workspacePaths.slice();
+  const messages = historySourceMessages();
+  const handlers = projectedChat(paths, {
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [...messages, { role: "assistant", content: "Earlier answer" }], total: messages.length + 1 }),
+  });
+  const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...handlers["aleph.connection"](), live_events: true,
+    ...(view === "research" ? { workspace_selection_v4: true } : view !== "legacy" && { workspace_selection_v3: true, workspace_selection_v3_paragraph: view === "document",
+      workspace_selection_v3_time: view === "trade" }) }) }, { width: 1320, reducedMotion: true });
+  await app.waitFor("Review simulation");
+  expect(app.shows("Paragraphs referenced at send time · 1")).toBe(view === "document");
+  expect(app.shows("Market time ranges referenced at send time · 1")).toBe(view === "trade");
+  expect(app.shows("Research evidence referenced at send time · 1")).toBe(view === "research");
+  expect(app.shows("private")).toBe(false);
+  if (view === "legacy") return;
+  const [removed] = paths.splice(paths.findIndex(row => row[0] === view), 1);
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.wait(180);
+  expect(app.count("id:chat-source-reference")).toBe(0);
+  paths.push(removed);
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.wait(180);
+  expect(app.count("id:chat-source-reference")).toBe(0);
+});
+
+test("workspace selection v4 sibling research change hides evidence through late history until a fresh read", async () => {
+  const pending = deferredReply<void>();
+  let reads = 0;
+  const handlers = projectedChat(workspacePaths, {
+    "chat.history": async () => {
+      const page = ++reads;
+      if (page === 2) await pending.wait();
+      const messages = [...historySourceMessages(), { role: "assistant", content: page === 1 ? "Earlier answer" : `Answer ${page}` }];
+      return { session_key: "s-1", session_instance: "one", messages, total: messages.length };
+    },
+  });
+  const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...handlers["aleph.connection"](), live_events: true,
+    workspace_selection_v4: true, workspace_selection_v3: true, workspace_selection_v3_paragraph: true, workspace_selection_v3_time: true }) }, { width: 1320, reducedMotion: true });
+  const evidence = "Research evidence referenced at send time · 1";
+  await app.waitFor(evidence);
+  const refresh = () => app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+  const change = (session_key: string) => app.host.send("aleph.event", { topic: "research.changed", data: { session_key, study_id: "sibling", revision: "9" } });
+  const late = refresh();
+  try {
+    await pending.started;
+    await change("other");
+    expect(app.shows(evidence)).toBe(true);
+    await change("s-1");
+    expect(app.shows(evidence)).toBe(false);
+    expect(app.count("id:chat-source-reference")).toBe(2);
+  } finally {
+    pending.resolve();
+    await late;
+  }
+  await app.waitFor("Answer 2");
+  expect(app.shows(evidence)).toBe(false);
+  expect(app.count("id:chat-source-reference")).toBe(2);
+  expect(reads).toBe(2);
+  expect(rpcParams(app, "research.get").length).toBe(0);
+  await refresh();
+  await app.waitFor("Answer 3");
+  expect(app.shows(evidence)).toBe(true);
+});
+
+for (const scenario of ["document", "trade", "sheet", "late document", "late tail", "research", "late research", "research tail"]) test(`workspace selection v3 mixed history · ${scenario}`, async () => {
+  const late = scenario.startsWith("late ") && scenario !== "late tail";
+  const lateTail = scenario.endsWith("tail");
+  const view = scenario.includes("research") ? "research" : late || lateTail ? "document" : scenario;
+  const paths = workspacePaths.slice();
+  const messages = [...historySourceMessages(), { role: "user", content: "Sheet", workspace_feedback: historySheetFeedback("s-1") },
+    { role: "assistant", content: "Earlier answer" }].map((message, index) => ({ ...message, message_id: String(50 + index) }));
+  const pending = deferredReply<void>();
+  const reads: (string | undefined)[] = [];
+  const handlers = answerWorkspace({
+    "chat.history": async params => {
+      const before = (params as { scrollback?: { before?: string } }).scrollback?.before;
+      reads.push(before);
+      if (lateTail ? !before && reads.length === 2 : before === "b") await pending.wait();
+      return { session_key: "s-1", session_instance: "one",
+        messages: before ? [{ message_id: before === "b" ? "42" : "41", role: "user", content: `Page ${before}`,
+          ...(late && { workspace_feedback: historySourceMessages()[view === "research" ? 2 : 0].workspace_feedback }) },
+          ...(lateTail ? messages.slice(0, view === "research" ? 3 : 1) : [])]
+          : [...messages, ...reads.length > 1 ? [{ message_id: "55", role: "assistant", content: "Fresh tail" }] : []],
+        scrollback: { requested_before: before ?? null, next_before: !before ? "b" : before === "b" ? "a" : null, status: "ready" } };
+    },
+  }, true, paths);
+  const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...handlers["aleph.connection"](), live_events: true,
+    workspace_selection_v4: true, workspace_selection_v3: true, workspace_selection_v3_paragraph: true, workspace_selection_v3_time: true }) }, { width: 1320, reducedMotion: true });
+  await app.waitFor("Review simulation");
+  const visible = () => [app.shows("Paragraphs referenced at send time · 1"), app.shows("Market time ranges referenced at send time · 1"),
+    app.count("id:chat-sheet-reference") === 1, app.shows("Research evidence referenced at send time · 1")];
+  expect(visible()).toEqual([true, true, true, true]);
+  expect(app.shows("secret-source")).toBe(false);
+  expect(rpcParams(app, "research.get").length).toBe(0);
+  const retained = ["document", "trade", "sheet", "research"].map(source => source !== view);
+  const click = lateTail ? app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } })
+    : app.press("Load older messages");
+  await pending.started;
+  const [removed] = paths.splice(paths.findIndex(row => row[0] === view), 1);
+  try {
+    await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+    await app.wait(220);
+    if (late || lateTail) {
+      expect(visible()).toEqual(retained);
+      paths.push(removed);
+      await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+      await app.wait(220);
+      expect(visible()).toEqual(retained);
+      if (lateTail) {
+        await app.press("Load older messages");
+        await app.waitFor("Page b");
+      } else {
+        await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+        await app.waitFor("Fresh tail");
+      }
+      expect(visible()).toEqual([true, true, true, true]);
+    }
+  } finally {
+    pending.resolve();
+    await click;
+  }
+  if (lateTail) {
+    await app.waitFor("Fresh tail");
+    expect(reads).toEqual([undefined, undefined, "b"]);
+    expect([app.shows("Page b"), ...visible()]).toEqual([true, true, true, true, true]);
+    return;
+  }
+  await app.waitFor("Page b");
+  if (late) {
+    expect(visible()).toEqual([true, true, true, true]);
+    expect(app.count("id:chat-source-reference")).toBe(3);
+    return;
+  }
+  expect(visible()).toEqual(retained);
+  paths.push(removed);
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.wait(220);
+  await app.press("Load older messages");
+  await app.waitFor("Page a");
+  expect(visible()).toEqual(retained);
+  expect(reads).toEqual([undefined, "b", "a"]);
+  await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+  await app.waitFor("Fresh tail");
+  expect(visible()).toEqual([true, true, true, true]);
+});
+
 test("workspace opens without permanent tabs on a restricted projection", async () => {
   const app = await openChat(chatGateway().handlers, { width: 1200, reducedMotion: true });
   await app.press("label:Open workspace");
@@ -27044,11 +27347,11 @@ const workspacePaths = [
   ["document", "Documents", "document", "session project"], ["trade", "Simulated trading", "simulation", "session project"],
   ["catalog", "Forms", "surface", "session project subject"],
 ];
-function projectedChat(paths = workspacePaths, answers: Answers = {}) {
+function projectedChat(paths = workspacePaths, answers: Answers = {}, sheetPermissions: string[] = [], catalogPermissions: string[] = []) {
   const declarations = () => paths.map(([id, , kind, context], order) => {
     const desktop = id === "browser" || id === "design";
     return { descriptor: { key: { plugin_id: "aleph", tab_id: id }, icon: id, label: id, order, entry: `./workspace/${id}`,
-      api_major: 1, trust: "verified", permissions: [], status: "enabled", status_detail: null, slot: "workspace", view_id: id,
+      api_major: 1, trust: "verified", permissions: id === "sheet" ? sheetPermissions : id === "catalog" ? catalogPermissions : [], status: "enabled", status_detail: null, slot: "workspace", view_id: id,
       renderer: desktop ? "pixel_stream" : "native", document_kind: kind, accepts: [kind], capability: id,
       availability: desktop ? "desktop_ipc" : id === "tray" ? "tray_feature" : "session", context: context.split(" ") },
       origin: "builtin", plugin_version: "1.0.0", asset_integrity: null, public_base: "./workspace/", source_revision: 4 };
@@ -27224,21 +27527,78 @@ test("workspace Context shows unknown occupancy once in English and Chinese", as
   expect(app.count("text:上下文占用未知")).toBe(1);
 });
 
-for (const width of [390, 1320]) test(`Web workspace waits for Message composition at ${width}`, async () => {
-  const app = await openChat(chatGateway().handlers, { platform: "web", width, reducedMotion: true });
-  await app.type("label:Message", "草稿");
-  await app.compose("label:Message", "zhong");
-  expect(app.accessibility("id:panel-workspace-toggle")?.disabled).toBe(true);
+for (const longChat of [false, true])
+for (const width of [390, 1320]) for (const commit of [true, false])
+test(`Web workspace waits for Message composition at ${width}${longChat ? " · long chat" : ""} · ${commit ? "commit" : "cancel"}`, async () => {
+  const height = 844;
+  const messages = Array.from({ length: 30 }, (_, index) => ({
+    message_id: `reply-${index}`, timestamp: `t${index}`, role: "assistant",
+    content: index === 29 ? "Earlier answer" : `Reply ${index}`,
+  }));
+  // Pending-request errors would push the composer controls away from the hint.
+  const app = await openChat(chatGateway({
+    ...(longChat ? { "chat.history": () => ({ session_key: "s-1", messages, total: messages.length }) } : {}),
+    "clarification.pending": () => ({ pending: [] }),
+    "exec.approvals.pending": () => ({ pending: [] }),
+  }).handlers, { platform: "web", width, height, reducedMotion: true });
+  const toggle = "id:panel-workspace-toggle";
+  const checkHint = async (text: string, model: string) => {
+    await app.waitFor(text);
+    const hint = app.layout(`text:${text}`)!;
+    expect(hint.hidden).toBe(false);
+    expect(hint.clipped).toBe(false);
+    expect(hint.width > 0 && hint.height > 0 && hint.x >= 0 && hint.y >= 0
+      && hint.x + hint.width <= width && hint.y + hint.height <= height).toBe(true);
+    const answer = app.layout("text:Earlier answer")!;
+    expect(answer.hidden).toBe(false);
+    expect(answer.clipped).toBe(before.clipped);
+    expect(answer.height).toBe(before.height);
+    if (longChat) {
+      const list = app.layout("id:chat-transcript")!;
+      const dock = app.layout("id:chat-dock")!;
+      expect(answer.width > 0 && answer.height > 0 && answer.x >= list.x && answer.x + answer.width <= list.x + list.width).toBe(true);
+      expect(answer.y >= list.y && answer.y + answer.height <= Math.min(list.y + list.height, dock.y)).toBe(true);
+    }
+    expect(answer.y >= 0 && answer.y + answer.height <= hint.y).toBe(true);
+    for (const selector of [model, "id:chat-message-input", toggle]) {
+      const control = app.layout(selector)!;
+      expect(control.hidden).toBe(false);
+      expect(control.clipped).toBe(false);
+      expect(control.width > 0 && control.height > 0 && control.x >= 0 && control.y >= 0
+        && control.x + control.width <= width && control.y + control.height <= height).toBe(true);
+      if (hint.x < control.x + control.width && control.x < hint.x + hint.width
+        && hint.y < control.y + control.height && control.y < hint.y + hint.height) {
+        throw new Error(`${text} overlaps ${selector} at ${width}: ${JSON.stringify({ hint, control })}`);
+      }
+    }
+  };
+  const initial = longChat ? "第一行\n第二行\n草稿" : "草稿";
+  const emptyHeight = app.layout("id:chat-message-input")!.height;
+  await app.type("label:Message", initial);
+  if (longChat) {
+    expect(app.layout("id:chat-message-input")!.height).toBeGreaterThan(emptyHeight);
+    expect(app.shows("Jump to bottom")).toBe(false);
+  }
+  await app.compose("label:Message", "nihao");
+  expect(app.accessibility(toggle)?.disabled).toBe(true);
+  const before = app.layout("text:Earlier answer")!;
   await app.host.send("aleph.workspace.compositionBlocked", null);
-  await app.waitFor("Finish typing before opening the workspace.");
+  await checkHint("Finish typing before opening the workspace.", "label:Choose chat model");
+  // A bottom-aligned transcript moves up to make room for the hint.
+  if (!longChat) expect(app.layout("text:Earlier answer")!.y).toBe(before.y);
   await app.setLocaleSettings({ languages: ["zh-CN"] });
-  await app.waitFor("请先完成输入，再打开工作区。");
-  await app.keyboard.press("enter");
-  expect(app.value("label:消息")).toBe("草稿zhong");
-  expect(rpcCalls(app, "chat.send")).toBe(0);
+  await checkHint("请先完成输入，再打开工作区。", "label:选择对话模型");
+  if (commit) await app.keyboard.press("enter");
+  else await app.compose("label:消息", "");
+  const draft = commit ? `${initial}nihao` : initial;
+  expect(app.value("label:消息")).toBe(draft);
   expect(app.shows("请先完成输入，再打开工作区。")).toBe(false);
-  await app.press("id:panel-workspace-toggle");
+  await app.press(toggle);
   await app.waitFor("id:workspace-close");
+  await app.press("id:workspace-close");
+  await app.waitFor("label:消息");
+  expect(app.value("label:消息")).toBe(draft);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
 });
 
 test("workspace Context keeps the measured summary and cache through refresh", async () => {
@@ -27259,6 +27619,42 @@ test("workspace Context keeps the measured summary and cache through refresh", a
   expect(app.count("text:2,000 / 8,000 tokens (25%)")).toBe(1);
   expect(app.count("text:Cache 40%")).toBe(1);
   expect(app.shows("text:Context occupancy unknown")).toBe(false);
+});
+
+for (const call_id of ["original", "[REDACTED]"]) test(`workspace evidence checks history ownership · ${call_id}`, async () => {
+  const tools = [toolStart, toolFinish].map(delta => ({ ...delta, tool_call_id: call_id }));
+  const app = await openChat(projectedChat(workspacePaths, {
+    "chat.history": () => ({ session_key: "s-1", active_run: null, messages: [
+      { role: "assistant", message_id: "answer", content: "Earlier answer", run_id: "r-1", timestamp: "t2" },
+    ] }),
+    "chat.transcript_details": () => ({ runs: [{ run_id: "r-1", tools, limited: false }], limited: false }),
+    "trace.tool_output": () => ({ tool_call_id: call_id, source: "inline", offset: 0, total_bytes: 7, text: "receipt", truncated: false }),
+  }), { width: 1300 });
+  await app.waitFor("View evidence");
+  await app.press("View evidence");
+  expect(rpcParams(app, "trace.tool_output")).toHaveLength(0);
+  if (call_id === "original") {
+    await app.waitFor("label:Expand Edit");
+    await app.press("label:Expand Edit");
+    await app.waitFor("receipt");
+    expect(rpcParams(app, "trace.tool_output")).toEqual([{ session_key: "s-1", run_id: "r-1", tool_call_id: call_id, offset: 0, limit: 20480 }]);
+  } else expect(app.shows("label:Expand Edit")).toBe(false);
+});
+
+test("workspace evidence clears the previous selection on an unowned live card", async () => {
+  const app = await openChat(projectedChat(workspacePaths, { "chat.history": workspaceRun().history }), { width: 1300 });
+  await app.host.send("aleph.event", toolEvent(toolStart, 1));
+  await app.host.send("aleph.event", toolEvent(toolFinish, 2));
+  await app.waitFor("View evidence");
+  await app.press("View evidence");
+  await app.waitFor("label:Expand Edit");
+  await app.host.send("aleph.event", toolEvent({ tool_call_id: "bad/call", change: { ...toolStart.change, display_name: "Write" } }, 3));
+  await app.host.send("aleph.event", toolEvent({ ...toolFinish, tool_call_id: "bad/call" }, 4));
+  await app.waitFor("View evidence >> nth=1");
+  await app.press("View evidence >> nth=1");
+  expect(app.shows("label:Expand Edit")).toBe(false);
+  expect(app.shows("label:Expand Write")).toBe(false);
+  expect(rpcParams(app, "trace.tool_output")).toHaveLength(0);
 });
 
 test("workspace evidence shows only the recorded diff from the original call", async () => {
@@ -27502,4 +27898,4355 @@ for (const action of ["open B", "close", "cancel"]) test(`workspace delayed hist
   expect(rpcParams(app, "canvas.get").map(row => row.canvas_id)).toEqual(action === "open B" ? ["B"] : []);
   expect(app.shows("id:workspace-close")).toBe(action !== "close");
   expect(app.shows("Back to canvases")).toBe(action === "open B");
+});
+
+const chatAnswerEvent = (revision: string, complete: boolean) => ({ topic: "stream.chat_answer", data: {
+    type: "chat_answer", session_key: "s-1", session_instance: "one", run_id: "r-1", revision,
+    block: { catalog_version: 2, id: "estimate", fallback: "Estimate summary", complete,
+      layout: [{ id: "count" }, { id: "values" }, { id: "plot" }], inputs: { count: "1" },
+      components: [{ type: "input", id: "count", label: "Quantity" },
+        { type: "table", id: "values", reference: "prices" }, { type: "chart", id: "plot", reference: "prices" }],
+      series: [{ id: "prices", multiplier: "count", rows: complete ? [{ label: "Loss", value: -7 }] : [] }] },
+  } });
+
+const answerSheetKey = { session: "s-1", kind: "sheet", id: "linked-sheet" };
+const answerSource = { source_seq: "42", run_id: "r-1", block_id: "estimate", revision: "2", series_id: "prices" };
+function answerWorkspace(answers: Answers, writable = true, paths = workspacePaths) {
+  const { block, session_instance, run_id, revision } = chatAnswerEvent("2", true).data;
+  return projectedChat(paths, {
+    "chat.history": () => ({ session_key: "s-1", session_instance, total: 2, messages: [
+      { role: "assistant", content: "Earlier answer", timestamp: "t0" },
+      { role: "assistant", content: "Estimate summary", run_id, source_seq: 42, answer: { session_instance, run_id, revision, block } }] }),
+    "workbench.get": () => ({ session_instance, can_edit: writable, document: { key: answerSheetKey, revision: "7",
+      body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: { r: { c: "edited" } } } } }), ...answers,
+  }, writable ? ["workbench.create", "workbench.apply"] : []);
+}
+
+for (const width of [390, 1320]) for (const [id, linked] of [
+  ["answer-" + "0123456789abcdef".repeat(4), false],
+  ["Quarterly financial statement and revenue forecast for the upcoming fiscal year", false],
+  ["linked-sheet", true],
+] as const) test(`workspace sheet title stays inside the picker button at ${width} for ${id}`, async () => {
+  const key = { ...answerSheetKey, id };
+  const app = await openChat(answerWorkspace({
+    "workbench.list": p => {
+      const query = p as { key?: unknown; source?: unknown };
+      return query.key || query.source ? { session_instance: "one", sheets: linked ? [{ key, source: answerSource, factor: 1 }] : [] }
+        : { session_instance: "one", keys: [key] };
+    },
+    "workbench.get": () => ({ session_instance: "one", can_edit: true, document: { key, revision: "7",
+      body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: {} } } }),
+  }), { platform: "web", width, height: 844, reducedMotion: true });
+  await openChatView(app, "Sheets");
+  await app.press(id);
+  await app.waitFor("label:A 1");
+  if (linked) await app.waitFor("Back to original message");
+  expect(rpcParams(app, "workbench.list").filter(p => p.key)).toHaveLength(1);
+  const title = linked ? "Answer sheet · ed-sheet" : id;
+  const button = app.layout("id:workspace-title")!;
+  const heading = app.layout(`role:header[${title}]`)!;
+  expect(heading.x).toBeGreaterThanOrEqual(button.x);
+  expect(heading.width).toBeGreaterThan(0);
+  expect(heading.x + heading.width).toBeLessThanOrEqual(button.x + button.width);
+  await app.press("Pin");
+  await app.waitFor("Unpin");
+  await app.press("Follow");
+  await app.waitFor("Pin");
+  await app.press("label:More workspace actions");
+  await app.waitFor("Open");
+  await app.press("id:workspace-title");
+  await app.waitFor("label:Search workspace");
+});
+
+test("structured chat answer same saved sheet remains writable while reopening", async () => {
+  const key = answerSheetKey, source = answerSource;
+  const late = deferredReply<void>();
+  let reads = 0, value = "edited", revision = "7";
+  const app = await openChat(answerWorkspace({
+    "workbench.list": () => ({ session_instance: "one", sheets: [{ key, source, factor: 3 }] }),
+    "workbench.get": async () => {
+      if (++reads === 2) await late.wait();
+      return { session_instance: "one", can_edit: true, document: { key, revision,
+        body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: { r: { c: value } } } } };
+    },
+    "workbench.apply": p => {
+      const { edit } = p as { edit: { request_id: string; ops: { text: string }[] } };
+      value = edit.ops[0].text;
+      revision = "8";
+      return { key, revision, request_id: edit.request_id };
+    },
+  }), { platform: "web", width: 1760, reducedMotion: true });
+  for (let n = 0; n < 2; ++n) {
+    await app.waitFor("Continue analysis");
+    if (!app.shows("Open latest sheet")) await app.press("Continue analysis");
+    await app.waitFor("Open latest sheet");
+    await app.press("Open latest sheet");
+    if (!n) await app.waitFor("label:A 1");
+  }
+  await app.waitUntil(() => late.hasStarted());
+  await app.clear("label:A 1");
+  await app.type("label:A 1", "second");
+  late.resolve();
+  await app.wait(200);
+  expect(app.value("label:A 1")).toBe("second");
+  await app.keyboard.press("Enter");
+  await app.waitFor("Saved v8");
+  expect(value).toBe("second");
+  expect(rpcParams(app, "workbench.apply")).toHaveLength(1);
+});
+
+for (const first of [0, 1]) for (const copy of [false, true]) {
+  test(`structured chat answer last source wins after ${copy ? "copy" : "open"} with reply ${first} first`, async () => {
+    const { block, session_instance, revision } = chatAnswerEvent("2", true).data;
+    const sources = [answerSource, { ...answerSource, run_id: "r-2", block_id: "second", source_seq: "43" }];
+    const keys = [answerSheetKey, { ...answerSheetKey, id: "second-sheet" }];
+    const pending = [deferredReply<void>(), deferredReply<void>()];
+    const counts = [0, 0];
+    const app = await openChat(answerWorkspace({
+      "chat.history": () => ({ session_key: "s-1", session_instance, total: 3, messages: [
+        { role: "assistant", content: "Earlier answer", timestamp: "t0" }, ...sources.map(source => ({
+        role: "assistant", content: "Estimate summary", run_id: source.run_id, source_seq: Number(source.source_seq),
+        answer: { session_instance, run_id: source.run_id, revision, block: { ...block, id: source.block_id } } }))] }),
+      "workbench.list": async p => {
+        const { source, key } = p as { source?: typeof answerSource; key?: typeof answerSheetKey };
+        const i = source?.block_id === "second" || key?.id === "second-sheet" ? 1 : 0;
+        if (source && ++counts[i] === 2) await pending[i].wait();
+        return { session_instance, sheets: [{ source: sources[i], key: keys[i], factor: 1 }] };
+      },
+      "workbench.create": async p => {
+        await pending[0].wait();
+        return { key: keys[0], revision: "1", request_id: (p as { request_id: string }).request_id };
+      },
+      "workbench.get": p => ({ session_instance, can_edit: true, document: { key: (p as { key: typeof answerSheetKey }).key,
+        revision: "7", body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: { r: { c: "edited" } } } } }),
+    }), { platform: "web", width: 1760, height: 1400, reducedMotion: true });
+    await app.waitUntil(() => app.count("Continue analysis") === 2);
+    for (const i of [0, 1]) await app.press(`Continue analysis >> nth=${i}`);
+    await app.waitUntil(() => app.count("Open latest sheet") === 2);
+    await app.press((copy ? "Save as new sheet" : "Open latest sheet") + " >> nth=0");
+    await app.waitUntil(() => pending[0].hasStarted());
+    await app.press("Open latest sheet >> nth=1");
+    await app.waitUntil(() => pending[1].hasStarted());
+    pending[first].resolve();
+    await app.wait(150);
+    pending[1 - first].resolve();
+    await app.waitFor("label:A 1");
+    await app.wait(150);
+    expect(rpcParams(app, "workbench.get").map(p => p.key)).toEqual([keys[1]]);
+    expect(rpcParams(app, "workbench.create")).toHaveLength(copy ? 1 : 0);
+  });
+}
+
+for (const backLast of [false, true]) for (const backFirst of [false, true]) {
+  test(`structured chat answer ${backLast ? "back" : "open"} wins with ${backFirst ? "back" : "open"} replying first`, async () => {
+    const key = answerSheetKey, source = answerSource;
+    const back = deferredReply<void>(), open = deferredReply<void>();
+    let lookups = 0, checks = 0;
+    const app = await openChat(answerWorkspace({
+      "workbench.list": async p => {
+        if ((p as { key?: unknown }).key) {
+          if (++checks === 2) await back.wait();
+        } else if (++lookups === 4) await open.wait();
+        return { session_instance: "one", sheets: [{ key, source, factor: 1 }] };
+      },
+    }), { platform: "web", width: 1760, reducedMotion: true });
+    await app.press("Continue analysis");
+    await app.press("Open latest sheet");
+    await app.waitFor("Back to original message");
+    await app.press("Continue analysis");
+    await app.waitFor("Open latest sheet");
+    for (const jump of [!backLast, backLast]) {
+      await app.press(jump ? "Back to original message" : "Open latest sheet");
+      await app.waitUntil(() => (jump ? back : open).hasStarted());
+    }
+    (backFirst ? back : open).resolve();
+    await app.wait(150);
+    (backFirst ? open : back).resolve();
+    if (backLast) await app.waitFor("label:A 1", { state: "gone" });
+    else await app.waitUntil(() => rpcParams(app, "workbench.get").length === 2);
+    await app.wait(150);
+    expect(app.shows("label:A 1")).toBe(!backLast);
+    expect(rpcParams(app, "workbench.get")).toHaveLength(backLast ? 1 : 2);
+  });
+}
+
+for (const directoryLast of [false, true]) for (const directoryFirst of [false, true]) {
+  test(`structured chat answer ${directoryLast ? "directory" : "linked sheet"} choice wins with ${directoryFirst ? "read" : "lookup"} first`, async () => {
+    const independent = { ...answerSheetKey, id: "independent-sheet" };
+    const read = deferredReply<void>(), lookup = deferredReply<void>();
+    let lists = 0;
+    const app = await openChat(answerWorkspace({
+      "workbench.list": async p => {
+        const { source, key } = p as { source?: unknown; key?: unknown };
+        if (!source && !key) return { session_instance: "one", keys: [independent] };
+        if (source && ++lists === 2) await lookup.wait();
+        return { session_instance: "one", sheets: source ? [{ key: answerSheetKey, source, factor: 1 }] : [] };
+      },
+      "workbench.get": async p => {
+        const { key } = p as { key: typeof answerSheetKey };
+        if (key.id === independent.id) await read.wait();
+        return { session_instance: "one", can_edit: true, document: { key, revision: "7",
+          body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: { r: { c: key.id } } } } };
+      },
+    }), { platform: "web", width: 1760, reducedMotion: true });
+    await openChatView(app, "Sheets");
+    await app.waitFor(independent.id);
+    await app.press("Continue analysis");
+    await app.waitFor("Open latest sheet");
+    for (const directory of [!directoryLast, directoryLast]) {
+      await app.press(directory ? independent.id : "Open latest sheet");
+      await app.waitUntil(() => (directory ? read : lookup).hasStarted());
+    }
+    (directoryFirst ? read : lookup).resolve();
+    await app.wait(150);
+    (directoryFirst ? lookup : read).resolve();
+    await app.waitFor("label:A 1");
+    await app.wait(150);
+    expect(app.value("label:A 1")).toBe(directoryLast ? independent.id : answerSheetKey.id);
+    expect(rpcParams(app, "workbench.get").map(p => p.key)).toEqual(directoryLast ? [independent] : [independent, answerSheetKey]);
+  });
+}
+
+test("structured chat answer explicitly saves the trial once and returns from its edited sheet", async () => {
+  const key = answerSheetKey, source = answerSource;
+  let created = false, value = "edited", revision = "7";
+  const app = await openChat(answerWorkspace({
+    "workbench.get": () => ({ session_instance: "one", can_edit: true, document: { key, revision,
+      body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: { r: { c: value } } } } }),
+    "workbench.apply": p => {
+      const { edit } = p as { edit: { request_id: string; ops: { text: string }[] } };
+      value = edit.ops[0].text;
+      revision = "8";
+      return { key, revision, request_id: edit.request_id };
+    },
+    "workbench.list": () => ({ session_instance: "one", sheets: created ? [{ key, source, factor: 3 }] : [] }),
+    "workbench.create": p => { created = true; return { key, revision: "1", request_id: (p as { request_id: string }).request_id }; },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.waitFor("label:Quantity");
+  expect(app.count("Continue analysis")).toBe(1);
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "3");
+  expect(rpcParams(app, "workbench.list")).toEqual([]);
+  await app.press("Continue analysis");
+  await app.waitFor("Save as new sheet");
+  expect(rpcParams(app, "workbench.create")).toEqual([]);
+  await app.press("Save as new sheet");
+  await app.waitFor("label:A 1");
+  const writes = rpcParams(app, "workbench.create");
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toEqual({ presentation: "answer_sheet", session: "s-1", session_instance: "one", source, factor: 3, request_id: writes[0].request_id });
+  expect(!!writes[0].request_id).toBe(true);
+  expect(app.value("label:A 1")).toBe("edited");
+  await app.clear("label:A 1");
+  await app.type("label:A 1", "updated");
+  await app.keyboard.press("Enter");
+  await app.waitFor("Saved v8");
+  expect(value).toBe("updated");
+  expect(rpcParams(app, "workbench.apply")).toHaveLength(1);
+  await app.waitFor("Back to original message");
+  expect(app.shows("id:workspace-title >> role:header[Answer sheet · ed-sheet]")).toBe(true);
+  await app.press("Back to original message");
+  await app.waitFor("label:A 1", { state: "gone" });
+  expect(rpcParams(app, "workbench.list").filter(p => p.key)).toHaveLength(2);
+  expect(rpcParams(app, "chat.send")).toEqual([]);
+});
+
+for (const scenario of ["compose", "mount composing", "retry", "retry composing", "switch", "revoke", "unlinked"] as const) {
+  test(`structured chat answer initial source lookup handles ${scenario}`, async () => {
+    const paths = workspacePaths.slice();
+    const pending = deferredReply<void>();
+    const initialChecks = scenario === "mount composing" ? 0 : scenario === "retry composing" ? 2 : 1;
+    const title = "id:workspace-title >> role:header[Answer sheet · ed-sheet]";
+    let checks = 0, source = answerSource;
+    const app = await openChat(answerWorkspace({
+      "workbench.get": async () => {
+        if (scenario === "mount composing") await pending.wait();
+        return { session_instance: "one", can_edit: true, document: { key: answerSheetKey, revision: "7",
+          body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: {} } } };
+      },
+      "workbench.list": async p => {
+        if (!(p as { key?: unknown }).key) return { session_instance: "one", keys: [answerSheetKey] };
+        if (++checks === 1) {
+          if (scenario === "retry" || scenario === "retry composing") return new FixtureRefusal("Temporary failure", -32000);
+          if (scenario === "compose" || scenario === "switch" || scenario === "revoke") await pending.wait();
+        }
+        if (scenario === "retry composing" && checks === 2) await pending.wait();
+        return { session_instance: "one", sheets: scenario === "unlinked" ? [] : [{ key: answerSheetKey, source, factor: 1 }] };
+      },
+    }, true, paths), { platform: "web", width: 1760, reducedMotion: true });
+    await app.waitFor("label:Quantity");
+    await openChatView(app, "Sheets");
+    await app.press("linked-sheet");
+    if (scenario === "retry" || scenario === "retry composing" || scenario === "unlinked") {
+      await app.waitFor("label:A 1");
+      await app.wait(100);
+      expect(checks).toBe(1);
+      if (scenario !== "unlinked") {
+        await app.waitFor("Original message unavailable");
+        await app.press("Retry");
+      }
+    }
+    if (scenario !== "retry" && scenario !== "unlinked") {
+      try {
+        await app.waitUntil(() => pending.hasStarted());
+        if (scenario === "switch") {
+          await app.press("label:Start new conversation");
+          await app.waitFor("label:Quantity", { state: "gone" });
+        } else if (scenario === "revoke") {
+          paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+          await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+          await app.waitFor("Continue analysis", { state: "gone" });
+        } else await app.compose("label:Message", "zhong");
+      } finally { pending.resolve(); }
+      await app.wait(150);
+      if (scenario === "compose" || scenario === "mount composing" || scenario === "retry composing") {
+        expect(app.shows("label:A 1")).toBe(true);
+        expect(checks).toBe(initialChecks);
+        await app.compose("label:Message", "");
+      }
+    }
+    if (scenario === "switch" || scenario === "revoke" || scenario === "unlinked") {
+      expect(app.shows("Back to original message")).toBe(false);
+      expect(app.shows("Retry")).toBe(false);
+      expect(app.shows(title)).toBe(false);
+      expect(checks).toBe(1);
+    } else {
+      await app.waitFor("Back to original message");
+      expect(checks).toBe(initialChecks + 1);
+      expect(app.shows(title)).toBe(true);
+      source = { ...answerSource, source_seq: "41" };
+      await app.press("Back to original message");
+      await app.waitFor("Original message unavailable");
+      expect(app.shows("label:A 1")).toBe(true);
+      source = answerSource;
+      await app.press("Back to original message");
+      await app.waitFor("label:A 1", { state: "gone" });
+    }
+    expect(rpcParams(app, "workbench.create")).toEqual([]);
+    expect(rpcParams(app, "chat.send")).toEqual([]);
+  });
+}
+
+for (const writable of [true, false]) {
+  test(`structured chat answer revokes the title for a ${writable ? "missing" : "replaced"} source and retries only the original`, async () => {
+    let result: "original" | "invalid" | "unconfirmed" = "original";
+    const app = await openChat(answerWorkspace({ "workbench.list": () => ({
+      session_instance: result === "unconfirmed" ? "other" : "one",
+      sheets: result === "invalid" && writable ? [] : [{ key: answerSheetKey,
+        source: result === "invalid" ? { ...answerSource, source_seq: "41" } : answerSource, factor: 2 }],
+    }) }, writable), { platform: "web", width: 1320, reducedMotion: true });
+    await app.press("Continue analysis");
+    await app.waitFor("Open latest sheet");
+    if (!writable) expect(app.shows("Save as new sheet")).toBe(false);
+    await app.press("Open latest sheet");
+    await app.waitFor("Back to original message");
+    const title = "id:workspace-title >> role:header[Answer sheet · ed-sheet]";
+    expect(app.shows(title)).toBe(true);
+    result = "unconfirmed";
+    await app.press("Back to original message");
+    await app.waitFor("Original message unavailable");
+    expect(app.shows(title)).toBe(true);
+    result = "invalid";
+    await app.press("Back to original message");
+    await app.waitFor("id:workspace-title >> role:header[linked-sheet]");
+    expect(app.shows("Original message unavailable")).toBe(true);
+    expect(app.shows("label:A 1")).toBe(true);
+    result = "original";
+    await app.press("Back to original message");
+    await app.waitFor("label:A 1", { state: "gone" });
+    expect(rpcParams(app, "workbench.list").filter(p => p.key)).toHaveLength(4);
+    expect(rpcParams(app, "workbench.create")).toEqual([]);
+  });
+}
+
+test("structured chat answer restores the title only for the original source even if a replacement is visible", async () => {
+  const original = { ...answerSource, source_seq: "41" };
+  let source = original;
+  const app = await openChat(answerWorkspace({ "workbench.list": p => (p as { key?: unknown }).key ?
+    { session_instance: "one", sheets: [{ key: answerSheetKey, source, factor: 1 }] } :
+    { session_instance: "one", keys: [answerSheetKey] } }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.waitFor("label:Quantity");
+  await openChatView(app, "Sheets");
+  await app.press("linked-sheet");
+  await app.waitFor("Back to original message");
+  source = answerSource;
+  await app.press("Back to original message");
+  await app.waitFor("Original message unavailable");
+  expect(app.shows("id:workspace-title >> role:header[linked-sheet]")).toBe(true);
+  source = original;
+  await app.press("Back to original message");
+  await app.waitFor("id:workspace-title >> role:header[Answer sheet · ed-sheet]");
+  expect(app.shows("Original message unavailable")).toBe(true);
+  expect(rpcParams(app, "workbench.list").filter(p => p.key)).toHaveLength(3);
+});
+
+test("structured chat answer clear cancels a pending return but allows a new return", async () => {
+  const back = deferredReply<void>();
+  let checks = 0;
+  const app = await openChat(answerWorkspace({
+    "workbench.list": async p => {
+      if ((p as { key?: unknown }).key && ++checks === 2) {
+        await back.wait();
+        return { session_instance: "one", sheets: [] };
+      }
+      return { session_instance: "one", sheets: [{ key: answerSheetKey, source: answerSource, factor: 1 }] };
+    },
+  }), { platform: "web", width: 1760, reducedMotion: true });
+  await app.press("Continue analysis");
+  await app.press("Open latest sheet");
+  await app.press("Back to original message");
+  await app.waitUntil(() => back.hasStarted());
+  await app.type("label:Message", "/clear");
+  await app.press("Send");
+  await app.waitFor("label:Quantity", { state: "gone" });
+  back.resolve();
+  await app.wait(150);
+  expect(app.shows("label:A 1")).toBe(true);
+  expect(app.shows("label:Quantity")).toBe(false);
+  expect(app.shows("id:workspace-title >> role:header[Answer sheet · ed-sheet]")).toBe(true);
+  expect(app.shows("Original message unavailable")).toBe(false);
+  await app.press("Back to original message");
+  await app.waitFor("label:Quantity");
+  expect(app.shows("label:A 1")).toBe(false);
+  expect(checks).toBe(3);
+});
+
+for (const confirmed of [true, false]) test(`structured chat answer remounted retry tracks its original creation (confirmed=${confirmed})`, async () => {
+  const receipt = deferredReply<void>();
+  let created = false;
+  const app = await openChat(answerWorkspace({
+    "workbench.list": () => ({ session_instance: "one", sheets: created ? [{ key: answerSheetKey, source: answerSource, factor: 3 }] : [] }),
+    "workbench.create": async p => {
+      if (!receipt.hasStarted()) await receipt.wait();
+      created = true;
+      return { key: answerSheetKey, revision: "1", request_id: (p as { request_id: string }).request_id };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.waitFor("label:Quantity");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "3");
+  await app.press("Continue analysis");
+  await app.press("Save as new sheet");
+  await app.waitUntil(() => receipt.hasStarted());
+  for (const value of ["2", "3"]) {
+    await app.clear("label:Quantity");
+    await app.type("label:Quantity", value);
+  }
+  await app.press("Continue analysis");
+  await app.waitFor("Retry creation");
+  if (confirmed) {
+    receipt.resolve();
+    await app.waitUntil(() => created);
+    await app.wait(150);
+  }
+  await app.press("Retry creation");
+  if (confirmed) {
+    await app.waitUntil(() => rpcParams(app, "workbench.create").length > 1 || app.shows("Open latest sheet"));
+    expect(rpcParams(app, "workbench.create")).toHaveLength(1);
+    await app.press("Open latest sheet");
+  }
+  await app.waitFor("label:A 1");
+  if (!confirmed) {
+    receipt.resolve();
+    await app.wait(150);
+    const writes = rpcParams(app, "workbench.create");
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).toEqual(writes[1]);
+  }
+  expect(rpcParams(app, "workbench.get")).toHaveLength(1);
+});
+
+test("structured chat answer reconciles unknown creation with the same request only on explicit retry", async () => {
+  let tries = 0;
+  const app = await openChat(answerWorkspace({
+    "workbench.list": () => ({ session_instance: "one", sheets: tries ? [{ key: answerSheetKey, source: answerSource, factor: 1 }] : [] }),
+    "workbench.create": p => { if (++tries === 1) throw new Error("response lost"); return { key: answerSheetKey, revision: "1", request_id: (p as { request_id: string }).request_id }; },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.compose("label:Quantity", "san");
+  expect(app.shows("Continue analysis")).toBe(false);
+  await app.compose("label:Quantity", "");
+  await app.press("Continue analysis");
+  await app.press("Save as new sheet");
+  await app.waitFor("Retry creation");
+  expect(tries).toBe(1);
+  await app.press("Retry creation");
+  await app.waitFor("label:A 1");
+  const writes = rpcParams(app, "workbench.create");
+  expect(writes).toHaveLength(2);
+  expect(writes[0]).toEqual(writes[1]);
+});
+
+test("structured chat answer discards options on a changed trial or lost connection", async () => {
+  const app = await openChat(answerWorkspace({ "workbench.list": () => ({ session_instance: "one", sheets: [] }) }),
+    { platform: "web", width: 1320, reducedMotion: true });
+  await app.press("Continue analysis");
+  await app.waitFor("Save as new sheet");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "2");
+  expect(app.shows("Save as new sheet")).toBe(false);
+  expect(rpcParams(app, "workbench.list")).toHaveLength(1);
+  await app.press("Continue analysis");
+  await app.waitFor("Save as new sheet");
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.waitFor("Save as new sheet", { state: "gone" });
+  expect(rpcParams(app, "workbench.create")).toEqual([]);
+});
+
+test("structured chat answer ignores late options after the multiplier changes", async () => {
+  let finish!: (result: unknown) => void;
+  const held = new Promise<unknown>(resolve => { finish = resolve; });
+  const app = await openChat(answerWorkspace({ "workbench.list": () => held }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.press("Continue analysis");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "4");
+  finish({ session_instance: "one", sheets: [{ key: answerSheetKey, source: answerSource, factor: 1 }] });
+  await app.waitFor("-28");
+  expect(app.shows("Open latest sheet")).toBe(false);
+  expect(app.shows("Save as new sheet")).toBe(false);
+  expect(rpcParams(app, "workbench.create")).toEqual([]);
+});
+
+for (const clear of [false, true]) test(`structured chat answer returns from an independently reopened sheet on compact screens (clear=${clear})`, async () => {
+  const app = await openChat(answerWorkspace({ "workbench.list": p => (p as { key?: unknown }).key ?
+    { session_instance: "one", sheets: [{ key: answerSheetKey, source: answerSource, factor: 1 }] } :
+    { session_instance: "one", keys: [answerSheetKey] } }), { platform: "web", width: 420, reducedMotion: true });
+  if (clear) {
+    await app.waitFor("label:Quantity");
+    await app.type("label:Message", "/clear");
+    await app.press("Send");
+    await app.waitFor("label:Quantity", { state: "gone" });
+  }
+  await openChatView(app, "Sheets");
+  await app.press("linked-sheet");
+  await app.waitFor("Back to original message");
+  await app.press("Back to original message");
+  await app.waitFor("label:Quantity");
+  expect(app.shows("label:A 1")).toBe(false);
+  expect(rpcParams(app, "workbench.create")).toEqual([]);
+});
+
+test("structured chat answer removes the handoff when Sheets is revoked", async () => {
+  const paths = workspacePaths.slice();
+  const app = await openChat(answerWorkspace({ "workbench.list": () => ({ session_instance: "one", sheets: [] }) }, true, paths),
+    { platform: "web", width: 1320, reducedMotion: true });
+  await app.press("Continue analysis");
+  await app.waitFor("Save as new sheet");
+  paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.waitFor("Continue analysis", { state: "gone" });
+  expect(app.shows("Save as new sheet")).toBe(false);
+  expect(rpcParams(app, "workbench.create")).toEqual([]);
+});
+
+test("structured chat answer keeps local input across streamed rows and replay", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], total: 1 }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chatAnswerEvent("1", false));
+  await app.waitFor("label:Quantity");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "3");
+  await app.host.send("aleph.event", chatAnswerEvent("2", true));
+  await app.host.send("aleph.event", chatAnswerEvent("1", false));
+  await app.waitFor("-21");
+  expect(app.count("label:Quantity")).toBe(1);
+  expect(app.count("Loss")).toBe(1);
+  expect(app.value("label:Quantity")).toBe("3");
+  await app.keyboard.press("backspace");
+  expect(app.value("label:Quantity")).toBe("");
+  expect(app.shows("-21")).toBe(false);
+  await app.paste("label:Quantity", { text: "10001" });
+  await app.waitFor("Enter a whole number from 0 to 10000.");
+  expect(app.shows("-70007")).toBe(false);
+  await app.type("label:Message", "next");
+  expect(app.value("label:Quantity")).toBe("3");
+  await app.waitFor("-21");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "0");
+  await app.keyboard.press("enter");
+  await app.waitFor("0");
+  expect(app.value("label:Message")).toBe("next");
+  expect(rpcParams(app, "chat.send").length).toBe(1);
+});
+
+for (const early of [false, true]) test(`structured chat answer binds first send once (${early ? "before" : "after"} reply)`, async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", active_run: "r-1", messages: [], total: 0 }),
+  });
+  const base = handlers["aleph.rpc"];
+  const waiting = deferredReply<void>();
+  const app = await openPanel({ platform: "ios", width: 360, host: { handlers: { ...handlers, "aleph.rpc": async (call: Parameters<typeof base>[0]) => {
+    if (early && call.method === "chat.send") await waiting.wait();
+    return base(call);
+  } } } });
+  await openModuleTab(app, "Chat");
+  await app.type("label:Message", "Estimate");
+  const submitted = app.submit("label:Message");
+  if (early) await waiting.started;
+  else await submitted;
+  const reads = rpcParams(app, "chat.history").length;
+  await app.host.send("aleph.event", chatAnswerEvent("1", false));
+  if (early) {
+    expect(app.shows("label:Quantity")).toBe(false);
+    waiting.resolve();
+    await submitted;
+  }
+  await app.waitFor("label:Quantity");
+  await app.host.send("aleph.event", chatAnswerEvent("1", false));
+  await app.host.send("aleph.event", chatAnswerEvent("2", true));
+  await app.waitFor("-7");
+  expect(rpcParams(app, "chat.history").length).toBe(reads + 1);
+  expect(rpcParams(app, "chat.send").length).toBe(1);
+});
+
+for (const mode of ["pending", "offline", "committed", "denied", "superseded"]) {
+  test(`structured chat answer preserves predecessor reread (${mode})`, async () => {
+    const late = deferredReply<void>();
+    const confirmation = deferredReply<void>();
+    let reads = 0;
+    const { handlers } = chatGateway({ "chat.history": () => {
+      if (reads === 4 && mode === "offline") return new FixtureRefusal("Confirmation offline", -32090);
+      if (reads === 4 && mode === "denied") return new FixtureRefusal("History access denied", -32001);
+      const committed = reads >= 5 || (reads === 4 && mode === "committed");
+      const messages = [
+        { role: "assistant", content: "Earlier answer", timestamp: "t0" },
+        ...(committed ? [{ role: "assistant", content: "Predecessor committed", run_id: "previous" }] : []),
+        ...(reads >= 3 ? [{ role: "assistant", content: "Checking prices", run_id: "r-1", source_seq: 42 }] : []),
+      ];
+      return { session_key: "s-1", session_instance: "one", total: messages.length, messages,
+        active_run: reads === 1 ? "previous" : reads === 3 ? null : "r-1",
+        run_observation: { status: reads === 1 ? "snapshot" : "changes", cursor: `cut-${reads}`,
+          markers: reads === 3 ? [{ phase: "finished", run_id: "previous" }] : [] },
+      };
+    } });
+    const base = handlers["aleph.rpc"];
+    const app = await openChat({ ...handlers, "aleph.rpc": async (call: Parameters<typeof base>[0]) => {
+      if (call.method === "chat.history") {
+        ++reads;
+        if (reads === 3) await late.wait();
+        if (reads === 4 && mode === "superseded") {
+          await confirmation.wait();
+          throw new Error("Obsolete confirmation");
+        }
+      }
+      return base(call);
+    } }, { clock: {}, reducedMotion: true });
+    await app.host.send("aleph.event", { topic: "stream.response_chunk", data: { run_id: "previous", seq: 1, delta: "Working" } });
+    await app.waitFor("Working");
+    await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "previous", seq: 2 } });
+    await app.waitFor("Unconfirmed turn");
+    await app.waitFor("Stop");
+    const refresh = app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+    try {
+      await late.started;
+      await app.host.send("aleph.event", chatAnswerEvent("1", false));
+      await app.waitFor("label:Quantity");
+      expect(reads).toBe(3);
+    } finally {
+      late.resolve();
+    }
+    if (mode === "superseded") {
+      try {
+        await app.waitFor("Checking prices");
+        await confirmation.started;
+        await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+        await app.waitFor("Predecessor committed");
+      } finally {
+        confirmation.resolve();
+      }
+    }
+    await refresh;
+    await app.waitFor(mode === "denied" ? "History access denied" : mode === "offline" ? "Confirmation offline" : "Checking prices");
+    await app.wait(800);
+    expect(reads).toBe(mode === "denied" || mode === "committed" ? 4 : 5);
+    expect(app.shows("Predecessor committed")).toBe(mode !== "denied");
+    expect(app.shows("Obsolete confirmation")).toBe(false);
+    expect(app.shows("Unconfirmed turn")).toBe(false);
+    expect(rpcParams(app, "chat.send").length).toBe(0);
+  });
+}
+
+for (const mode of ["pending", "visible", "failed", "text only", -32000, -32001, -32008, -32009]) {
+  test(`structured chat answer confirms late text once (${mode})`, async () => {
+    const late = deferredReply<void>();
+    let reads = 0;
+    const { handlers } = chatGateway({ "chat.history": () => {
+      if (reads === 3 && typeof mode === "number") return new FixtureRefusal("History access denied", mode);
+      if (reads === 3 && mode === "failed") return new FixtureRefusal("Answer confirmation unavailable", -32090);
+      const messages = reads === 1 ? [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }]
+        : [{ role: "assistant", content: "Checking prices", run_id: "r-1", source_seq: 42 }];
+      return { session_key: "s-1", session_instance: "one", total: 1, messages, active_run: reads === 2 ? null : "r-1" };
+    } });
+    const base = handlers["aleph.rpc"];
+    const app = await openChat({ ...handlers, "aleph.rpc": async (call: Parameters<typeof base>[0]) => {
+      if (call.method === "chat.history" && ++reads === 2) await late.wait();
+      return base(call);
+    } });
+    // No terminal or admission event can independently trigger another history read.
+    const refresh = app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+    try {
+      await late.started;
+      if (mode === "pending" || mode === "text only") {
+        await app.host.send("aleph.event", { topic: "stream.response_chunk", data: { run_id: "r-1", seq: 1, delta: "Plain reply" } });
+        await app.waitFor("Plain reply");
+      } else {
+        await app.host.send("aleph.event", chatAnswerEvent("1", false));
+        await app.waitFor("label:Quantity");
+      }
+      expect(reads).toBe(2);
+    } finally {
+      late.resolve();
+      await refresh;
+    }
+    if (typeof mode === "number") await app.waitFor("History access denied");
+    else await app.waitFor("Checking prices");
+    if (mode === "failed") await app.waitFor("Answer confirmation unavailable");
+    if (mode !== "text only") await app.host.send("aleph.event", chatAnswerEvent("2", true));
+    if (typeof mode === "number" || mode === "failed") {
+      expect(app.shows("label:Quantity")).toBe(false);
+      expect(app.shows("Checking prices")).toBe(mode === "failed");
+      if (mode === "failed") {
+        await app.type("label:Message", "Next question");
+        expect(app.value("label:Message")).toBe("Next question");
+      }
+    } else if (mode !== "text only") await app.waitFor("-7");
+    expect(rpcParams(app, "chat.history").length).toBe(mode === "text only" ? 2 : 3);
+    if (typeof mode === "number") {
+      await app.host.send("aleph.connection", interruptedChat);
+      await app.waitFor("Reconnect");
+      for (const hidden of ["Checking prices", "Earlier answer", "Quantity"]) expect(app.shows(hidden)).toBe(false);
+    }
+    expect(rpcParams(app, "chat.send").length).toBe(0);
+  });
+}
+
+test("structured chat answer replaces mounted controls on a new history sequence", async () => {
+  const { block, session_instance, run_id, revision } = chatAnswerEvent("2", true).data;
+  let replaced = false;
+  const { handlers } = chatGateway({ "chat.history": () => {
+    const reference = replaced ? "costs" : "prices";
+    const rows = Array.from({ length: 10 }, (_, i) => ({ label: `${reference}${i}`, value: i + 10 }));
+    const answer = { session_instance, run_id, revision, block: { ...block,
+      components: [{ type: "input", id: "count", label: replaced ? "Duration" : "Quantity" },
+        { type: "table", id: "values", reference }, replaced ? { type: "text", id: "plot", text: "Updated costs" }
+          : { type: "chart", id: "plot", reference }], series: [{ id: reference, multiplier: "count", rows }] } };
+    return { session_key: "s-1", session_instance, active_run: replaced ? null : "r-2", total: 2, messages: [
+      { role: "assistant", content: replaced ? "New history" : "Earlier answer", timestamp: "t0" },
+      { role: "assistant", content: "Estimate summary", run_id, source_seq: replaced ? 43 : 42, answer }] };
+  } });
+  const app = await openChat(handlers);
+  await app.waitFor("label:Quantity");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "3");
+  await app.press("Next rows");
+  await app.waitFor("prices8");
+  expect(app.shows("54")).toBe(true);
+  expect(app.count("label:Value chart")).toBe(1);
+  const reads = rpcParams(app, "chat.history").length;
+  replaced = true;
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-2", seq: 1 } });
+  await app.waitFor("New history");
+  expect(app.shows("label:Quantity")).toBe(false);
+  expect(app.value("label:Duration")).toBe("1");
+  expect(app.shows("costs0")).toBe(true);
+  expect(app.shows("costs8")).toBe(false);
+  expect(app.shows("Updated costs")).toBe(true);
+  expect(app.count("label:Value chart")).toBe(0);
+  expect(rpcParams(app, "chat.history").length).toBe(reads + 1);
+});
+
+test("structured chat answer bounds repeated series, pages locally and clears on disconnect", async () => {
+  const { block, session_instance, run_id, revision } = chatAnswerEvent("2", true).data;
+  const components = Array.from({ length: 100 }, (_, i) => ({ id: `c${i}`, type: i % 2 ? "table" : "chart", reference: "s" }));
+  const answer = { session_instance, run_id, revision, block: { ...block, inputs: {}, components,
+    layout: components.map(({ id }) => ({ id })), series: [{ id: "s", rows: Array.from({ length: 256 }, (_, i) => ({ label: `R${i}`, value: i })) }] } };
+  const messages = [{ role: "assistant", content: "Earlier answer", timestamp: "t0" },
+    { role: "assistant", content: "Estimate summary", run_id, source_seq: 42, answer }];
+  const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", session_instance, messages, total: 2 }) });
+  const app = await openChat(handlers);
+  await app.waitFor("R0");
+  expect(app.count("R0")).toBe(1);
+  expect(app.texts().filter(text => /^R[0-9]+$/.test(text)).length).toBe(8);
+  expect(app.count("Next rows")).toBe(1);
+  expect(app.count("Previous rows")).toBe(1);
+  expect(app.count("label:Value chart")).toBe(1);
+  expect(app.shows("R8")).toBe(false);
+  await app.press("Next rows");
+  await app.waitFor("R8");
+  expect(app.shows("R0")).toBe(false);
+  await app.press("Previous rows");
+  await app.waitFor("R0");
+  for (let page = 1; page < 32; page++) await app.press("Next rows");
+  await app.waitFor("R255");
+  expect(app.shows("Rows 249–256 of 256")).toBe(true);
+  expect(rpcParams(app, "chat.send")).toEqual([]);
+  expect(rpcParams(app, "chat.history").length).toBe(1);
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.waitFor("R255", { state: "gone" });
+});
+
+for (const scenario of ["table", "chart", "added table"]) {
+  test(`structured chat answer retains the series page across a new representative (${scenario})`, async () => {
+    const { handlers } = chatGateway({
+      "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], total: 1 }),
+    });
+    const app = await openChat(handlers);
+    await app.type("label:Message", "Estimate");
+    await app.press("Send");
+    await app.waitFor("Stop");
+    const stream = (updated: boolean) => {
+      const { topic, data } = chatAnswerEvent(updated ? "2" : "1", false);
+      const roots = ["first", "second"].map(id => ({ type: "text", id, text: `${id} ${data.revision}` }));
+      const type = scenario === "table" ? "table" : "chart";
+      const components = [...roots, { id: "a", type, reference: "s" }];
+      if (scenario !== "added table" || updated) components.push({ id: "b", type: scenario === "added table" ? "table" : type, reference: "s" });
+      const swap = updated && scenario !== "added table";
+      const layout = components.map(({ id }) => id === "a" || id === "b"
+        ? { id, parent: (id === "a") !== swap ? "first" : "second" } : { id });
+      const series = [{ id: "s", rows: Array.from({ length: 17 }, (_, i) => ({ label: `R${i}`, value: i })) }];
+      return app.host.send("aleph.event", { topic, data: { ...data, block: { ...data.block, inputs: {}, components, layout, series } } });
+    };
+    await stream(false);
+    await app.waitFor("R0");
+    await app.press("Next rows");
+    await app.waitFor("R8");
+    await stream(true);
+    await app.waitFor("second 2");
+    expect(app.count("Next rows")).toBe(1);
+    expect(app.count("Previous rows")).toBe(1);
+    expect(app.count("label:Value chart")).toBe(scenario === "table" ? 0 : 1);
+    expect(app.count("R8")).toBe(1);
+    expect(app.shows("Rows 9–16 of 17")).toBe(true);
+    expect(app.layout("text:R8")!.y > app.layout("text:second 2")!.y).toBe(scenario === "added table");
+    await app.press("Next rows");
+    await app.waitFor("R16");
+    await app.press("Previous rows");
+    await app.waitFor("R8");
+    await app.press("Previous rows");
+    await app.waitFor("R0");
+  });
+}
+
+test("structured chat answer isolates series pages by source and history sequence", async () => {
+  const { block, session_instance, run_id, revision } = chatAnswerEvent("2", true).data;
+  const components = ["prices", "costs"].map(reference => ({ id: `table-${reference}`, type: "table", reference }));
+  const series = components.map(({ reference: id }) => ({ id, rows: Array.from({ length: 9 }, (_, i) => ({ label: `${id}${i}`, value: i })) }));
+  const answer = { session_instance, run_id, revision, block: { ...block, inputs: {}, components, series, layout: components.map(({ id }) => ({ id })) } };
+  let replaced = false;
+  const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", session_instance,
+    active_run: replaced ? null : "r-2", total: 2, messages: [
+      { role: "assistant", content: replaced ? "New history" : "Earlier answer", timestamp: "t0" },
+      { role: "assistant", content: "Estimate summary", run_id, source_seq: replaced ? 43 : 42, answer },
+    ] }) });
+  const app = await openChat(handlers);
+  await app.waitFor("prices0");
+  expect(app.count("Next rows")).toBe(2);
+  await app.press("Next rows >> nth=0");
+  await app.waitFor("prices8");
+  expect(app.shows("costs0")).toBe(true);
+  replaced = true;
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-2", seq: 1 } });
+  await app.waitFor("New history");
+  expect(app.shows("prices0")).toBe(true);
+  expect(app.shows("prices8")).toBe(false);
+  expect(app.shows("costs0")).toBe(true);
+});
+
+test("structured chat answer follows parent and sibling order while keeping input focus", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], total: 1 }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  const stream = (revision: string, parent: string, reverse = false) => {
+    const { topic, data } = chatAnswerEvent(revision, false);
+    const roots = [{ id: "first" }, { id: "second" }];
+    const layout = [{ id: "count", parent }, { id: "detail", parent: "first" },
+      { id: "note", parent: "first" }, ...(reverse ? roots.reverse() : roots)];
+    const components = [data.block.components[0], ...["first", "second", "note", "detail"].map(id =>
+      ({ type: "text", id, text: `Section ${id}` }))];
+    return app.host.send("aleph.event", { topic, data: { ...data, block: { ...data.block, layout, components, series: [] } } });
+  };
+  const order = () => ["first", "second", "detail", "note", "count"].sort((a, b) => {
+    const top = (id: string) => app.layout(id === "count" ? "label:Quantity" : `text:Section ${id}`)!.y;
+    return top(a) - top(b);
+  });
+  await stream("1", "detail");
+  await app.waitFor("Section detail");
+  const initial = order();
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "423");
+  await stream("2", "second");
+  const moved = order();
+  await app.keyboard.press("backspace");
+  expect(app.value("label:Quantity")).toBe("42");
+  await stream("3", "second", true);
+  await app.keyboard.press("backspace");
+  expect(app.value("label:Quantity")).toBe("4");
+  expect([initial, moved, order()]).toEqual([
+    ["first", "detail", "count", "note", "second"],
+    ["first", "detail", "note", "second", "count"],
+    ["second", "count", "first", "detail", "note"],
+  ]);
+});
+
+test("structured chat answer updates plain text, reorders and keeps the trial through history", async () => {
+  const { block, session_instance, run_id } = chatAnswerEvent("2", true).data;
+  const snapshot = (complete: boolean) => {
+    const components = [block.components[0], block.components[2], { type: "text", id: "intro", text: complete ? "Cost details" : "Cost" }];
+    const layout = (complete ? [...components].reverse() : components).map(({ id }) => ({ id }));
+    const rows = [...block.series[0].rows, ...Array.from({ length: 8 }, (_, i) => ({ label: `Cost ${i}`, value: i }))];
+    return { session_instance, run_id, revision: complete ? "2" : "1", block: { ...block, components, layout, complete,
+      series: [{ ...block.series[0], rows }] } };
+  };
+  const messages = [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }];
+  let saved = false;
+  const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", session_instance, total: saved ? 2 : 1,
+    messages: saved ? [...messages, { role: "assistant", run_id, content: "Estimate summary", source_seq: 42, answer: snapshot(true) }] : messages }) });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  const stream = (complete: boolean) => app.host.send("aleph.event", { topic: "stream.chat_answer", data: {
+    type: "chat_answer", session_key: "s-1", ...snapshot(complete),
+  } });
+  await stream(false);
+  await app.waitFor("Cost");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "4");
+  await app.host.send("aleph.event", chunk("Estimate summary", 1));
+  await stream(true);
+  await app.waitFor("Cost details");
+  await app.waitFor("-28");
+  expect(app.count("Loss")).toBe(1);
+  await app.press("Next rows");
+  await app.waitFor("Cost 7");
+  await app.type("label:Quantity", "2");
+  await app.waitFor("294");
+  saved = true;
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id, seq: 2 } });
+  await app.waitFor("Stop", { state: "gone" });
+  await app.waitFor("Estimate summary");
+  await stream(false);
+  expect(app.count("Estimate summary")).toBe(1);
+  expect(app.value("label:Quantity")).toBe("42");
+  expect(app.shows("Cost 7")).toBe(true);
+  await app.keyboard.press("backspace");
+  expect(app.value("label:Quantity")).toBe("4");
+  expect(app.shows("28")).toBe(true);
+  await app.press("Previous rows");
+  await app.waitFor("-28");
+  await app.host.send("aleph.connection", interruptedChat);
+  await app.waitFor("Reconnect");
+  await app.waitFor("Read-only while offline");
+  expect(app.shows("-28")).toBe(true);
+  expect(app.count("Estimate summary")).toBe(1);
+  expect(app.shows("Earlier answer")).toBe(false);
+  await app.press("Next rows");
+  await app.waitFor("Cost 7");
+  expect(rpcParams(app, "chat.send").length).toBe(1);
+});
+
+for (const result of ["stamp", "missing", "active stamp", "active missing", "other active", "failed", "denied", "changed", "in flight", "replaced", "disconnect"]) test(`structured chat answer bridges the terminal stamp gap (${result})`, async () => {
+  const { block, revision, session_instance, run_id } = chatAnswerEvent("2", true).data;
+  const answer = { block, revision, session_instance, run_id };
+  const messages: object[] = [{ role: "assistant", content: "Earlier answer" }];
+  const stamped = result === "stamp" || result === "active stamp" || result === "replaced";
+  let reads = 0;
+  let generation = 0;
+  const pending = deferredReply<void>();
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => ({ ...nebulaSnapshot([COMMUNITY_TAB]), project_context: { project_id: null, generation } }),
+    "chat.history": async () => {
+      if (messages.length > 1 && ++reads === 2) {
+        if (result === "failed" || result === "denied") return new FixtureRefusal(result, result === "denied" ? -32008 : -32090);
+        if (result === "in flight") await pending.wait();
+        if (stamped || result === "in flight") messages[2] = { role: "assistant", content: "Final text", source_seq: 24, run_id, answer };
+      }
+      const active_run = reads > 0 && result === "other active" ? "next" :
+        reads > 0 && (result === "active missing" || (result === "active stamp" && reads === 1)) ? run_id : null;
+      return { session_key: "s-1", session_instance, messages, total: messages.length, active_run };
+    },
+  });
+  const app = await openChat(handlers, { platform: "macos", width: 1180, height: 800, clock: {} });
+  await app.type("label:Message", "Estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chatAnswerEvent("1", false));
+  await app.waitFor("label:Quantity");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "321");
+  await app.host.send("aleph.event", chatAnswerEvent("2", true));
+  await app.host.send("aleph.event", chunk("Final text", 1));
+  messages.push({ role: "user", content: "Estimate" }, { role: "assistant", content: "Final text", source_seq: 24 });
+  const clock = app.clock!;
+  clock.pause();
+  try {
+    await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id, seq: 2 } });
+    await clock.runFor(100);
+    expect(reads).toBe(1);
+    if (result === "other active") {
+      expect(app.count("label:Quantity")).toBe(0);
+      expect(app.shows("Earlier live updates may be missing.")).toBe(true);
+    } else {
+      expect(app.count("label:Quantity")).toBe(1);
+      await app.keyboard.press("backspace");
+      expect(app.value("label:Quantity")).toBe("32");
+    }
+    if (result === "in flight") {
+      await clock.runFor(350);
+      expect(pending.hasStarted()).toBe(true);
+    }
+    if (result === "changed" || result === "in flight" || result === "replaced") {
+      generation++;
+      const snapshots = rpcCalls(app, "panel.capabilities.snapshot");
+      await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+      await clock.runFor(80);
+      expect(rpcCalls(app, "panel.capabilities.snapshot")).toBe(snapshots + 1);
+      if (result === "replaced") {
+        await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+        await clock.runFor(80);
+        expect(reads).toBe(2);
+      }
+      pending.resolve();
+    }
+    if (result === "disconnect") {
+      await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+    }
+    await clock.runFor(600);
+    expect(reads).toBe(result === "changed" || result === "disconnect" ? 1 : 2);
+    expect(rpcParams(app, "chat.send").length).toBe(1);
+    expect(rpcCalls(app, "agent.resume")).toBe(0);
+    expect(app.count("label:Quantity")).toBe(stamped ? 1 : 0);
+    if (stamped) {
+      await app.keyboard.press("backspace");
+      expect(app.value("label:Quantity")).toBe("3");
+    }
+  } finally {
+    clock.resume();
+  }
+});
+
+for (const width of [1320, 390]) test(`structured chat answer keeps focus through tool history and final Markdown at ${width}`, async () => {
+  const { block, revision, session_instance, run_id } = chatAnswerEvent("2", true).data;
+  const answer = { block, revision, session_instance, run_id };
+  const messages: object[] = [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }];
+  const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", session_instance, messages, total: messages.length }) });
+  const app = await openChat(handlers, { width, height: 844 });
+  const checkEditor = () => {
+    const input = app.layout("label:Quantity")!;
+    const list = app.layout("id:chat-transcript")!;
+    expect(input.y).toBeGreaterThanOrEqual(list.y);
+    expect(input.y + input.height).toBeLessThanOrEqual(Math.min(list.y + list.height, app.layout("id:chat-dock")!.y));
+    const jump = app.layout("id:chat-bottom")!;
+    expect(input.y + input.height).toBeLessThanOrEqual(jump.y);
+  };
+  const markdown = width === 390 ? "Plain Markdown ".repeat(52).trim() : "Plain Markdown";
+  await app.type("label:Message", "Estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  messages.push({ role: "user", content: "Estimate", timestamp: "t1" });
+  for (let i = 1; i <= 3; i++) {
+    const call_id = `call-${i}`;
+    const tool_call = { run_id, call_id, name: "canvas", status: "succeeded", delivery_missing: false, observed_through: i * 6 };
+    messages.push({ role: "assistant", content: "", run_id, source_seq: i * 6 },
+      { role: "tool", message_id: `request-${i}`, run_id, tool_call, content: "{}" },
+      { role: "tool", message_id: `delivery-${i}`, run_id, tool_call, content: "{}" });
+    await app.host.send("aleph.event", toolEvent({ ...toolStart, tool_call_id: call_id }, i * 2 - 1));
+    await app.host.send("aleph.event", toolEvent({ ...toolFinish, tool_call_id: call_id }, i * 2));
+    if (i === 1) {
+      await app.host.send("aleph.event", chatAnswerEvent("1", false));
+      await app.waitFor("label:Quantity");
+      await app.clear("label:Quantity");
+      await app.type("label:Quantity", "32");
+    }
+    checkEditor();
+  }
+  await app.host.send("aleph.event", chatAnswerEvent("2", true));
+  await app.host.send("aleph.event", chunk(markdown, 7));
+  await app.wait(300);
+  checkEditor();
+  messages.push({ role: "assistant", run_id, content: markdown, source_seq: 24, answer });
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id, seq: 8 } });
+  await app.waitFor("Stop", { state: "gone" });
+  await app.waitFor("View result 3");
+  await app.waitFor(markdown);
+  await app.wait(600);
+  checkEditor();
+  expect(app.count("label:Quantity")).toBe(1);
+  expect(app.value("label:Quantity")).toBe("32");
+  await app.keyboard.press("backspace");
+  expect(app.value("label:Quantity")).toBe("3");
+  if (width === 390) {
+    await app.scroll("id:chat-transcript", -100000);
+    await app.waitFor("text:Earlier answer");
+    await app.wait(300);
+    expect(app.layout("text:Earlier answer")!.y).toBeGreaterThanOrEqual(app.layout("id:chat-transcript")!.y);
+    await app.press("id:chat-bottom");
+    await app.waitFor(markdown);
+    expect(app.layout("label:Quantity")!.y).toBeLessThan(app.layout("id:chat-transcript")!.y);
+  }
+});
+
+for (const gesture of ["wheel", "drag"]) test(`structured chat answer leaves the narrow transcript scrolled up when streamed text grows (${gesture})`, async () => {
+  const messages = Array.from({ length: 9 }, (_, i) => ({ role: "assistant", content: i ? `Earlier answer ${i}` : "Earlier answer", timestamp: `t${i}` }));
+  const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages, total: messages.length }) });
+  const app = await openChat(handlers, { width: 390, height: 844 });
+  await app.type("label:Message", "Estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chatAnswerEvent("1", false));
+  await app.waitFor("label:Quantity");
+  await app.type("label:Quantity", "2");
+  if (gesture === "wheel") await app.wheel("label:Quantity", { y: -100000 });
+  else await app.scroll("id:chat-transcript", -100000);
+  await app.waitFor("text:Earlier answer");
+  await app.wait(300);
+  const top = app.layout("text:Earlier answer")!.y;
+  expect(app.layout("label:Quantity")!.y).toBeGreaterThan(app.layout("id:chat-dock")!.y);
+  const text = "Additional streamed text ".repeat(18).trim();
+  await app.host.send("aleph.event", chunk(text, 1));
+  await app.waitFor(text);
+  await app.wait(300);
+  expect(app.layout("text:Earlier answer")!.y).toBe(top);
+});
+
+test("structured chat answer releases the narrow editor on cancellation", async () => {
+  const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", session_instance: "one",
+    messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], total: 1 }) });
+  const app = await openChat(handlers, { width: 390, height: 844 });
+  await app.type("label:Message", "Estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chatAnswerEvent("1", false));
+  await app.waitFor("label:Quantity");
+  await app.type("label:Quantity", "2");
+  await app.press("Stop");
+  await app.waitUntil(() => rpcCalls(app, "chat.abort") === 1);
+  await app.host.send("aleph.event", { topic: "stream.run_error", data: { run_id: "r-1", seq: 1, error_code: "CANCELLED" } });
+  await app.waitFor("label:Quantity", { state: "gone" });
+  await app.type("label:Message", "next");
+  await app.keyboard.press("backspace");
+  expect(app.value("label:Message")).toBe("nex");
+});
+
+test("structured chat answer ignores ordinary Markdown and removes failed live controls", async () => {
+  const messages = [{ role: "assistant", content: "Earlier answer", timestamp: "t0" },
+    { role: "assistant", content: '```json\n{"type":"input","label":"Untrusted"}\n```', timestamp: "t1" }];
+  const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages, total: 2 }) });
+  const app = await openChat(handlers);
+  expect(app.shows("label:Untrusted")).toBe(false);
+  await app.type("label:Message", "Estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chatAnswerEvent("1", false));
+  await app.waitFor("label:Quantity");
+  await app.host.send("aleph.event", { topic: "stream.run_error", data: { run_id: "r-1", seq: 1, error: "Calculation failed" } });
+  await app.waitFor("label:Quantity", { state: "gone" });
+  await app.host.send("aleph.event", chatAnswerEvent("2", true));
+  expect(app.shows("label:Quantity")).toBe(false);
+  expect(rpcParams(app, "chat.send").length).toBe(1);
+});
+
+const interruptedChat = { ...CONNECTED, state: "disconnected", transportInterrupted: true };
+
+for (const explicit of [false, true]) {
+  test(`structured chat answer preserves __proto__ trials offline (explicit default ${explicit})`, async () => {
+    const { handlers } = chatGateway({
+      "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], total: 1 }),
+    });
+    const app = await openChat(handlers);
+    await app.type("label:Message", "Estimate");
+    await app.press("Send");
+    await app.waitFor("Stop");
+    const event = chatAnswerEvent("1", true);
+    const block = event.data.block;
+    const id = "__proto__";
+    block.layout.unshift({ id });
+    block.components.unshift({ type: "input", id, label: "Multiplier" });
+    block.series[0].multiplier = id;
+    const inputs = explicit ? { count: "17", [id]: "2" } : { count: "17" };
+    await app.host.send("aleph.event", { ...event, data: { ...event.data, block: { ...block, inputs } } });
+    await app.waitFor("label:Multiplier");
+    expect(app.value("label:Multiplier")).toBe(explicit ? "2" : "1");
+    await app.clear("label:Multiplier");
+    await app.type("label:Multiplier", "3");
+    await app.waitFor("-21");
+    await app.clear("label:Multiplier");
+    await app.type("label:Multiplier", "-");
+    expect(app.shows("-21")).toBe(false);
+    await app.host.send("aleph.connection", interruptedChat);
+    await app.waitFor("Reconnect");
+    expect(app.shows("label:Multiplier")).toBe(false);
+    expect(app.shows("17")).toBe(true);
+    expect(app.shows("-21")).toBe(true);
+  });
+}
+
+test("structured chat answer survives transport interruption as a single read-only response", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], total: 1 }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Private estimate");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chunk("Plain Markdown", 1));
+  await app.host.send("aleph.event", chatAnswerEvent("2", true));
+  await app.waitFor("label:Quantity");
+  await app.clear("label:Quantity");
+  await app.type("label:Quantity", "3");
+  await app.waitFor("-21");
+  await app.keyboard.press("backspace");
+  expect(app.shows("-21")).toBe(false);
+  await app.host.send("aleph.connection", interruptedChat);
+  await app.waitFor("Reconnect");
+  expect(app.shows("-21")).toBe(true);
+  expect(app.shows("Plain Markdown")).toBe(true);
+  expect(app.shows("Incomplete response · Read-only while offline")).toBe(true);
+  expect(app.shows("label:Value chart")).toBe(true);
+  expect(app.shows("Quantity")).toBe(true);
+  for (const hidden of ["label:Quantity", "label:Message", "Private estimate", "Earlier answer"]) expect(app.shows(hidden)).toBe(false);
+  expect(rpcParams(app, "chat.send").length).toBe(1);
+  await app.press("Reconnect");
+  await app.waitFor("-21", { state: "gone" });
+  expect(app.shows("Plain Markdown")).toBe(false);
+});
+
+for (const change of ["manual", "subject", "endpoint", "module", "session", "pairing"] as const) {
+  test(`structured chat answer offline scope clears on ${change}`, async () => {
+    const { handlers } = chatGateway({
+      "sessions.list": () => ({ sessions: [
+        { key: "s-1", label: "Release notes", message_count: 1 },
+        { key: "s-2", label: "Beta notes", message_count: 1 },
+      ], count: 2 }),
+      "chat.history": params => {
+        const { session_key } = params as { session_key: string };
+        return { session_key, messages: [{ role: "assistant", content: session_key === "s-1" ? "Earlier answer" : "Beta answer" }] };
+      },
+    });
+    const app = await openChat(handlers);
+    if (change === "module") await openModuleTab(app, "Sessions");
+    if (change === "session") {
+      await app.press("label:Open chat Beta notes");
+      await app.waitFor("Beta answer");
+    }
+    const next = change === "manual" ? { ...CONNECTED, state: "disconnected" }
+      : change === "subject" ? { ...interruptedChat, subject: "other" }
+      : change === "endpoint" ? { ...interruptedChat, endpoint: "other" } : interruptedChat;
+    await app.host.send("aleph.connection", next);
+    await app.waitFor("Reconnect");
+    if (change === "pairing") {
+      await app.waitFor("Earlier answer");
+      await app.host.send("aleph.connection", { ...next, pairing: true });
+      await app.waitFor("Earlier answer", { state: "gone" });
+      await app.host.send("aleph.connection", next);
+      await app.waitFor("Reconnect");
+    }
+    expect(app.shows("Earlier answer")).toBe(false);
+    expect(app.shows("Beta answer")).toBe(change === "session");
+  });
+}
+
+test("structured chat answer offline prose never borrows a prior run's table", async () => {
+  const { block, session_instance, run_id, revision } = chatAnswerEvent("2", true).data;
+  const messages = [
+    { role: "assistant", content: "Earlier answer", run_id, source_seq: 42, answer: { block, session_instance, run_id, revision } },
+    { role: "assistant", content: "Latest answer", run_id: "r-2", source_seq: 43 },
+  ];
+  const { handlers } = chatGateway({ "chat.history": () => ({ session_key: "s-1", session_instance, messages, total: 2 }) });
+  const app = await openChat(handlers);
+  await app.waitFor("-7");
+  await app.waitFor("Latest answer");
+  await app.host.send("aleph.connection", interruptedChat);
+  await app.waitFor("Reconnect");
+  expect(app.shows("Latest answer")).toBe(true);
+  expect(app.shows("Earlier answer")).toBe(false);
+  expect(app.shows("-7")).toBe(false);
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected" });
+  await app.waitFor("Latest answer", { state: "gone" });
+});
+
+test("structured chat answer offline view yields to Desktop Remote pairing on interruption", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers);
+  await app.host.send("aleph.connection", { ...interruptedChat, pairing: true, token_authorization: true });
+  await app.waitFor("Authorize this device");
+  expect(app.shows("Earlier answer")).toBe(false);
+  await app.host.send("aleph.connection", interruptedChat);
+  await app.waitFor("Reconnect");
+  expect(app.shows("Earlier answer")).toBe(false);
+});
+
+test("structured chat answer offline view excludes a background chat", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers);
+  await app.host.send("aleph.chat.foreground", false);
+  await app.host.send("aleph.connection", interruptedChat);
+  await app.waitFor("Reconnect");
+  expect(app.shows("Earlier answer")).toBe(false);
+});
+
+test("structured chat answer offline view never substitutes an earlier response for an empty current run", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", active_run: "r-2",
+      messages: [{ role: "assistant", content: "Earlier answer", run_id: "r-1", source_seq: 42 }], total: 1 }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Stop");
+  await app.host.send("aleph.connection", interruptedChat);
+  await app.waitFor("Reconnect");
+  expect(app.shows("Earlier answer")).toBe(false);
+});
+
+test("structured chat answer offline view excludes a prior run after an empty terminal failure", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", active_run: null,
+      session: { last_run: { ...neverRan, disposition: "interrupted", run_id: "r-2" } },
+      messages: [{ role: "assistant", content: "Earlier answer", run_id: "r-1", source_seq: 42 }], total: 1 }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Earlier answer");
+  await app.host.send("aleph.connection", interruptedChat);
+  await app.waitFor("Reconnect");
+  expect(app.shows("Earlier answer")).toBe(false);
+});
+
+for (const source of ["web", "inactive", "background"] as const) {
+  test(`structured chat answer offline view expires after losing foreground via ${source}`, async () => {
+    const { handlers } = chatGateway();
+    const app = await openChat(handlers);
+    await app.host.send("aleph.connection", interruptedChat);
+    await app.waitFor("Reconnect");
+    expect(app.shows("Earlier answer")).toBe(true);
+    if (source === "web") {
+      await app.host.send("aleph.chat.foreground", false);
+      await app.host.send("aleph.chat.foreground", true);
+    } else {
+      await app.setLifecycle(source);
+      await app.setLifecycle("active");
+    }
+    expect(app.shows("Earlier answer")).toBe(false);
+  });
+}
+
+test("structured chat answer offline view keeps legacy untagged prose as inert text", async () => {
+  const content = "[Open](https://example.org) ![Preview](https://example.org/image.png)";
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", active_run: null,
+      session: { last_run: { ...neverRan, disposition: "clean", run_id: "r-1" } },
+      messages: [
+        { role: "assistant", content: "Earlier answer", timestamp: "t0" },
+        { role: "assistant", content, timestamp: "t1" },
+      ], total: 2 }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Preview");
+  await app.host.send("aleph.connection", interruptedChat);
+  await app.waitFor("Reconnect");
+  expect(app.shows("Earlier answer")).toBe(false);
+  expect(app.shows("text:" + content)).toBe(true);
+  expect(app.shows("Read-only while offline")).toBe(true);
+});
+test("controller sheet A1:B2 sends full actual range and untouched user text", async () => {
+  const key = { session:"s-1",kind:"sheet",id:"weekly" };
+  const doc = {key,revision:"1",body:{kind:"sheet",rows:["r1","r2"],columns:["c1","c2","c3"],cells:{r1:{c1:"first",c3:"hidden"}}}};
+  const app = await openChat(projectedChat(workspacePaths, {
+    "workbench.list":() => ({session_instance:"one",keys:[key]}),
+    "workbench.get":() => ({session_instance:"one",can_edit:true,document:doc}),
+  }), {platform:"web",width:1320,height:844,reducedMotion:true});
+  await app.type("label:Message", "Unsent");
+  await openChatView(app,"Sheets");
+  await app.press("weekly");
+  await app.waitFor("label:A 1");
+  await app.compose("label:A 1","");
+  await app.press("Extend selection");
+  await app.compose("label:B 2","");
+  await app.waitFor("A1:B2");
+  await app.type("label:Selection note","Review");
+  await app.press("Return selection to chat");
+  await app.waitUntil(()=>app.value("label:Message")==="Unsent\nReview");
+  expect(rpcParams(app,"chat.send")).toHaveLength(0);
+  await app.press("Send");
+  await app.waitUntil(()=>rpcParams(app,"chat.send").length===1);
+  const [sent]=rpcParams(app,"chat.send");
+  expect(sent.message).toEqual({type:"workspace_feedback",text:"Unsent\nReview",selection:{version:1,items:[{
+    key,revision:"1",session_instance:"one",component:"grid",range:{type:"cells",rows:["r1","r2"],columns:["c1","c2"]}
+  }]}});
+  expect(rpcParams(app,"workbench.apply")).toEqual([]);
+});
+
+const sheetRecoveryScenarios = [
+  "refused", "old server", "no changes", "late refused", "late legacy", "late file", "late removed file",
+  "late same", "unknown refused", "legacy", "different code", "late switch",
+];
+for (const legacyHistory of [false, true]) for (const scenario of legacyHistory ? [
+  ...sheetRecoveryScenarios, "reopen same", "reopen replaced", "reopen revoked", "ordinary pending", "late reopen",
+  "reopen pending file", "reopen pending text", "reopen capacity", "reopen queue", "reopen encoding", "reopen removal", "late agent",
+  "late note", "changed instance", "unknown", "new session", "revoked", "mixed", "late success",
+  "changed project", "new text", "remove", "missing", "late project", "late revoked", "late switch replaced", "refreshed history",
+] : sheetRecoveryScenarios) test(`sheet selection protects draft · ${scenario}${legacyHistory && sheetRecoveryScenarios.includes(scenario) ? " · legacy history" : ""}`, async () => {
+  const key = { session: "s-1", kind: "sheet", id: "weekly" };
+  const document = { key, revision: "1", body: { kind: "sheet", rows: ["r1", "r2"], columns: ["c1", "c2"], cells: {} } };
+  let instance = "one", delay = false, project = false;
+  const pending = deferredReply<void>(), directory = deferredReply<void>();
+  const switching = scenario.startsWith("late switch");
+  let reopening = false;
+  const recovered = JSON.stringify({ message: "Queued words", attachments: [{ name: "queued.txt", mime_type: "text/plain", data: "QUI=" }] });
+  const paths = workspacePaths.slice();
+  const handlers = projectedChat(paths, {
+    ...(!legacyHistory && { "chat.history": () => ({ session_key: "s-1", session_instance: "one",
+      messages: [{ role: "assistant", content: "Earlier answer", message_id: "s-1:1" }], total: 1 }) }),
+    ...((scenario === "reopen queue" || scenario === "late agent") && {
+      "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", message_id: "s-1:1" }], total: 1,
+        ...(scenario === "late agent" && { session: { agent_binding: { agent_id: reopening ? "reviewer" : "main", revision: reopening ? 2 : 1 } } }),
+        queue_controls: true, recoverable_drafts: reopening && scenario === "reopen queue" ?
+          [{ run_id: "queued", recovery_id: "recover-queued", byte_len: recovered.length }] : [] }),
+      "chat.queue.recovery.read": () => ({ offset: 0, data_base64: btoa(recovered), next_offset: null }),
+      "chat.queue.recovery.ack": () => ({ status: "acknowledged" }),
+    }),
+    "workbench.list": async () => {
+      if (reopening && scenario !== "late agent") await directory.wait();
+      return { session_instance: instance, keys: [key] };
+    },
+    "workbench.get": async () => {
+      if (delay) await pending.wait();
+      return { session_instance: instance, can_edit: true, document };
+    },
+  });
+  const base = handlers["aleph.rpc"];
+  const late = scenario.startsWith("late ") && scenario !== "late note";
+  const legacy = "Invalid params: invalid type: map, expected a string";
+  const unsupported = "This service does not support sheet selections. Your draft was kept. Remove the selection to send the message.";
+  const refused = { error: { code: -32602, message: "Workspace selection unavailable or expired" } };
+  let sends = 0;
+  const delayedRead = scenario === "reopen encoding" || scenario === "reopen removal";
+  const app = await openChat({ ...handlers, "aleph.rpc": async (call: { method: string; params: unknown }) => {
+    if (call.method === "test.readAttachment") { await pending.wait(); return { result: null }; }
+    if (call.method === "panel.capabilities.snapshot" && project) {
+      const response = await base(call);
+      if (!response.result || typeof response.result !== "object") return response;
+      return { result: { ...response.result, project_context: { project_id: "other", generation: 1 } } };
+    }
+    if (call.method === "chat.send") {
+      ++sends;
+      if (sends === 2 && scenario === "missing") {
+        await pending.wait();
+        return { error: { code: -32602, message: "Original chat receipt unavailable. Check conversation history before submitting again." } };
+      }
+      if (sends === 2 && scenario === "unknown refused") return refused;
+      if (sends !== 1) return base(call);
+      if (late || scenario === "ordinary pending") await pending.wait();
+      if (scenario === "different code") return { error: { code: -32001, message: legacy } };
+      if (scenario === "legacy" || scenario === "late legacy") return { error: { code: -32602, message: legacy } };
+      if (scenario === "late success") {
+        return base(call);
+      }
+      if (scenario === "old server") return { error: { code: -32602, message: "Invalid structured chat message" } };
+      if (scenario.startsWith("unknown") || scenario === "missing") return { error: { code: -32090, message: "disconnected" } };
+      return refused;
+    }
+    return base(call);
+  } }, { platform: "web", width: 1320, height: 844, reducedMotion: true },
+    delayedRead ? "./modules/chat/DelayedAttachmentApp.tsx" : undefined);
+  await app.type("label:Message", "Unsent");
+  async function refreshWithoutDirectory() {
+    const lists = rpcCalls(app, "workbench.list");
+    for (let i = 0; i < 3; ++i) {
+      const reads = rpcCalls(app, "chat.history");
+      await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+      await app.waitUntil(() => rpcCalls(app, "chat.history") > reads);
+      await app.wait(100);
+    }
+    expect(rpcCalls(app, "workbench.list")).toBe(lists);
+  }
+  if (scenario === "ordinary pending") {
+    await app.press("Send");
+    try {
+      await app.waitUntil(() => pending.hasStarted());
+      await refreshWithoutDirectory();
+    } finally { pending.resolve(); }
+    return;
+  }
+  await openChatView(app, "Sheets");
+  await app.press("weekly");
+  await app.waitFor("label:B 2");
+  await app.compose("label:B 2", "");
+  await app.press("Extend selection");
+  await app.compose("label:A 1", "");
+  await app.type("label:Selection note", "Review");
+  delay = scenario === "late note" || scenario === "new session" || scenario === "new text";
+  await app.press("Return selection to chat");
+  if (delay) {
+    await app.waitUntil(() => pending.hasStarted());
+    if (scenario === "new session") {
+      await app.press("label:Start new conversation");
+      await app.type("label:Message", "New draft");
+      pending.resolve();
+      await app.wait(150);
+      expect(app.value("label:Message")).toBe("New draft");
+      expect(sends).toBe(0);
+      return;
+    }
+    if (scenario === "new text") {
+      await app.type("label:Message", " draft");
+      pending.resolve();
+      await app.wait(200);
+      expect(app.value("label:Message")).toBe("Unsent draft");
+      expect(app.value("label:Selection note")).toBe("Review");
+      return;
+    }
+    await app.type("label:Selection note", "New");
+    delay = false;
+    pending.resolve();
+    await app.wait(150);
+    expect(app.value("label:Message")).toBe("Unsent");
+    expect(app.value("label:Selection note")).toBe("ReviewNew");
+    return;
+  }
+  await app.waitUntil(() => app.value("label:Message") === "Unsent\nReview");
+  if (scenario === "revoked" || scenario === "changed project") {
+    project = scenario === "changed project";
+    if (!project) paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+    await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+    await app.wait(150);
+  }
+  if (scenario === "mixed") {
+    app.onPick(() => [{ name: "note.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("note.txt");
+    await app.press("Send");
+    await app.waitFor("Send sheet selections on their own with a message. Your draft and attachments were kept.");
+    expect(sends).toBe(0);
+    expect(app.value("label:Message")).toBe("Unsent\nReview");
+    expect(app.shows("note.txt")).toBe(true);
+    expect(app.shows("Sheet · weekly · A1:B2 · v1")).toBe(true);
+    return;
+  }
+  if (scenario === "refreshed history") {
+    const reads = rpcCalls(app, "chat.history");
+    await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+    await app.waitUntil(() => rpcCalls(app, "chat.history") > reads);
+    await app.waitFor("Earlier answer");
+  }
+  if (scenario === "changed instance") instance = "two";
+  const remove = "label:Remove Sheet · weekly · A1:B2 · v1";
+  const restore = "label:Restore failed draft";
+  const unavailable = "This selection is no longer available. Select it again.";
+  await app.waitFor(remove);
+  delay = scenario === "remove";
+  if (scenario === "unknown") await app.keyboard.press("Enter");
+  else await app.press("Send");
+  if (late || delay) {
+    try {
+      await app.waitUntil(() => pending.hasStarted());
+      if (delay) {
+        await app.press(remove);
+        await app.waitFor(remove, { state: "gone" });
+      } else if (scenario === "late agent") {
+        await app.press("label:Start new conversation");
+        reopening = true;
+        const lists = rpcCalls(app, "workbench.list");
+        await app.press("label:Open chat Release notes");
+        await app.waitFor("Earlier answer");
+        await app.wait(250);
+        expect(rpcCalls(app, "workbench.list")).toBe(lists);
+        expect(app.shows(remove)).toBe(false);
+        let limit = 0;
+        app.onPick(request => { limit = request.limit; return []; });
+        await app.press("label:Attach files");
+        await app.waitUntil(() => limit > 0);
+        expect(limit).toBe(10);
+        return;
+      } else if (scenario === "late reopen") {
+        await app.press("label:Start new conversation");
+        await app.press("label:Open chat Release notes");
+        await app.waitFor("Earlier answer");
+        await app.wait(250);
+        expect(app.shows(remove)).toBe(false);
+        expect(app.shows(restore)).toBe(false);
+      } else if (switching) {
+        await app.press("label:Start new conversation");
+        await app.type("label:Message", "Next draft");
+      } else if (scenario === "late project" || scenario === "late revoked") {
+        project = scenario === "late project";
+        const removed = project ? [] : paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+        await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+        await app.wait(150);
+        if (removed.length) {
+          paths.push(...removed);
+          await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+          await app.wait(150);
+        }
+      } else if (scenario === "late file" || scenario === "late removed file") {
+        app.onPick(() => [{ name: "note.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+        await app.press("label:Attach files");
+        await app.waitFor("note.txt");
+        if (scenario === "late removed file") {
+          await app.press("label:Remove note.txt");
+          expect(app.shows("note.txt")).toBe(false);
+        }
+      } else {
+        await app.type("label:Message", "Next draft");
+        await app.submit("label:Message");
+        if (scenario === "late same") await app.clear("label:Message");
+      }
+    } finally {
+      delay = false;
+      pending.resolve();
+    }
+  }
+  if (switching || scenario === "late project" || scenario === "late revoked") {
+    await app.wait(350);
+    expect(sends).toBe(1);
+    expect(app.shows(restore)).toBe(false);
+    expect(app.shows(remove)).toBe(false);
+    expect(app.value("label:Message")).toBe(switching ? "Next draft" : "");
+    if (scenario === "late revoked") await refreshWithoutDirectory();
+    if (switching) {
+      reopening = legacyHistory;
+      if (scenario === "late switch replaced") instance = "two";
+      await app.press("label:Open chat Release notes");
+      if (reopening) {
+        try {
+          await app.waitUntil(() => directory.hasStarted());
+          expect(app.shows(restore)).toBe(false);
+          expect(app.value("label:Message")).toBe("");
+        } finally { directory.resolve(); }
+        if (instance === "two") {
+          await app.wait(350);
+          expect(app.shows(restore)).toBe(false);
+          expect(app.shows(remove)).toBe(false);
+          expect(app.value("label:Message")).toBe("");
+          expect(sends).toBe(1);
+          return;
+        }
+      }
+      await app.waitFor(restore);
+      expect(app.shows(remove)).toBe(false);
+    } else return;
+  }
+  if (scenario === "remove") {
+    await app.wait(350);
+    expect(sends).toBe(0);
+    expect(app.shows(remove)).toBe(false);
+    expect(app.value("label:Message")).toBe("Unsent\nReview");
+    return;
+  }
+  if (scenario === "late success") {
+    await app.waitFor("Stop");
+    expect(sends).toBe(1);
+    expect(app.value("label:Message")).toBe("Next draft");
+    expect(app.shows(restore)).toBe(false);
+    return;
+  }
+  if (scenario.startsWith("unknown") || scenario === "missing") {
+    await app.waitFor("Check receipt");
+    expect(sends).toBe(1);
+    await app.type("label:Message", "Next draft");
+    await app.press("Check receipt");
+    await app.waitUntil(() => sends === 2);
+    const [first, second] = rpcParams(app, "chat.send");
+    expect(second).toEqual({ ...first, message: { workspace_feedback_recovery: first.message } });
+    if (scenario === "missing") {
+      try {
+        expect(app.enabled("label:Dismiss send notice")).toBe(false);
+        expect(app.enabled("Check receipt")).toBe(false);
+      } finally {
+        pending.resolve();
+      }
+      await app.waitUntil(() => app.enabled("Check receipt"));
+      await app.press("Check receipt");
+      await app.waitUntil(() => sends === 3);
+      expect(rpcParams(app, "chat.send")[2]).toEqual(second);
+    }
+    await app.waitFor("Check receipt", { state: "gone" });
+    if (scenario !== "unknown refused") {
+      expect(app.value("label:Message")).toBe("Next draft");
+      await app.press("Send");
+      await app.waitFor("Stop");
+      expect(sends).toBe(scenario === "missing" ? 4 : 3);
+      const next = rpcParams(app, "chat.send")[sends - 1];
+      expect(next.message).toBe("Next draft");
+      expect(next.idempotency_key === first.idempotency_key).toBe(false);
+      return;
+    }
+  }
+  if (late || scenario === "unknown refused") {
+    await app.waitFor(restore);
+    if (!switching && scenario !== "late reopen") await app.waitFor(scenario === "late legacy" ? unsupported : unavailable);
+    expect(app.shows(remove)).toBe(false);
+    const file = scenario === "late file";
+    const empty = scenario === "late same" || scenario === "late removed file" || switching || scenario === "late reopen";
+    expect(app.value("label:Message")).toBe(file || empty ? "" : "Next draft");
+    expect(app.enabled(restore)).toBe(empty);
+    if (file) {
+      expect(app.shows("note.txt")).toBe(true);
+      await app.press("label:Remove note.txt");
+    } else if (!empty) await app.clear("label:Message");
+    await app.press(restore);
+    await app.waitFor(remove);
+    expect(app.value("label:Message")).toBe("Unsent\nReview");
+    expect(app.shows(restore)).toBe(false);
+    expect(sends).toBe(scenario === "unknown refused" ? 2 : 1);
+    await app.press("Send");
+    await app.waitFor("Stop");
+    const calls = rpcParams(app, "chat.send");
+    expect(calls[sends - 1].message).toEqual(calls[0].message);
+    expect(calls[sends - 1].idempotency_key === calls[0].idempotency_key).toBe(false);
+    return;
+  }
+  await app.waitFor(scenario === "old server" ? "Invalid structured chat message" : scenario === "legacy" ? unsupported : scenario === "different code" ? legacy : unavailable);
+  expect(sends).toBe(scenario === "changed instance" || scenario === "revoked" || project ? 0 : 1);
+  expect(app.value("label:Message")).toBe("Unsent\nReview");
+  if (scenario.startsWith("reopen ")) {
+    await app.waitFor(remove);
+    await app.press("label:Start new conversation");
+    if (scenario !== "reopen same" && scenario !== "reopen revoked" && scenario !== "reopen pending file") instance = "two";
+    if (scenario === "reopen revoked") {
+      const removed = paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+      await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+      await app.wait(150);
+      paths.push(...removed);
+      await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+      await app.wait(150);
+    } else reopening = true;
+    const lists = rpcCalls(app, "workbench.list");
+    await app.press("label:Open chat Release notes");
+    try {
+      if (reopening) await app.waitUntil(() => directory.hasStarted());
+      else await app.wait(300);
+      expect(app.value("label:Message")).toBe("");
+      expect(app.shows(remove)).toBe(false);
+      expect(app.enabled("Send")).toBe(false);
+      expect(sends).toBe(1);
+      if (scenario === "reopen pending file") {
+        let limit = 0;
+        app.onPick(request => {
+          limit = request.limit;
+          return [{ name: "pending.txt", type: "text/plain", data: new Uint8Array([65]) }];
+        });
+        await app.press("label:Attach files");
+        await app.waitFor("label:Remove pending.txt");
+        expect(limit).toBe(10);
+      }
+      if (scenario === "reopen pending text") await app.type("label:Message", "Fresh");
+    } finally { directory.resolve(); }
+    await app.wait(250);
+    expect(rpcCalls(app, "workbench.list")).toBe(lists + (reopening ? 1 : 0));
+    await refreshWithoutDirectory();
+    if (scenario.startsWith("reopen pending ")) {
+      expect(app.shows(remove)).toBe(false);
+      expect(app.value("label:Message")).toBe(scenario === "reopen pending text" ? "Fresh" : "");
+      expect(app.shows("label:Remove pending.txt")).toBe(scenario === "reopen pending file");
+      return;
+    }
+    if (scenario === "reopen same") {
+      await app.waitFor(remove);
+      expect(app.value("label:Message")).toBe("Unsent\nReview");
+    } else {
+      expect(app.shows(remove)).toBe(false);
+      expect(app.value("label:Message")).toBe("");
+      if (scenario === "reopen queue") {
+        await app.press("Recover draft");
+        await app.waitFor("label:Remove queued.txt");
+        expect(app.value("label:Message")).toBe("Queued words");
+        expect(rpcCalls(app, "chat.queue.recovery.ack")).toBe(1);
+        return;
+      }
+      await app.type("label:Message", "Fresh");
+      if (scenario === "reopen capacity" || delayedRead) {
+        const count = scenario === "reopen capacity" ? 10 : 1;
+        app.onPick(() => Array.from({ length: count }, (_, index) => ({
+          name: `note-${index + 1}.txt`, type: "text/plain", data: new Uint8Array([65]),
+        })));
+        await app.press("label:Attach files");
+        await app.waitFor("label:Remove note-1.txt");
+        if (count === 10) {
+          await app.scroll("label:Remove note-1.txt", 800);
+          await app.waitFor("label:Remove note-10.txt");
+          return;
+        }
+        try {
+          await app.press("Send");
+          await app.waitUntil(() => pending.hasStarted());
+          await refreshWithoutDirectory();
+          if (scenario === "reopen removal") await app.press("label:Remove note-1.txt");
+        } finally { pending.resolve(); }
+        if (scenario === "reopen removal") {
+          await app.wait(300);
+          expect(sends).toBe(1);
+          expect(app.value("label:Message")).toBe("Fresh");
+          return;
+        }
+        await app.waitFor("Stop");
+        expect(rpcParams(app, "chat.send")[1].attachments).toEqual([{ name: "note-1.txt", mime_type: "text/plain", data: "QQ==" }]);
+      } else {
+        await app.press("Send");
+        await app.waitFor("Stop");
+      }
+      expect(rpcParams(app, "chat.send")[1].message).toBe("Fresh");
+      return;
+    }
+  }
+  await app.press("label:Remove Sheet · weekly · A1:B2 · v1");
+  expect(app.value("label:Message")).toBe("Unsent\nReview");
+});
+
+for (const action of ["switch", "close", "preedit", "late", "revision", "anchor", "endpoint", "instance", "denied", "end"]) test(`sheet selection returns to its resource · ${action}`, async () => {
+  const keys = ["weekly", "budget"].map(id => ({ session: "s-1", kind: "sheet", id }));
+  let changed = false, delay = false;
+  const pending = deferredReply<void>();
+  const app = await openChat(projectedChat(workspacePaths, {
+    "workbench.list": () => ({ session_instance: "one", keys }),
+    "workbench.get": async params => {
+      if (delay) await pending.wait();
+      const { key } = params as { key: { id: string } };
+      const invalid = (reason: string) => changed && key.id === "weekly" && action === reason;
+      return { session_instance: invalid("instance") ? "two" : "one", can_edit: !invalid("denied"),
+        document: { key, revision: invalid("revision") ? "2" : "1", body: { kind: "sheet",
+          rows: [invalid("anchor") ? "new" : "r", "r2"], columns: ["c", invalid("endpoint") ? "new" : "c2"], cells: { r: { c: key.id } } } } };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  async function open(id: string) {
+    await openChatView(app, "Sheets");
+    await app.press(id);
+    await app.waitFor("label:B 2");
+  }
+  await app.type("label:Message", "Unsent");
+  await open("weekly");
+  await app.compose("label:A 1", "");
+  await app.press("Extend selection");
+  await app.compose("label:B 2", "");
+  await app.waitFor("A1:B2");
+  await app.compose("label:Selection note", "核对合计");
+  await app.submit("label:Selection note");
+  expect(app.value("label:Selection note")).toBe("核对合计");
+  if (action === "preedit") await app.compose("label:Selection note", "zhong");
+  if (action === "late") {
+    delay = true;
+    await app.press("Return selection to chat");
+    await app.waitUntil(() => pending.hasStarted());
+    delay = false;
+  }
+  if (action === "end") await app.press("End selection");
+  if (action === "close" || action === "late") {
+    await app.press("label:Close workspace");
+    if (action === "late") { pending.resolve(); await app.wait(150); }
+  } else {
+    await open("budget");
+    expect(app.shows("A1:B2")).toBe(false);
+    expect(app.shows("label:Selection note")).toBe(false);
+  }
+  changed = true;
+  await open("weekly");
+  expect(app.value("label:Message")).toBe("Unsent");
+  expect(rpcParams(app, "workbench.apply")).toEqual([]);
+  expect(rpcParams(app, "chat.send")).toEqual([]);
+  if (["switch", "close", "preedit", "late"].includes(action)) {
+    expect(app.shows("A1:B2")).toBe(true);
+    expect(app.value("label:Selection note")).toBe("核对合计");
+    await app.press("Return selection to chat");
+    await app.waitFor("Sheet · weekly · A1:B2 · v1");
+    expect(app.value("label:Message")).toBe("Unsent\n核对合计");
+    expect(rpcParams(app, "chat.send")).toEqual([]);
+  } else {
+    expect(app.shows("End selection")).toBe(false);
+    if (app.shows("label:Selection note")) expect(app.value("label:Selection note")).toBe("");
+  }
+});
+
+for (const action of ["Bold", "Italic", "revoke", "grant", "read only", "no apply", "late failure"]) test(`sheet selection feedback and toolbar · ${action}`, async () => {
+  const key = { session: "s-1", kind: "sheet", id: "weekly" };
+  const unchanged = action === "read only" || action === "no apply";
+  const pending = deferredReply<void>();
+  let canEdit = action !== "grant" && action !== "read only", revision = "1", reads = 0, delay = false;
+  let ops: unknown;
+  const app = await openChat(projectedChat(workspacePaths, {
+    "workbench.list": () => ({ session_instance: "one", keys: [key] }),
+    "workbench.get": async () => {
+      ++reads;
+      if (delay) { await pending.wait(); throw new Error("Late read failure"); }
+      return { session_instance: "one", can_edit: canEdit, document: { key, revision,
+        body: { kind: "sheet", rows: ["r", "r2"], columns: ["c", "c2"], cells: { r: { c: "A" } } } } };
+    },
+    "workbench.apply": p => {
+      const { edit } = p as { edit: { request_id: string; ops: unknown } };
+      ops = edit.ops;
+      revision = "2";
+      return { key, revision, request_id: edit.request_id };
+    },
+  }, action === "no apply" ? [] : ["workbench.apply", "workbench.create"]), { platform: "web", width: 1320, reducedMotion: true });
+  async function openWeekly() {
+    await openChatView(app, "Sheets");
+    await app.press("weekly");
+    await app.waitFor("label:B 2");
+  }
+  await app.type("label:Message", "Unsent");
+  await openWeekly();
+  await app.compose("label:A 1", "");
+  const format = action === "Bold" || action === "Italic";
+  if (!format) {
+    await app.press("Extend selection");
+    await app.compose("label:B 2", "");
+    await app.waitFor("A1:B2");
+  }
+  await app.compose("label:Selection note", "Review");
+  await app.submit("label:Selection note");
+  const before = reads;
+  if (format) {
+    await app.press(action);
+    await app.waitFor("Saved v2");
+    expect(ops).toEqual([{ op: "set_style", row_id: "r", column_id: "c", style: { bold: action === "Bold", italic: action === "Italic" } }]);
+    await app.press("label:Close workspace");
+    await openWeekly();
+    expect(app.value("label:Selection note")).toBe("Review");
+  } else {
+    if (action === "grant" || action === "revoke") canEdit = !canEdit;
+    delay = action === "late failure";
+    await app.press("Return selection to chat");
+    if (delay) {
+      await app.waitUntil(() => pending.hasStarted());
+      await app.press("End selection");
+      await app.compose("label:Selection note", "New note");
+      await app.submit("label:Selection note");
+      delay = false;
+      pending.resolve();
+      await app.wait(150);
+      expect(app.shows("Read failed")).toBe(false);
+      expect(app.value("label:Selection note")).toBe("New note");
+    } else if (unchanged) {
+      await app.waitFor("Sheet · weekly · A1:B2 · v1");
+    } else {
+      await app.waitFor("This selection is no longer available. Select it again.");
+      expect(app.shows("label:Selection note")).toBe(false);
+      expect(app.shows("End selection")).toBe(false);
+      expect(app.shows("Read only")).toBe(!canEdit);
+    }
+    expect(reads).toBe(before + 1);
+  }
+  expect(app.value("label:Message")).toBe(unchanged ? "Unsent\nReview" : "Unsent");
+  expect(rpcCalls(app, "workbench.apply")).toBe(format ? 1 : 0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+for (const reply of ["success", "failure"]) test(`sheet selection ignores late ${reply} after undo`, async () => {
+  const key = { session: "s-1", kind: "sheet", id: "weekly" };
+  const pending = deferredReply<void>();
+  let revision = 1, reads = 0, delay = false;
+  const app = await openChat(projectedChat(workspacePaths, {
+    "workbench.list": () => ({ session_instance: "one", keys: [key] }),
+    "workbench.get": async () => {
+      ++reads;
+      const captured = String(revision);
+      if (delay) {
+        await pending.wait();
+        if (reply === "failure") throw new Error("Late read failure");
+      }
+      return { session_instance: "one", can_edit: true, document: { key, revision: captured,
+        body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: { r: { c: "A" } } } } };
+    },
+    "workbench.apply": p => {
+      const { edit } = p as { edit: { request_id: string } };
+      return { key, revision: String(++revision), request_id: edit.request_id };
+    },
+  }, ["workbench.apply", "workbench.create"]), { platform: "web", width: 1320, reducedMotion: true });
+  await app.type("label:Message", "Unsent");
+  await openChatView(app, "Sheets");
+  await app.press("weekly");
+  await app.waitFor("label:A 1");
+  await app.compose("label:A 1", "");
+  await app.compose("label:Selection note", "Review");
+  await app.submit("label:Selection note");
+  await app.press("Bold");
+  await app.waitFor("Saved v2");
+  delay = true;
+  await app.press("Return selection to chat");
+  await app.waitUntil(() => pending.hasStarted());
+  delay = false;
+  await app.press("Undo");
+  await app.waitFor("Saved v3");
+  const before = reads;
+  pending.resolve();
+  await app.waitUntil(() => app.enabled("Return selection to chat"));
+  expect(reads).toBe(before);
+  expect(app.shows("Read failed")).toBe(false);
+  expect(app.shows("Sheet changed. Refresh selection.")).toBe(false);
+  expect(app.value("label:Selection note")).toBe("Review");
+  expect(app.value("label:Message")).toBe("Unsent");
+  await app.press("Return selection to chat");
+  await app.waitFor("Sheet · weekly · A 1 · v3");
+  expect(reads).toBe(before + 1);
+  expect(app.value("label:Message")).toBe("Unsent\nReview");
+  expect(rpcCalls(app, "workbench.apply")).toBe(2);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("sheet selection keeps the linked sheet ID out of the label and sends only the edited note", async () => {
+  const key = { ...answerSheetKey, id: "answer-" + "0123456789abcdef".repeat(4) };
+  const app = await openChat(answerWorkspace({
+    "workbench.list": () => ({ session_instance: "one", sheets: [{ key, source: answerSource, factor: 3 }] }),
+    "workbench.get": () => ({ session_instance: "one", can_edit: true, document: { key, revision: "7",
+      body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: { r: { c: "private" } } } } }),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.press("Continue analysis");
+  await app.press("Open latest sheet");
+  await app.waitFor("label:A 1");
+  await app.compose("label:A 1", "");
+  await app.compose("label:Selection note", "计算");
+  await app.submit("label:Selection note");
+  expect(app.value("label:Selection note")).toBe("计算");
+  expect(rpcParams(app, "chat.send")).toEqual([]);
+  await app.press("Return selection to chat");
+  await app.waitFor("Sheet · 89abcdef · A 1 · v7");
+  expect(app.value("label:Message")).toBe("计算");
+  await app.type("label:Message", "合计");
+  await app.press("Send");
+  await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+  expect(rpcParams(app, "chat.send")[0].message).toEqual({ type: "workspace_feedback", text: "计算合计", selection: { version: 1,
+    items: [{ key, revision: "7", session_instance: "one", component: "grid", range: { type: "cells", rows: ["r"], columns: ["c"] } }] } });
+  expect(rpcParams(app, "workbench.apply")).toEqual([]);
+});
+
+
+test("sheet selection never interprets a pasted JSON string as attached evidence", async () => {
+  const app = await openChat(projectedChat(), { platform: "web", width: 1320, reducedMotion: true });
+  const text = JSON.stringify({ type: "workspace_feedback", text: "verbatim", selection: { version: 1, items: [] } });
+  await app.type("label:Message", text);
+  await app.press("Send");
+  await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+  expect(rpcParams(app, "chat.send")[0].message).toBe(text);
+  expect(rpcParams(app, "workbench.get")).toEqual([]);
+});
+
+type SheetRefreshOrder = "sequential" | "first" | "last";
+type InitialSheetGrant = "revoked" | "same" | "other project" | "other connection" | "invalid";
+
+async function openSheetGrantChat(handlers: ReturnType<typeof projectedChat>, width = 1320, dom = false) {
+  const gates = [deferredReply<void>(), deferredReply<void>(), deferredReply<void>()];
+  const returned = [false, false, false];
+  let initial: InitialSheetGrant | undefined;
+  let reads = 0, disk = OVERVIEW_LAYOUT;
+  const host = { ...handlers,
+    "aleph.connection": () => ({ ...handlers["aleph.connection"](), durable_layout_storage: true }),
+    "aleph.layout.read": () => disk,
+    "aleph.layout.write": ({ value }: { value: string }) => { disk = value; return null; },
+    "aleph.rpc": async (call: { method: string; params: unknown }) => {
+      const reply = await handlers["aleph.rpc"](call);
+      if (call.method !== "panel.capabilities.snapshot") return reply;
+      const snapshot = reply.result as { revision: number; declarations: { source_revision: number }[];
+        project_context: { project_id: string | null; generation: number } };
+      if (dom) snapshot.declarations.push({ ...COMMUNITY_TAB, source_revision: snapshot.revision });
+      if (!initial) return reply;
+      const index = reads++;
+      // A distinct tab in the saved layout proves which snapshot the shell committed.
+      const tab = `refresh${index}`;
+      const marker = { ...COMMUNITY_TAB, descriptor: { ...COMMUNITY_TAB.descriptor,
+        key: { ...COMMUNITY_TAB.descriptor.key, tab_id: tab }, entry: `./tabs/community.fixture/1.0.0/${tab}.js` } };
+      snapshot.declarations.push(marker);
+      // The delayed DOM poll can carry an older revision than the reload.
+      snapshot.revision += dom ? 2 - index : index + 1;
+      for (const row of snapshot.declarations) row.source_revision = snapshot.revision;
+      if (index === 0 && initial === "other project") snapshot.project_context = { project_id: "other", generation: 1 };
+      if (index === 0 && initial === "invalid") marker.source_revision++;
+      await gates[index].wait();
+      returned[index] = true;
+      return reply;
+    },
+  };
+  const app = await openChat(host, { platform: "web", width, height: 844, reducedMotion: true });
+  const change = () => app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  const release = async (index: number, committed: boolean) => {
+    gates[index].resolve();
+    await app.waitUntil(() => returned[index]);
+    if (committed) await app.waitUntil(() => disk.includes(`refresh${index}`));
+  };
+  async function refreshGrants(paths: string[][], order: SheetRefreshOrder = "sequential", grant: InitialSheetGrant = "revoked") {
+    initial = grant;
+    const [sheet] = grant === "same" ? [] : paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+    const first = change();
+    try {
+      await app.waitUntil(() => gates[0].hasStarted());
+      if (order === "sequential") {
+        await release(0, true);
+        await app.waitFor("id:chat-sheet-reference", { state: "gone" });
+      }
+      if (sheet) paths.push(sheet);
+      const second = grant === "other connection"
+        ? app.host.send("aleph.connection", { ...host["aleph.connection"](), subject: "a".repeat(32) })
+        : change();
+      await app.waitUntil(() => gates[1].hasStarted());
+      if (order === "first") await release(0, false);
+      await release(1, true);
+      if (grant === "other connection") {
+        // The restored Chat layout exposes sessions directly in the new connection's sidebar.
+        await app.waitFor("label:Open chat Release notes");
+        await app.press("label:Open chat Release notes");
+        await app.waitFor("id:chat-sheet-reference");
+      }
+      if (order === "last") await release(0, false);
+      await Promise.all([first, second]);
+      expect(reads).toBe(2);
+      expect(disk.includes("refresh0")).toBe(order === "sequential");
+    } finally {
+      initial = undefined;
+      for (const gate of gates) gate.resolve();
+    }
+  }
+  return { app, refreshGrants, change, release, gates, arm: () => { initial = "revoked"; },
+    readCount: () => reads, saved: (index: number) => disk.includes(`refresh${index}`) };
+}
+
+for (const [kind, view, field, width, boundary] of [
+  ["sheet", "Sheets", "A 1", 1320, "recreated"], ["document", "Documents", "Paragraph", 540, "recreated"],
+  ["sheet", "Sheets", "A 1", 1320, "same proposal"], ["sheet", "Sheets", "A 1", 1320, "hint"],
+  ["sheet", "Sheets", "A 1", 1320, "other proposal"], ["sheet", "Sheets", "A 1", 1320, "timeout"],
+  ["sheet", "Sheets", "A 1", 1320, "denied"], ["sheet", "Sheets", "A 1", 1320, "reopened"],
+  ["sheet", "Sheets", "A 1", 1320, "revoked"], ["document", "Documents", "Paragraph", 1320, "session changes"],
+] as const) test(`workspace recent ${kind} returns once then expires when ${boundary}`, async () => {
+  const keys = ["weekly", "budget"].map(id => ({ session: "s-1", kind, id }));
+  const proposal = boundary === "hint" || boundary === "same proposal" || boundary === "other proposal";
+  let instance = "one";
+  const paths = workspacePaths.slice();
+  let failure: { code: number; message: string } | undefined;
+  const handlers = projectedChat(paths, {
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes", message_count: 1 }, { key: "s-2", label: "Beta notes", message_count: 1 },
+    ], count: 2 }),
+    "chat.history": params => {
+      const { session_key } = params as { session_key: string };
+      return { session_key, active_run: proposal ? "run" : null, messages: [{ role: "assistant", content: session_key === "s-1" ? "Earlier answer" : "Beta answer" }] };
+    },
+    "workbench.list": () => ({ session_instance: instance, keys }),
+    "workbench.get": params => {
+      const { key } = params as { key: typeof keys[number] };
+      const text = instance === "one" ? key.id : "replacement";
+      const body = kind === "sheet" ? { kind, rows: ["r"], columns: ["c"], cells: { r: { c: text } } }
+        : { kind, blocks: [{ kind: "paragraph", id: "p", text }] };
+      return { session_instance: instance, can_edit: true, document: { key, revision: "1", body } };
+    },
+  });
+  const { app, refreshGrants } = await openSheetGrantChat({ ...handlers,
+    "aleph.rpc": async (call: { method: string; params: unknown }) => failure && call.method === "workbench.get"
+      ? { error: failure } : handlers["aleph.rpc"](call),
+  }, width);
+  const recent = (id: string) => `label:Workspace views >> label:${id} · ${view}`;
+  await app.type("label:Message", "草稿");
+  for (const { id } of keys) {
+    await openChatView(app, view);
+    await app.press(id);
+    await app.waitUntil(() => app.value(`label:${field}`) === id);
+  }
+  await app.press("Pin");
+  await app.waitFor("Unpin");
+  let reads = rpcCalls(app, "workbench.get");
+  for (const id of ["weekly", "budget", "weekly"]) {
+    await app.press("id:workspace-title");
+    await app.waitFor("label:Workspace views");
+    expect(app.count(recent("budget"))).toBe(1);
+    expect(app.count(recent("weekly"))).toBe(1);
+    expect(rpcCalls(app, "workbench.get")).toBe(reads);
+    await app.press(recent(id));
+    await app.waitUntil(() => app.value(`label:${field}`) === id);
+    expect(rpcCalls(app, "workbench.get")).toBe(++reads);
+  }
+  if (boundary === "reopened") {
+    await app.press("id:workspace-close");
+    instance = "two";
+    await app.press("label:Open workspace");
+    await app.waitUntil(() => app.value(`label:${field}`) === "replacement");
+    await app.press("id:workspace-title");
+    expect(rpcCalls(app, "workbench.get")).toBe(reads + 1);
+    expect(rpcParams(app, "workbench.get").at(-1)).toMatchObject({ key: keys[0] });
+  } else if (proposal) {
+    const id = boundary === "same proposal" ? "budget" : "third";
+    await app.press("Pin");
+    await app.host.send("aleph.event", { topic: "workbench.changed", data: {
+      session_key: "s-1", run_id: "run", kind, id, revision: "1",
+    } });
+    const hint = `Open Sheets · ${id}`;
+    await app.waitFor(hint);
+    instance = "two";
+    if (boundary === "hint") await app.press(hint);
+    else {
+      await app.press("id:workspace-title");
+      expect(app.count(recent("budget"))).toBe(1);
+      await app.press(recent("budget"));
+    }
+    await app.waitFor("Cannot open this resource");
+    expect(app.shows(hint)).toBe(false);
+    expect(app.shows(`label:${field}`)).toBe(false);
+    expect(rpcCalls(app, "workbench.get")).toBe(reads + 2);
+    await app.press("label:Open workspace");
+    expect(app.shows(recent("third"))).toBe(false);
+  } else if (boundary === "recreated" || boundary === "denied" || boundary === "timeout") {
+    if (boundary === "recreated") instance = "two";
+    else failure = boundary === "timeout" ? { code: -32099, message: "Timeout" } : { code: -32008, message: "Access denied" };
+    await app.press("id:workspace-title");
+    await app.press(recent("budget"));
+    await app.waitFor("Cannot open this resource");
+    expect(rpcCalls(app, "workbench.get")).toBe(reads + 1);
+    expect(app.shows(`label:${field}`)).toBe(boundary !== "recreated");
+    if (boundary !== "recreated") expect(app.value(`label:${field}`)).toBe("weekly");
+    await app.press(app.shows("label:Open workspace") ? "label:Open workspace" : "id:workspace-title");
+  } else {
+    await openChatView(app, "Files");
+    if (boundary === "session changes") {
+      await app.press("label:Open chat Beta notes");
+      await app.waitFor("Beta answer");
+    } else await refreshGrants(paths);
+    await app.press(app.shows("label:Open workspace") ? "label:Open workspace" : "id:workspace-title");
+    expect(rpcCalls(app, "workbench.get")).toBe(reads);
+  }
+  await app.waitFor("label:Workspace views");
+  expect(app.shows(recent("budget"))).toBe(boundary === "timeout");
+  expect(app.shows(recent("weekly"))).toBe(boundary === "denied" || boundary === "timeout" || boundary === "reopened");
+  await app.press("id:workspace-close");
+  await app.waitFor("label:Message");
+  expect(app.value("label:Message")).toBe(boundary === "session changes" ? "" : "草稿");
+  expect(rpcParams(app, "workbench.apply")).toEqual([]);
+  expect(rpcParams(app, "chat.send")).toEqual([]);
+});
+
+test("workspace recent limits old sheets while keeping distinguishable suffixes and full search labels", async () => {
+  const keys = Array.from({ length: workspacePaths.length + 1 }, (_, index) => ({
+    session: "s-1", kind: "sheet", id: `approved-sheet-from-answer-${String(index).padStart(10, "0")}`,
+  }));
+  const app = await openChat(projectedChat(workspacePaths, {
+    "workbench.list": () => ({ session_instance: "one", keys }),
+    "workbench.get": params => {
+      const { key } = params as { key: typeof keys[number] };
+      return { session_instance: "one", can_edit: true, document: { key, revision: "1",
+        body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: { r: { c: key.id } } } } };
+    },
+  }), { width: 1320, platform: "web", reducedMotion: true });
+  for (const { id } of keys) {
+    await openChatView(app, "Sheets");
+    await app.press(id);
+    await app.waitUntil(() => app.value("label:A 1") === id);
+  }
+  await app.press("id:workspace-title");
+  await app.type("label:Search workspace", "from-answer");
+  expect(app.shows(`label:Workspace views >> label:${keys[0].id} · Sheets`)).toBe(false);
+  for (const { id } of keys.slice(1)) {
+    expect(app.shows(`label:Workspace views >> label:${id} · Sheets`)).toBe(true);
+    expect(app.shows(`text:approved…${id.slice(-10)} · Sheets`)).toBe(true);
+  }
+  const pair = ["alpha", "bravo"].map(name => `approved-sheet-${name}-0000000001`);
+  keys.push(...pair.map(id => ({ session: "s-1", kind: "sheet", id })));
+  for (const id of pair) {
+    await app.press("id:workspace-close");
+    await openChatView(app, "Sheets");
+    await app.press(id);
+    await app.waitUntil(() => app.value("label:A 1") === id);
+    await app.press("id:workspace-title");
+  }
+  for (const id of pair) {
+    expect(app.shows(`text:${id} · Sheets`)).toBe(true);
+    expect(app.shows(`label:Workspace views >> label:${id} · Sheets`)).toBe(true);
+  }
+  await app.type("label:Search workspace", "bravo");
+  expect(app.shows(`label:Workspace views >> label:${pair[0]} · Sheets`)).toBe(false);
+  expect(app.shows(`label:Workspace views >> label:${pair[1]} · Sheets`)).toBe(true);
+});
+
+for (const [scenario, order, grant, historyOwner = "one"] of [
+  ["denied", undefined, undefined, "missing"], ["denied", undefined, undefined, "two"],
+  ["late auto", undefined, undefined, "missing"], ["late auto", undefined, undefined, "two"],
+  ["late revoke", undefined, undefined, "missing"], ["late revoke", undefined, undefined, "two"],
+  ["draft"], ["remounted"], ["receipt"], ["denied"], ["edited"], ["late revoke"], ["late auto"], ["changed", "last", "same"], ["unrelated", "last", "same"],
+  ["draft", "first"], ["draft", "last"], ["receipt", "first"], ["receipt", "last"],
+  ["draft", "last", "same"], ["remounted", "last", "same"],
+] as const) test(`sheet selection lifetime · ${scenario} ${order ?? "sequential"} ${grant ?? "revoked"}${historyOwner === "one" ? "" : ` history ${historyOwner}`}`, async () => {
+  const paths = workspacePaths.slice();
+  const keys = ["weekly", "monthly"].map(id => ({session: "s-1", kind: "sheet", id}));
+  const pending = deferredReply<void>();
+  let delay = false, revision = "1";
+  const late = scenario === "late revoke" || scenario === "late auto";
+  const denied = scenario === "denied" || scenario === "edited" || late;
+  const handlers = projectedChat(paths, {
+    ...(denied && { "chat.history": () => ({ session_key: "s-1", session_instance: historyOwner === "missing" ? undefined : historyOwner,
+      messages: [{ role: "assistant", content: "Earlier answer", message_id: "s-1:1" }], total: 1 }) }),
+    "workbench.list": () => ({ session_instance: "one", keys }),
+    "workbench.get": async params => {
+      const { key } = params as { key: typeof keys[number] };
+      if (delay && key.id === "monthly") await pending.wait();
+      return { session_instance: "one", can_edit: true, document: { key, revision: key.id === "weekly" ? revision : "1",
+        body: { kind: "sheet", rows: ["r1"], columns: ["c1"], cells: {} } } };
+    },
+  });
+  let sends = 0;
+  const { app, refreshGrants } = await openSheetGrantChat({ ...handlers, "aleph.rpc": async (call: { method: string; params: unknown }) => {
+    if (call.method === "chat.send" && ++sends === 1 && scenario === "receipt") return { error: { code: -32090, message: "disconnected" } };
+    if (call.method === "chat.send" && denied) {
+      await pending.wait();
+      return { error: { code: -32602, message: "Workspace selection unavailable or expired" } };
+    }
+    return handlers["aleph.rpc"](call);
+  } });
+  await app.type("label:Message", "Keep me");
+  const batch = scenario === "changed" || scenario === "unrelated";
+  for (const {id} of batch ? keys : keys.slice(0, 1)) {
+    await openChatView(app, "Sheets");
+    await app.press(id);
+    await app.waitFor("label:A 1");
+    await app.compose("label:A 1", "");
+    await app.type("label:Selection note", id);
+    await app.press("Return selection to chat");
+    await app.waitFor(`Sheet · ${id} · A 1 · v1`);
+  }
+  if (denied) {
+    const edited = scenario === "edited" || scenario === "late revoke";
+    await app.press("Send");
+    try {
+      await app.waitUntil(() => pending.hasStarted());
+      if (!late) await refreshGrants(paths);
+      if (edited) await app.type("label:Message", "New draft");
+    } finally { pending.resolve(); }
+    if (historyOwner === "two" || (historyOwner === "missing" && !late)) {
+      await app.waitFor("This selection is no longer available. Select it again.");
+      expect(app.value("label:Message")).toBe(edited ? "New draft" : "");
+      expect(app.shows("label:Restore failed draft")).toBe(false);
+      if (late) await refreshGrants(paths);
+      expect(app.shows("Sheet · weekly · A 1 · v1")).toBe(false);
+      expect(app.value("label:Message")).toBe(edited ? "New draft" : "");
+      expect(sends).toBe(1);
+      return;
+    }
+    if (late) {
+      if (edited) await app.waitFor("label:Restore failed draft");
+      else {
+        await app.waitUntil(() => app.value("label:Message") === "Keep me\nweekly");
+        expect(app.shows("Sheet · weekly · A 1 · v1")).toBe(true);
+      }
+      await refreshGrants(paths);
+    }
+    if (historyOwner === "missing") {
+      expect(app.shows("label:Restore failed draft")).toBe(false);
+      expect(app.shows("Sheet · weekly · A 1 · v1")).toBe(false);
+      expect(app.value("label:Message")).toBe(edited ? "New draft" : "");
+      expect(sends).toBe(1);
+      return;
+    }
+    await verifyDeniedSelection(app, edited, "Keep me\nweekly");
+    return;
+  }
+  if (batch) {
+    await refreshGrants(paths, order, grant);
+    delay = true;
+    const submitted = app.press("Send");
+    try {
+      await pending.started;
+      if (scenario === "changed") revision = "2";
+      for (const data of [{ session_key: "other", kind: "sheet", id: "weekly", revision: "2" },
+        { session_key: "s-1", kind: "document", id: "weekly", revision: "2" },
+        { session_key: "s-1", kind: "sheet", id: "weekly", revision },
+        { session_key: "s-1", kind: "sheet", id: "third", revision: "2" }]) {
+        await app.host.send("aleph.event", { topic: "workbench.changed", data });
+      }
+    } finally {
+      pending.resolve();
+      await submitted;
+    }
+    if (scenario === "unrelated") {
+      await app.waitFor("Stop");
+      expect(sends).toBe(1);
+      return;
+    }
+  } else {
+    if (scenario === "receipt") {
+      await app.press("Send");
+      await app.waitFor("Check receipt");
+    }
+    if (scenario === "remounted") await app.press("label:Settings");
+    await refreshGrants(paths, order, grant);
+    if (scenario === "remounted") {
+      await app.press("label:Settings");
+      await app.waitFor("Sheet · weekly · A 1 · v1");
+    }
+    if (scenario === "receipt") {
+      await app.waitFor("Check receipt", { state: "gone" });
+      expect(sends).toBe(1);
+      return;
+    }
+    await app.press("Send");
+    if (grant === "same") {
+      await app.waitFor("Stop");
+      expect(sends).toBe(1);
+      return;
+    }
+  }
+  await app.waitFor("This selection is no longer available. Select it again.");
+  expect(sends).toBe(0);
+  expect(app.value("label:Message")).toBe(batch ? "Keep me\nweekly\nmonthly" : "Keep me\nweekly");
+});
+
+for (const [width, order, grant] of [
+  [390, "sequential", "revoked"], [1320, "sequential", "revoked"], [1320, "first", "revoked"], [1320, "last", "revoked"],
+  [1320, "first", "same"], [1320, "last", "same"], [1320, "last", "other project"], [1320, "last", "invalid"],
+  [1320, "last", "other connection"],
+] as const) test(`history sheet reference stays on the submitted prompt · ${width} ${order} ${grant}`, async () => {
+  const paths = workspacePaths.slice();
+  const text = "Review the original figures";
+  const selection = { version: 1, items: [{ key: answerSheetKey, session_instance: "one", revision: "7", component: "grid",
+    range: { type: "cells", rows: ["private-row", "r2"], columns: ["c1", "c2"] } }] };
+  const { app, refreshGrants } = await openSheetGrantChat(answerWorkspace({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [
+      { role: "user", content: text, workspace_feedback: selection },
+      { role: "user", content: text },
+      { role: "assistant", content: "Earlier answer", workspace_feedback: selection },
+    ] }),
+  }, true, paths), width);
+  const note = "Sheet selection at send time · Ranges: 1 · Cells: 4";
+  await app.waitFor(note);
+  expect(app.count(`text:${note}`)).toBe(1);
+  expect(app.count(`text:${text}`)).toBe(2);
+  expect(app.shows("private-row")).toBe(false);
+  expect(app.layout("id:chat-sheet-reference")!.y).toBeLessThan(app.layout(`text:${text} >> nth=0`)!.y);
+  const reads = rpcParams(app, "chat.history").length;
+  await app.press("label:Copy message >> nth=0");
+  expect(app.clipboard()).toBe(text);
+  expect(rpcParams(app, "chat.history").length).toBe(reads);
+  await refreshGrants(paths, order, grant);
+  expect(app.count(`text:${text}`)).toBe(2);
+  if (grant === "other connection") expect(rpcParams(app, "chat.history").length).toBeGreaterThan(reads);
+  else expect(rpcParams(app, "chat.history").length).toBe(reads);
+  if (grant !== "revoked") {
+    await app.press("label:Copy message >> nth=0");
+    expect(app.shows(note)).toBe(true);
+    return;
+  }
+  await app.waitFor(note, { state: "gone" });
+  await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+  await app.waitFor(note);
+  expect(rpcParams(app, "chat.history").length).toBeGreaterThan(reads);
+  expect(rpcParams(app, "workbench.get")).toEqual([]);
+  expect(rpcParams(app, "chat.send")).toEqual([]);
+});
+
+const historySheetNote = "Sheet selection at send time · Ranges: 1 · Cells: 1";
+function historySheetFeedback(session: string) {
+  return { version: 1, items: [{ key: { ...answerSheetKey, session }, session_instance: "one", revision: "7",
+    component: "grid", range: { type: "cells", rows: ["r"], columns: ["c"] } }] };
+}
+
+async function openSheetRefreshHistory(paths: string[][], dom = false) {
+  const fixture = await openSheetGrantChat(answerWorkspace({
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [
+      { role: "user", content: "Review", workspace_feedback: historySheetFeedback("s-1") },
+      { role: "assistant", content: "Earlier answer" },
+    ] }),
+  }, true, paths), 1320, dom);
+  await fixture.app.waitFor(historySheetNote);
+  return fixture;
+}
+
+for (const overlap of [false, true]) for (const revoke of [false, true]) {
+  test(`sheet snapshot ownership · DOM ${overlap ? "reload" : "switch"} ${revoke ? "revoked" : "same"}`, async () => {
+    const paths = workspacePaths.slice();
+    const { app, change, gates, release, arm, readCount, saved } = await openSheetRefreshHistory(paths, true);
+    await openModuleTab(app, "Notes");
+    await app.waitFor("Loading Notes…");
+    arm();
+    const timer = overlap ? 1 : 0;
+    try {
+      // A single runner turn can dispatch both reads before waitUntil returns.
+      const removeSheet = () => revoke ? paths.splice(paths.findIndex(([id]) => id === "sheet"), 1) : [];
+      const removed = overlap ? gates[0].started.then(removeSheet) : Promise.resolve(removeSheet());
+      const reload = overlap ? change() : null;
+      await app.waitUntil(() => gates[timer].hasStarted());
+      expect(readCount()).toBe(timer + 1);
+      paths.push(...await removed);
+      if (overlap) {
+        await release(0, true);
+        await reload;
+      }
+      await openModuleTab(app, "Chat");
+      await app.waitFor(historySheetNote);
+      // Publishing the reload can start a new DOM poll before navigation completes.
+      const readsAfterSwitch = readCount();
+      const pages = rpcParams(app, "chat.history").length;
+      await release(timer, false);
+      if (revoke) await app.waitFor(historySheetNote, { state: "gone" });
+      await app.press("label:Copy message >> nth=0");
+      expect(app.shows(historySheetNote)).toBe(!revoke);
+      expect(rpcParams(app, "chat.history").length).toBe(pages);
+      expect(readCount()).toBe(readsAfterSwitch);
+      expect(saved(timer)).toBe(false);
+    } finally {
+      for (const gate of gates) gate.resolve();
+    }
+  });
+}
+
+for (const [mode, late] of [["same", 1], ["once", 1], ["twice", 1], ["twice", 0]] as const) {
+  test(`sheet snapshot ownership · three reloads ${mode} late ${late}`, async () => {
+    const paths = workspacePaths.slice();
+    const { app, change, gates, release, arm, readCount, saved } = await openSheetRefreshHistory(paths);
+    const pages = rpcParams(app, "chat.history").length;
+    arm();
+    const [sheet] = mode === "same" ? [] : paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+    try {
+      const first = change();
+      await app.waitUntil(() => gates[0].hasStarted());
+      if (sheet && mode === "once") paths.push(sheet);
+      const second = change();
+      await app.waitUntil(() => gates[1].hasStarted());
+      if (sheet && mode === "twice") paths.push(sheet);
+      const latest = change();
+      await app.waitUntil(() => gates[2].hasStarted());
+      await release(1 - late, false);
+      if (sheet) await app.waitFor(historySheetNote, { state: "gone" });
+      await release(2, true);
+      await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+      await app.waitUntil(() => rpcParams(app, "chat.history").length > pages);
+      await app.waitFor(historySheetNote);
+      await release(late, false);
+      await Promise.all([first, second, latest]);
+      await app.press("label:Copy message >> nth=0");
+      expect(app.shows(historySheetNote)).toBe(true);
+      expect(readCount()).toBe(3);
+      expect(saved(0) || saved(1)).toBe(false);
+    } finally {
+      for (const gate of gates) gate.resolve();
+    }
+  });
+}
+
+for (const scenario of ["same grant", "regranted", "delayed"]) test(`history sheet reference retains a prefix · ${scenario}`, async () => {
+  const paths = workspacePaths.slice();
+  const pending = deferredReply<void>();
+  let tail = 0;
+  const { app, refreshGrants } = await openSheetGrantChat(answerWorkspace({
+    "chat.history": async params => {
+      const before = (params as { scrollback?: { before?: string } }).scrollback?.before;
+      if (!before) tail++;
+      if (before && scenario === "delayed") await pending.wait();
+      const id = before ? "42" : "50";
+      return { session_key: "s-1", session_instance: "one",
+        messages: [{ message_id: id, timestamp: "t" + id, role: "user", content: before ? "Read old" : "Earlier answer",
+          ...(before ? { workspace_feedback: historySheetFeedback("s-1") } : {}) },
+          ...!before && tail > 1 ? [{ message_id: "51", timestamp: "t51", role: "assistant", content: "Newest read" }] : []],
+        scrollback: { requested_before: before ?? null, next_before: before ? null : "boundary", status: "ready" } };
+    },
+  }, true, paths));
+  const click = app.press("Load older messages");
+  try {
+    if (scenario === "delayed") await pending.started;
+    else { await click; await app.waitFor(historySheetNote); }
+    if (scenario !== "same grant") await refreshGrants(paths);
+    await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+    await app.waitFor("Newest read");
+  } finally {
+    pending.resolve();
+    await click;
+  }
+  await app.waitFor("Read old");
+  expect(app.shows(historySheetNote)).toBe(scenario === "same grant");
+  expect(rpcParams(app, "workbench.get")).toEqual([]);
+});
+
+for (const scenario of ["latest", "child", "same grant child"]) test(`history sheet reference binds the pending read · ${scenario}`, async () => {
+  const paths = workspacePaths.slice();
+  const pending = deferredReply<void>();
+  const child = { node_id: "c-1", parent_id: null, depth: 1, root_session: "s-1", task: "Review the output",
+    lifecycle: "completed", started_at_ms: 1, elapsed_ms: 1, tool_count: 0, child_session: "child-1" };
+  const session = scenario === "latest" ? "s-1" : child.child_session;
+  let reads = 0;
+  const { app, refreshGrants } = await openSheetGrantChat(answerWorkspace({
+    "subagent.tree": () => ({ nodes: [child] }),
+    "chat.history": async params => {
+      if ((params as { session_key: string }).session_key !== session || (++reads === 1 && scenario === "latest")) {
+        return { session_key: "s-1", session_instance: "one", messages: [{ role: "assistant", content: "Earlier answer" }] };
+      }
+      await pending.wait();
+      return { session_key: session, session_instance: "one", messages: [
+        { role: "user", content: "Read after pause", workspace_feedback: historySheetFeedback(session) }] };
+    },
+  }, true, paths));
+  const refresh = () => app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: session } });
+  if (scenario !== "latest") await app.press("label:Show subagents");
+  const read = scenario === "latest" ? refresh() : app.press(child.task);
+  try {
+    await pending.started;
+    if (scenario !== "same grant child") await refreshGrants(paths);
+  } finally {
+    pending.resolve();
+    await read;
+  }
+  await app.waitFor("Read after pause");
+  expect(app.shows(historySheetNote)).toBe(scenario === "same grant child");
+  await refresh();
+  await app.waitFor(historySheetNote);
+  expect(rpcParams(app, "workbench.get")).toEqual([]);
+});
+
+test("history sheet reference ignores a late reread after the same session key changes instance", async () => {
+  const late = deferredReply<void>();
+  let reads = 0;
+  const app = await openChat(answerWorkspace({
+    "chat.history": async () => {
+      const read = ++reads;
+      if (read === 2) await late.wait();
+      return { session_key: "s-1", session_instance: read > 2 ? "two" : "one", messages: [
+        { role: "user", content: "Review", workspace_feedback: { version: 1, items: [{ key: answerSheetKey,
+          session_instance: "one", revision: "7", component: "grid", range: { type: "cells", rows: ["r"], columns: ["c"] } }] } },
+        { role: "assistant", content: read > 2 ? "New conversation" : "Earlier answer" },
+      ] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  const note = "Sheet selection at send time · Ranges: 1 · Cells: 1";
+  await app.waitFor(note);
+  const refresh = () => app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+  const pending = refresh();
+  try {
+    await late.started;
+    await refresh();
+    await app.waitFor("New conversation");
+    expect(app.shows(note)).toBe(false);
+  } finally {
+    late.resolve();
+    await pending;
+  }
+  expect(app.shows("New conversation")).toBe(true);
+  expect(app.shows(note)).toBe(false);
+  expect(rpcParams(app, "workbench.get")).toEqual([]);
+});
+
+test("history sheet reference localizes a read-only note outside the selectable prompt", async () => {
+  const text = '{"type":"workspace_feedback","text":"原文"}';
+  const handlers = answerWorkspace({
+    "general_config.get": () => ({ language: "zh-CN" }),
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [
+      { role: "user", content: text, workspace_feedback: { version: 1, items: [{ key: answerSheetKey,
+        session_instance: "one", revision: "7", component: "grid", range: { type: "cells", rows: ["r"], columns: ["c"] } }] } },
+    ] }),
+  });
+  const app = await openPanel({ storage: {}, platform: "linux", width: 1200, height: 815, reducedMotion: true, host: { handlers } });
+  await app.press("label:打开聊天 Release notes");
+  const note = "发送时引用的表格选区 · 1 个区域 · 1 个单元格";
+  await app.waitFor(note);
+  expect(app.count(`id:chat-user-bubble >> text:${note}`)).toBe(0);
+  await app.drag(`text:${text}`, { x: 42, y: 0 });
+  await app.press("label:复制消息");
+  expect(app.clipboard()).toBe(text);
+  expect(rpcParams(app, "workbench.get")).toEqual([]);
+});
+
+const reviewPermissions = ["workbench.apply", "workbench.review", "workbench.create"];
+const reviewLabel = "Review code changes";
+function reviewTurn(run = "one", seq = 2, ready = true) {
+  const change = { path: "src/login.rs", kind: "modified", added: 1, removed: 1,
+    versions: { before: "a".repeat(64), after: "b".repeat(64) }, hunks: [{ old_start: 42, new_start: 42,
+      lines: [{ tag: "del", text: "let old = 41;" }, { tag: "add", text: `let new = ${seq + 40};` }] }] };
+  const owner = { session: "s-1", run, message: `s-1:${seq}`, call: "same" };
+  const messages = [
+    { role: "tool", run_id: run, message_id: owner.message, content: "raw_tool_hidden", tool_call: {
+      run_id: run, name: "file_edit", call_id: owner.call, status: "succeeded", delivery_missing: false, observed_through: 22,
+      ...(ready ? { request_row_id: owner.message, evidence_revision: String(seq + 1) } : {}),
+      presentation: { kind: "file_changes", changes: [change] } } },
+    { role: "assistant", content: "Earlier answer", message_id: `s-1:${seq + 4}`, run_id: run, source_seq: seq + 4 },
+  ];
+  return { change, owner, messages };
+}
+function reviewChat(messages: unknown[], answers: Answers = {}, permissions = reviewPermissions) {
+  return projectedChat(workspacePaths, {
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages, total: messages.length }),
+    "workbench.list": () => ({ session_instance: "one", keys: [] }), ...answers,
+  }, permissions.length ? [] : ["workbench.create"], permissions);
+}
+for (const scenario of ["legacy", "sheet only", "authorized"]) test(`workspace evidence one turn ${scenario}`, async () => {
+  const handlers = reviewChat(reviewTurn("one", 2, scenario !== "legacy").messages, {}, scenario === "sheet only" ? [] : reviewPermissions);
+  const app = await openChat(handlers, { width: 1320, height: 844, reducedMotion: true, platform: "web" });
+  expect(app.shows("raw_tool_hidden")).toBe(false);
+  expect(app.shows("let new = 42;")).toBe(false);
+  expect(rpcParams(app, "workbench.create")).toEqual([]);
+  expect(rpcParams(app, "chat.send")).toEqual([]);
+  expect(app.shows(reviewLabel)).toBe(scenario === "authorized");
+});
+
+type ReviewCreate = { session_instance: string; request_id: string; evidence: unknown[]; document: {
+  key: { kind: string; session: string; id: string }; revision: string; body: { references: { id: string }[]; inputs: Record<string, string> } } };
+for (const platform of ["macos", "web"] as const) test(`workspace evidence editor round trip ${platform}`, async () => {
+  const turn = reviewTurn(), permissions = reviewPermissions.slice();
+  let create!: ReviewCreate, revision = "1";
+  const app = await openChat(reviewChat(turn.messages, {
+    "workbench.create": p => {
+      create = p as ReviewCreate;
+      return { request_id: create.request_id, key: create.document.key, revision };
+    },
+    "workbench.get": () => {
+      const { key, body } = create.document;
+      const references = body.references.map(ref => ({ ...ref, available: true }));
+      return { session_instance: "one", can_edit: true, document: { key, revision, body: { ...body, references } },
+        sources: [{ ...body.references[0], owner: turn.owner, changes: [turn.change] }] };
+    },
+    "workbench.apply": p => {
+      const { edit } = p as { edit: { request_id: string } };
+      revision = "2";
+      create.document.body.inputs = { notes: "draft" };
+      return { request_id: edit.request_id, key: create.document.key, revision };
+    },
+  }, permissions), { platform, width: platform === "web" ? 390 : 1320, height: 844, reducedMotion: true });
+  await app.type("label:Message", "keep it");
+  await app.press(reviewLabel);
+  await app.waitFor("let new = 42;");
+  const { key, body } = create.document;
+  expect(create.session_instance).toBe("one");
+  expect(create.evidence).toEqual([turn.owner]);
+  expect(key).toMatchObject({ session: "s-1", kind: "surface" });
+  expect(create.document.revision).toBe("0");
+  expect(body).toMatchObject({ catalog_version: 2, complete: true, kind: "surface", surface_kind: "dashboard" });
+  expect(body.references).toEqual([{ id: body.references[0].id, key: { session: "s-1", kind: "evidence", id: "s-1:2" }, revision: "3" }]);
+  expect(JSON.stringify(create).includes("login.rs")).toBe(false);
+  expect(JSON.stringify(create).includes("let new")).toBe(false);
+  await app.type("label:Review notes", "draft");
+  await app.press("Save inputs and layout");
+  await app.waitUntil(() => rpcCalls(app, "workbench.get") >= 2);
+  expect(rpcParams(app, "workbench.apply")[0]).toMatchObject({ session_instance: "one", evidence: true,
+    edit: { key, base_revision: "1", ops: [{ op: "set_input", id: "notes", value: "draft" }] } });
+  await app.press(platform === "web" ? "label:Back to Chat" : "label:Close workspace");
+  expect(app.value("label:Message")).toBe("keep it");
+  await app.press(reviewLabel);
+  await app.waitFor("let new = 42;");
+  expect(app.value("label:Review notes")).toBe("draft");
+  expect(rpcCalls(app, "workbench.create")).toBe(1);
+  for (const read of rpcParams(app, "workbench.get")) expect(read).toEqual({ key, presentation: "editor", session_instance: "one", evidence: true });
+  permissions.pop();
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.waitFor("let new = 42;", { state: "gone" });
+  expect(app.shows(reviewLabel)).toBe(false);
+});
+
+test("workspace evidence keeps one request across rapid clicks, lost replies and revocation", async () => {
+  const first = deferredReply<void>(), late = deferredReply<void>(), permissions = reviewPermissions.slice();
+  let attempts = 0;
+  const app = await openChat(reviewChat(reviewTurn().messages, {
+    "workbench.receipt": () => null,
+    "workbench.create": async p => {
+      if (++attempts === 1) { await first.wait(); throw new Error("reply lost"); }
+      await late.wait();
+      const create = p as ReviewCreate;
+      return { key: create.document.key, request_id: create.request_id, revision: "1" };
+    },
+  }, permissions), { platform: "web", width: 1320, reducedMotion: true });
+  const click = app.press(reviewLabel);
+  await first.started;
+  await app.press(reviewLabel);
+  expect(attempts).toBe(1);
+  first.resolve();
+  await click;
+  await app.waitFor("Evidence unavailable. Check the original conversation.");
+  const retry = app.press(reviewLabel);
+  await late.started;
+  const writes = rpcParams(app, "workbench.create");
+  expect(writes).toHaveLength(2);
+  expect(writes[0]).toEqual(writes[1]);
+  permissions.pop();
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.waitFor(reviewLabel, { state: "gone" });
+  permissions.push("workbench.create");
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  expect(app.shows(reviewLabel)).toBe(false);
+  late.resolve();
+  await retry;
+  expect(rpcParams(app, "workbench.get")).toEqual([]);
+});
+
+test("workspace evidence groups roles by turn and ignores an earlier reply for the same file", async () => {
+  const a = reviewTurn(), b = reviewTurn("two", 12), hold = deferredReply<void>();
+  const check = { role: "tool", run_id: "two", message_id: "s-1:14", content: "", tool_call: {
+    name: "code_check", call_id: "verify", run_id: "two", request_row_id: "s-1:14", evidence_revision: "15",
+    status: "succeeded", delivery_missing: false, observed_through: 22, code_check: { truncated: false,
+      diagnostics: [{ file: "src/login.rs", line: 42, col: 11, severity: "error", message: "E0308" }],
+      execution: { kind: "test", process: { status: "not_run" }, output_truncated: false, drain_incomplete: false } } } };
+  let current!: ReviewCreate;
+  const app = await openChat(reviewChat([...a.messages, b.messages[0], check, b.messages[1]], {
+    "workbench.create": async p => {
+      const create = p as ReviewCreate;
+      if (!hold.hasStarted()) await hold.wait(); else current = create;
+      return { key: create.document.key, request_id: create.request_id, revision: "1" };
+    },
+    "workbench.get": () => {
+      const { key, body } = current.document;
+      const references = body.references.map(r => ({ ...r, available: true }));
+      return { session_instance: "one", can_edit: true, document: { key, revision: "1", body: { ...body, references } },
+        sources: [{ ...references[0], owner: b.owner, changes: [b.change] },
+          { ...references[1], owner: current.evidence[1], code_check: check.tool_call.code_check }] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  expect(app.count(reviewLabel)).toBe(2);
+  const click = app.press(`${reviewLabel} >> nth=0`);
+  await hold.started;
+  await app.press(`${reviewLabel} >> nth=1`);
+  await app.waitFor("let new = 52;");
+  expect(current.evidence).toEqual([b.owner, { session: "s-1", run: "two", message: "s-1:14", call: "verify" }]);
+  expect(app.shows("E0308")).toBe(true);
+  expect(app.shows("let new = 42;")).toBe(false);
+  expect(JSON.stringify(current).includes("E0308")).toBe(false);
+  hold.resolve();
+  await click;
+  expect(rpcParams(app, "workbench.get")).toHaveLength(1);
+  expect(app.shows("let new = 52;")).toBe(true);
+});
+
+test("workspace evidence recovers a committed request without recreating or taking focus from a draft", async () => {
+  const hold = deferredReply<void>();
+  let create!: ReviewCreate;
+  const app = await openChat(reviewChat(reviewTurn().messages, {
+    "workbench.create": async p => { create = p as ReviewCreate; await hold.wait(); throw new Error("lost"); },
+    "workbench.receipt": () => ({ key: create.document.key, request_id: create.request_id, revision: "1" }),
+    "workbench.get": () => new FixtureRefusal("denied", -32009),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  const click = app.press(reviewLabel);
+  try {
+    await hold.started;
+    await app.type("label:Message", "keep this draft");
+  } finally { hold.resolve(); await click; }
+  expect(app.shows("Evidence unavailable. Check the original conversation.")).toBe(false);
+  await app.compose("label:Message", "san");
+  expect(app.shows(reviewLabel)).toBe(false);
+  await app.compose("label:Message", "");
+  await app.press(reviewLabel);
+  await app.waitFor("Evidence unavailable. Check the original conversation.");
+  expect(app.value("label:Message")).toBe("keep this draft");
+  expect(rpcCalls(app, "workbench.create")).toBe(1);
+  expect(rpcParams(app, "workbench.receipt")).toEqual([{ key: create.document.key, request_id: create.request_id }]);
+  expect(rpcParams(app, "workbench.get")).toEqual([{ key: create.document.key, session_instance: "one", presentation: "editor", evidence: true }]);
+});
+
+test("workspace evidence remembers only the confirmed catalog key and refuses a replaced instance", async () => {
+  const turn = reviewTurn(), ordinary = { kind: "surface", session: "s-1", id: "review-other" };
+  let create!: ReviewCreate, replacement = false;
+  const app = await openChat(reviewChat(turn.messages, {
+    "workbench.list": () => ({ session_instance: "one", keys: [ordinary, create.document.key] }),
+    "workbench.create": p => {
+      create = p as ReviewCreate;
+      return { request_id: create.request_id, key: create.document.key, revision: "1" };
+    },
+    "workbench.get": p => {
+      const { key } = p as { key: typeof ordinary };
+      const evidence = key.id === create.document.key.id;
+      const body = create.document.body;
+      const references = evidence ? body.references.map(ref => ({ ...ref, available: true })) : [];
+      return { session_instance: replacement ? "two" : "one", can_edit: true,
+        document: { key, revision: "1", body: evidence ? { ...body, references } : { ...body, references,
+          components: [{ type: "text", id: "intro", text: "Plain catalog" }], layout: [{ id: "intro" }] } },
+        sources: evidence ? [{ ...body.references[0], owner: turn.owner, changes: [turn.change] }] : [] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.press(reviewLabel);
+  await app.waitFor("let new = 42;");
+  await app.press("Back to catalog");
+  await app.waitFor(ordinary.id);
+  await app.press(ordinary.id);
+  await app.waitFor("Plain catalog");
+  expect(rpcParams(app, "workbench.get").at(-1)).toEqual({ key: ordinary, presentation: "editor" });
+  await app.press("Back to catalog");
+  await app.waitFor(create.document.key.id);
+  await app.press(create.document.key.id);
+  await app.waitFor("let new = 42;");
+  expect(rpcParams(app, "workbench.get").at(-1)).toEqual({ key: create.document.key, presentation: "editor", session_instance: "one", evidence: true });
+  replacement = true;
+  await app.press("Reload");
+  await app.waitFor("Evidence unavailable. Check the original conversation.");
+  expect(app.shows("let new = 42;")).toBe(false);
+});
+
+
+for (const mode of ["same", "cached", "delayed", "fresh"]) test(`workspace evidence history page ${mode}`, async () => {
+  const permissions = reviewPermissions.slice(), pending = deferredReply<void>();
+  let tail = 0;
+  const app = await openChat(reviewChat([], {
+    "chat.history": async p => {
+      const before = (p as { scrollback?: { before: string } }).scrollback?.before;
+      if (!before) tail++;
+      if (before && mode === "delayed") await pending.wait();
+      const messages = before ? reviewTurn().messages.map(m => ({ ...m, content: m.role === "assistant" ? "Old confirmed review" : m.content })) :
+        [{ role: "assistant", message_id: "s-1:50", source_seq: 50, content: "Earlier answer" },
+          ...tail > 1 ? [{ role: "assistant", message_id: "s-1:51", source_seq: 51, content: "Newest read" }] : []];
+      return { session_key: "s-1", session_instance: "one", messages,
+        scrollback: { requested_before: before ?? null, next_before: before ? null : "boundary", status: "ready" } };
+    },
+  }, permissions), { platform: "web", width: 1320, reducedMotion: true });
+  const click = mode === "fresh" ? undefined : app.press("Load older messages");
+  try {
+    if (mode === "delayed") await pending.started;
+    else if (click) { await click; await app.waitFor(reviewLabel); }
+    if (mode !== "same") {
+      permissions.pop();
+      await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+      await app.waitFor(reviewLabel, { state: "gone" });
+      permissions.push("workbench.create");
+      await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+    }
+    await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+    await app.waitFor("Newest read");
+  } finally { pending.resolve(); await click; }
+  if (mode === "fresh") await app.press("Load older messages");
+  await app.waitFor("Old confirmed review");
+  expect(app.shows(reviewLabel)).toBe(mode === "same" || mode === "fresh");
+  expect(rpcCalls(app, "workbench.create")).toBe(0);
+});
+
+for (const mode of ["same", "replace", "refresh", "save"]) test(`workspace evidence history active ${mode}`, async () => {
+  const turn = reviewTurn(), pending = deferredReply<void>();
+  let create!: ReviewCreate, instance = "one", reads = 0;
+  const app = await openChat(reviewChat([], {
+    "workbench.list": () => ({ session_instance: instance, keys: [create.document.key] }),
+    "chat.history": () => ({ session_instance: instance, session_key: "s-1", messages: instance === "one" ? turn.messages :
+      [{ role: "assistant", content: "New conversation", message_id: "s-1:7", source_seq: 7 }], total: instance === "one" ? 2 : 1 }),
+    "workbench.create": p => {
+      create = p as ReviewCreate;
+      return { request_id: create.request_id, key: create.document.key, revision: "1" };
+    },
+    "workbench.get": async () => {
+      if (++reads === 2 && mode === "refresh") await pending.wait();
+      const { key, body } = create.document;
+      return { session_instance: "one", can_edit: true, document: { key, revision: "1", body: { ...body,
+        references: body.references.map(r => ({ ...r, available: true })) } },
+        sources: [{ ...body.references[0], owner: turn.owner, changes: [turn.change] }] };
+    },
+    "workbench.apply": async p => {
+      await pending.wait();
+      return { request_id: (p as { edit: { request_id: string } }).edit.request_id, key: create.document.key, revision: "2" };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.press(reviewLabel);
+  await app.waitFor("let new = 42;");
+  if (mode === "save") await app.type("label:Review notes", "draft");
+  const save = mode === "save" ? app.press("Save inputs and layout") : undefined;
+  try {
+    if (mode === "refresh") await app.host.send("aleph.event", { topic: "workbench.changed", data: {
+      session_key: "s-1", kind: "surface", id: create.document.key.id, revision: "1" } });
+    if (save || mode === "refresh") await pending.started;
+    if (mode !== "same") instance = "two";
+    await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+    await app.waitFor(mode === "same" ? "Earlier answer" : "New conversation");
+    if (mode !== "same") await app.waitFor("Evidence unavailable. Check the original conversation.");
+  } finally { pending.resolve(); await save; }
+  if (mode !== "same") {
+    await app.waitFor("let new = 42;", { state: "gone" });
+    expect(app.shows("Save inputs and layout")).toBe(false);
+  }
+  expect(app.shows("let new = 42;")).toBe(mode === "same");
+  if (mode === "replace") {
+    await app.press("Back to catalog");
+    await app.waitFor(create.document.key.id);
+    await app.press(create.document.key.id);
+    await app.waitFor("Cannot open this resource");
+    expect(app.shows("let new = 42;")).toBe(false);
+  }
+  expect(reads).toBe(mode === "refresh" ? 2 : 1);
+});
+
+for (const mode of ["same", "added", "revision", "confirmed", "unknown"]) test(`workspace evidence history retry ${mode}`, async () => {
+  const turn = reviewTurn();
+  let changed = false, original!: ReviewCreate;
+  const app = await openChat(reviewChat([], {
+    "chat.history": () => {
+      const messages = !changed ? turn.messages : mode === "revision" ? turn.messages.map(m => ({ ...m,
+        tool_call: m.tool_call ? { ...m.tool_call, observed_through: 23, evidence_revision: "4" } : undefined,
+        content: m.role === "assistant" ? "Added result" : m.content })) : [...turn.messages,
+        ...reviewTurn("one", 12).messages.map(m => ({ ...m, content: m.role === "assistant" ? "Added result" : m.content,
+          tool_call: m.tool_call ? { ...m.tool_call, call_id: "second" } : undefined }))];
+      return { session_instance: "one", session_key: "s-1", messages, total: messages.length };
+    },
+    "workbench.create": p => { original = p as ReviewCreate; throw new Error("lost"); },
+    "workbench.receipt": () => mode === "unknown" ? undefined : mode === "confirmed" ? { request_id: original.request_id, key: original.document.key, revision: "1" } : null,
+    "workbench.get": () => ({ session_instance: "one", document: { ...original.document, revision: "1" }, sources: [] }),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.press(reviewLabel);
+  await app.waitFor("Evidence unavailable. Check the original conversation.");
+  if (mode !== "same") {
+    changed = true;
+    await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+    await app.waitFor("Added result");
+  }
+  await app.press(reviewLabel);
+  await app.waitUntil(() => rpcCalls(app, "workbench.receipt") === 1);
+  expect(rpcParams(app, "workbench.receipt")[0]).toEqual({ key: original.document.key, request_id: original.request_id });
+  if (mode === "confirmed") {
+    await app.waitUntil(() => rpcCalls(app, "workbench.get") === 1);
+    expect(rpcParams(app, "workbench.get")[0]).toMatchObject({ key: original.document.key });
+  } else {
+    await app.waitFor("Evidence unavailable. Check the original conversation.");
+    if (changed && mode !== "unknown") {
+      await app.waitFor("The evidence changed. Review the latest results before creating a new workspace.");
+      await app.waitFor("Create with updated evidence");
+    }
+  }
+  expect(rpcCalls(app, "workbench.create")).toBe(changed ? 1 : 2);
+  if (mode === "added") {
+    await app.press("Create with updated evidence");
+    await app.waitUntil(() => rpcCalls(app, "workbench.create") === 2);
+    const [first, next] = rpcParams(app, "workbench.create") as ReviewCreate[];
+    expect(next.request_id === first.request_id).toBe(false);
+    expect(next.evidence).toHaveLength(2);
+  }
+});
+
+for (const mode of ["same", "other turn", "changed again"] as const) test(`workspace evidence confirmation ${mode}`, async () => {
+  const a = reviewTurn(), b = reviewTurn("two", 12);
+  let revision = 3;
+  const app = await openChat(reviewChat([], {
+    "chat.history": () => {
+      const messages = [...a.messages.map(m => ({ ...m, content: m.role === "assistant" ? "version " + revision : m.content,
+        tool_call: m.tool_call ? { ...m.tool_call, observed_through: revision + 20, evidence_revision: String(revision) } : undefined })), ...b.messages];
+      return { session_key: "s-1", session_instance: "one", messages, total: messages.length };
+    },
+    "workbench.create": () => { throw new Error("lost"); },
+    "workbench.receipt": () => null,
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  const changed = "Create with updated evidence";
+  const refresh = async () => {
+    revision++;
+    await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+    await app.waitFor("version " + revision);
+  };
+  await app.press(reviewLabel + " >> nth=0");
+  await app.waitFor("Evidence unavailable. Check the original conversation.");
+  await refresh();
+  await app.press(reviewLabel + " >> nth=0");
+  await app.waitFor(changed);
+  expect(rpcCalls(app, "workbench.create")).toBe(1);
+  if (mode === "other turn") {
+    await app.press(reviewLabel);
+    await app.waitUntil(() => rpcCalls(app, "workbench.create") === 2);
+    expect((rpcParams(app, "workbench.create")[1] as ReviewCreate).evidence).toEqual([b.owner]);
+    await app.waitFor(changed);
+  } else if (mode === "changed again") {
+    await refresh();
+    await app.press(changed);
+    await app.waitFor(changed);
+    expect(rpcCalls(app, "workbench.create")).toBe(1);
+  }
+  const count = rpcCalls(app, "workbench.create");
+  await app.press(changed);
+  await app.waitUntil(() => rpcCalls(app, "workbench.create") === count + 1);
+  const next = rpcParams(app, "workbench.create")[count] as ReviewCreate;
+  expect(next.evidence).toEqual([a.owner]);
+  expect(next.document.body.references[0]).toMatchObject({ revision: String(revision) });
+});
+
+async function verifyDeniedSelection(app: Awaited<ReturnType<typeof openChat>>, edited: boolean, text: string) {
+  const restore = "label:Restore failed draft";
+  if (edited) {
+    await app.waitFor(restore);
+    expect(app.value("label:Message")).toBe("New draft");
+    expect(app.enabled(restore)).toBe(false);
+    await app.clear("label:Message");
+    await app.press(restore);
+    await app.waitFor(restore, { state: "gone" });
+  }
+  await app.waitUntil(() => app.value("label:Message") === text);
+  expect(rpcCalls(app, "chat.send")).toBe(1);
+  await app.press("Send");
+  await app.waitUntil(() => rpcCalls(app, "chat.send") === 2);
+  const [failed, retried] = rpcParams(app, "chat.send");
+  expect(retried.message).toBe(text);
+  expect(retried.attachments).toBe(undefined);
+  expect(retried.idempotency_key === failed.idempotency_key).toBe(false);
+}
+
+async function openLineReview(width: number, scenario: string) {
+  const turn = reviewTurn(), permissions = reviewPermissions.slice(), pending = deferredReply<void>();
+  const { change, owner } = turn;
+  const second = reviewTurn("two", 12);
+  const messages = scenario === "two turns" ? [...turn.messages, ...second.messages] : turn.messages;
+  if (scenario === "missing") Reflect.deleteProperty(change, "versions");
+  if (scenario === "partial") change.added++;
+  if (scenario === "range" || scenario === "gap") {
+    const start = scenario === "gap" ? 44 : 43;
+    change.hunks.push({ old_start: start, new_start: start, lines: [{ tag: "ctx", text: "unchanged" }] });
+  }
+  let create!: ReviewCreate, reads = 0, sends = 0;
+  const paths = workspacePaths.slice(), history = { session_instance: "one" };
+  const reopen = deferredReply<void>();
+  let delayHistory = false;
+  const handlers = projectedChat(paths, {
+    "chat.history": async () => {
+      if (delayHistory) await reopen.wait();
+      return { session_key: "s-1", ...history, messages, total: messages.length };
+    },
+    "workbench.list": () => ({ session_instance: "one", keys: [] }),
+    "workbench.create": p => {
+      create = p as ReviewCreate;
+      return { request_id: create.request_id, key: create.document.key, revision: "1" };
+    },
+    "workbench.get": async () => {
+      const checking = ++reads > 1;
+      if (checking && ["late", "switch", "changed"].includes(scenario)) await pending.wait();
+      const { key, body } = create.document;
+      const references = body.references.map(ref => ({ ...ref, available: true }));
+      const other = scenario === "two turns" && (create.evidence[0] as typeof owner).run === "two";
+      const origin = other ? second : turn;
+      const source = { ...references[0], owner: checking && scenario === "other turn" ? { ...owner, run: "two" } : origin.owner,
+        changes: [checking && scenario === "version" ? { ...change, versions: { ...change.versions, after: "c".repeat(64) } } : origin.change] };
+      return { session_instance: checking && scenario === "instance" ? "two" : "one", can_edit: true,
+        document: { key, revision: checking && scenario === "revision" ? "2" : "1", body: { ...body, references } },
+        sources: scenario === "duplicate" ? [source, source] : [source] };
+    },
+  }, [], permissions);
+  const connection = handlers["aleph.connection"], rpc = handlers["aleph.rpc"];
+  const app = await openChat({ ...handlers,
+    "aleph.connection": () => ({ ...connection(), live_events: true, workspace_selection_v2: scenario !== "legacy" }),
+    "aleph.rpc": async (call: { method: string; params: unknown }) => {
+      if (call.method === "chat.send" && scenario === "unknown" && ++sends === 1) return { error: { code: -32090, message: "disconnected" } };
+      if (call.method === "chat.send" && (scenario === "unrelated revoke" || scenario === "denial")) {
+        await pending.wait();
+        return { error: { code: -32602, message: "Workspace selection unavailable or expired" } };
+      }
+      return rpc(call);
+    },
+  }, { platform: width === 390 ? "web" : "macos", width, reducedMotion: true });
+  if (scenario === "missing") await app.waitFor("Earlier answer");
+  else {
+    await app.press(scenario === "two turns" ? reviewLabel + " >> nth=0" : reviewLabel);
+    await app.waitFor(scenario === "duplicate" ? "Evidence unavailable. Check the original conversation." : "let new = 42;");
+  }
+  return { app, turn, create, permissions, paths, pending, history, delayReopen() { delayHistory = true; return reopen; } };
+}
+
+for (const width of [390, 1320]) for (const scenario of ["late revoke", "late auto", "same", "replaced", "retry same", "retry replaced", "retry manual", "user edit"]) {
+  test(`workspace evidence rejection order ${scenario} ${width}`, async () => {
+    const { app, permissions, pending, history, delayReopen } = await openLineReview(width, "denial");
+    const revoke = async () => {
+      permissions.splice(permissions.indexOf("workbench.create"), 1);
+      await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+      await app.wait(180);
+    };
+    await app.press("label:Select after line 42");
+    await app.press("Return selection to chat");
+    await app.waitFor("label:Message");
+    await app.type("label:Message", "Keep this");
+    await app.press("Send");
+    try {
+      await app.waitUntil(() => pending.hasStarted());
+      if (scenario === "late revoke" || scenario === "retry manual") await app.type("label:Message", "New draft");
+      else if (scenario !== "late auto") await revoke();
+    } finally { pending.resolve(); }
+    if (scenario === "late revoke" || scenario === "retry manual") {
+      await app.waitFor("label:Restore failed draft");
+      await revoke();
+      await verifyDeniedSelection(app, true, "Keep this");
+      if (scenario === "late revoke") return;
+    }
+    await app.waitUntil(() => app.value("label:Message") === "Keep this");
+    if (scenario === "late auto") {
+      await revoke();
+      expect(app.shows("label:Remove src/login.rs · After 42–42")).toBe(false);
+      await verifyDeniedSelection(app, false, "Keep this");
+      return;
+    }
+    const retry = scenario.startsWith("retry ");
+    if (retry && scenario !== "retry manual") {
+      await verifyDeniedSelection(app, false, "Keep this");
+      await app.waitUntil(() => app.value("label:Message") === "Keep this");
+    }
+    const same = scenario.endsWith("same");
+    if (scenario === "user edit") await app.type("label:Message", " edited");
+    await app.press("label:Start new conversation");
+    if (!same) history.session_instance = "two";
+    if (width === 390) await app.press("label:Back to sessions");
+    const reopen = delayReopen();
+    try {
+      await app.press("label:Open chat Release notes");
+      await app.waitUntil(() => reopen.hasStarted());
+      expect(app.value("label:Message")).toBe(scenario === "user edit" ? "Keep this edited" : "");
+      expect(app.shows("Send") && app.enabled("Send")).toBe(false);
+    } finally { reopen.resolve(); }
+    await app.waitFor("Earlier answer");
+    expect(app.value("label:Message")).toBe(same ? "Keep this" : scenario === "user edit" ? "Keep this edited" : "");
+    if (same) {
+      history.session_instance = "two";
+      await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+      await app.waitUntil(() => app.value("label:Message") === "");
+    }
+    if (scenario !== "user edit") {
+      expect(app.shows("Send") && app.enabled("Send")).toBe(false);
+      await app.submit("label:Message");
+    }
+    expect(rpcCalls(app, "chat.send")).toBe(retry ? 2 : 1);
+  });
+}
+
+for (const width of [390, 1320]) for (const scenario of ["denied", "edited", "switch", "replacement"]) {
+  test(`workspace evidence revoked during send ${scenario} ${width}`, async () => {
+    const { app, permissions, pending, history } = await openLineReview(width, "denial");
+    const switched = scenario === "switch" || scenario === "replacement";
+    await app.press("label:Select after line 42");
+    await app.press("Return selection to chat");
+    await app.waitFor("label:Message");
+    await app.type("label:Message", "Review this");
+    await app.press("Send");
+    try {
+      await app.waitUntil(() => pending.hasStarted());
+      permissions.splice(permissions.indexOf("workbench.create"), 1);
+      await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+      await app.wait(180);
+      if (switched) await app.press("label:Start new conversation");
+      if (scenario !== "denied") await app.type("label:Message", "New draft");
+    } finally { pending.resolve(); }
+    if (switched) {
+      await app.wait(350);
+      expect(app.value("label:Message")).toBe("New draft");
+      expect(app.shows("label:Restore failed draft")).toBe(false);
+      if (scenario === "replacement") history.session_instance = "two";
+      if (width === 390) await app.press("label:Back to sessions");
+      await app.press("label:Open chat Release notes");
+      await app.waitFor("Earlier answer");
+      expect(app.value("label:Message")).toBe("");
+      expect(app.shows("label:Restore failed draft")).toBe(scenario === "switch");
+      return;
+    }
+    await verifyDeniedSelection(app, scenario === "edited", "Review this");
+  });
+}
+
+test("workspace evidence distinguishes two turns in the composer", async () => {
+  const { app } = await openLineReview(1320, "two turns");
+  for (const index of [0, 1]) {
+    if (index) {
+      await app.press(reviewLabel + " >> nth=1");
+      await app.waitFor("let new = 52;");
+    }
+    await app.press("label:Select after line 42");
+    await app.press("Return selection to chat");
+    await app.waitFor("label:Message");
+  }
+  const remove = (seq: number) => `label:Remove src/login.rs · After 42–42 · #${seq} · bbbbbbbb`;
+  expect(app.shows(remove(2))).toBe(true);
+  await app.press(remove(12));
+  expect(app.shows(remove(12))).toBe(false);
+  expect(app.shows(remove(2))).toBe(true);
+});
+
+for (const width of [390, 1320]) for (const side of ["before", "after", "missing"] as const) {
+  test(`workspace evidence line ${side} ${width}`, async () => {
+    const { app, create, turn } = await openLineReview(width, side);
+    if (side === "missing") {
+      expect(app.shows(reviewLabel)).toBe(false);
+      expect(rpcCalls(app, "workbench.create")).toBe(0);
+      expect(app.shows("label:Select after line 42")).toBe(false);
+      expect(app.shows("label:Select before line 42")).toBe(false);
+      return;
+    }
+    await app.press(`label:Select ${side} line 42`);
+    await app.press("Return selection to chat");
+    await app.waitFor(`label:Remove src/login.rs · ${side === "before" ? "Before" : "After"} 42–42 · #2 · ${turn.change.versions[side].slice(0, 8)}`);
+    expect(rpcCalls(app, "chat.send")).toBe(0);
+    await app.type("label:Message", "Why this change?");
+    await app.press("Send");
+    await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+    expect(rpcParams(app, "chat.send")[0].message).toEqual({ type: "workspace_feedback", text: "Why this change?",
+      selection: { version: 2, items: [{ key: create.document.key, revision: "1", session_instance: "one", component: "diff",
+        range: { type: "lines", reference: create.document.body.references[0].id, owner: turn.owner, path: turn.change.path,
+          side, version: turn.change.versions[side], start: 42, end: 42 } }] } });
+    expect(rpcCalls(app, "workbench.apply")).toBe(0);
+  });
+}
+
+for (const scenario of ["range", "gap", "partial", "legacy", "duplicate", "other turn", "version", "instance", "revision", "remove", "revoked", "late", "unknown", "unrelated revoke", "switch", "changed", "preedit", "offline", "mixed", "regrant"]) {
+  test(`workspace evidence line protects draft · ${scenario}`, async () => {
+    const { app, permissions, paths, pending } = await openLineReview(1320, scenario);
+    if (["partial", "legacy", "duplicate"].includes(scenario)) {
+      expect(app.shows("label:Select after line 42")).toBe(false);
+      return;
+    }
+    if (scenario === "range" || scenario === "gap") {
+      expect(app.shows(`label:Select after line ${scenario === "gap" ? 44 : 43}`)).toBe(false);
+      await app.press("Show full diff");
+    }
+    await app.press("label:Select after line 42");
+    if (scenario === "gap") {
+      await app.press("label:Select after line 44");
+      expect(app.shows("Return selection to chat")).toBe(false);
+      await app.waitFor("This selection is no longer available. Select it again.");
+      return;
+    }
+    if (scenario === "range") await app.press("label:Select after line 43");
+    await app.press("Return selection to chat");
+    const remove = `label:Remove src/login.rs · After 42–${scenario === "range" ? 43 : 42} · #2 · bbbbbbbb`;
+    await app.waitFor(remove);
+    await app.type("label:Message", "Review this");
+    if (scenario === "offline") {
+      await app.host.send("aleph.connection", interruptedChat);
+      await app.wait(150);
+      expect(app.shows(remove)).toBe(false);
+      expect(rpcCalls(app, "chat.send")).toBe(0);
+      return;
+    }
+    if (scenario === "mixed") {
+      app.onPick(() => [{ name: "note.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+      await app.press("label:Attach files");
+      await app.waitFor("note.txt");
+      await app.press("Send");
+      await app.waitFor("Send diff selections on their own with a message. Your draft and attachments were kept.");
+      expect(app.shows(remove)).toBe(true);
+      expect(app.shows("note.txt")).toBe(true);
+      expect(app.value("label:Message")).toBe("Review this");
+      expect(rpcCalls(app, "chat.send")).toBe(0);
+      return;
+    }
+    if (scenario === "preedit") {
+      await app.compose("label:Message", "zhong");
+      await app.keyboard.press("Enter");
+      expect(rpcCalls(app, "chat.send")).toBe(0);
+      expect(app.shows(remove)).toBe(true);
+      return;
+    }
+    if (scenario === "remove") {
+      await app.press(remove);
+      expect(app.value("label:Message")).toBe("Review this");
+      expect(rpcCalls(app, "chat.send")).toBe(0);
+      return;
+    }
+    if (scenario === "revoked" || scenario === "regrant") {
+      permissions.splice(permissions.indexOf("workbench.create"), 1);
+      await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+      await app.wait(150);
+      if (scenario === "regrant") {
+        permissions.push("workbench.create");
+        await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+        await app.wait(150);
+      }
+    }
+    await app.press("Send");
+    if (["late", "switch", "changed", "unrelated revoke"].includes(scenario)) {
+      try {
+        await app.waitUntil(() => pending.hasStarted());
+        if (scenario === "late") await app.press(remove);
+        if (scenario === "switch") {
+          await app.press("label:Start new conversation");
+          await app.type("label:Message", "Next draft");
+        }
+        if (scenario === "changed") await app.host.send("aleph.event", { topic: "workbench.changed",
+          data: { session_key: "s-1", kind: "evidence", id: "s-1:2", revision: "4" } });
+        if (scenario === "unrelated revoke") {
+          paths.splice(paths.findIndex(([id]) => id === "sheet"), 1);
+          await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+          await app.wait(150);
+        }
+      } finally { pending.resolve(); }
+      await app.wait(250);
+      if (scenario === "switch") {
+        expect(app.value("label:Message")).toBe("Next draft");
+        expect(app.shows(remove)).toBe(false);
+        expect(rpcCalls(app, "chat.send")).toBe(0);
+        return;
+      }
+      if (scenario === "unrelated revoke") {
+        expect(app.shows(remove)).toBe(true);
+        expect(app.value("label:Message")).toBe("Review this");
+        return;
+      }
+    } else if (scenario === "range") {
+      await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+      const message = rpcParams(app, "chat.send")[0].message as { selection: { items: { range: { side: string; start: number; end: number } }[] } };
+      const range = message.selection.items[0].range;
+      expect([range.side, range.start, range.end]).toEqual(["after", 42, 43]);
+      return;
+    } else if (scenario === "unknown") {
+      await app.waitFor("Check receipt");
+      await app.press("Check receipt");
+      await app.waitUntil(() => rpcCalls(app, "chat.send") === 2);
+      const [first, second] = rpcParams(app, "chat.send");
+      expect(second).toEqual({ ...first, message: { workspace_feedback_recovery: first.message } });
+      return;
+    } else {
+      await app.waitFor("This selection is no longer available. Select it again.");
+      expect(app.shows(remove)).toBe(true);
+    }
+    expect(app.value("label:Message")).toBe("Review this");
+    expect(rpcCalls(app, "chat.send")).toBe(0);
+  });
+}
+
+function evidenceStudy() {
+  const study = researchSnapshot("7");
+  const row = { ...study.sources[0], private: false, digest: "a".repeat(64) };
+  return { ...study, selection_source_ids: ["s1", "second", "private"], sources: [row,
+    { ...row, id: "second", locator: "https://example.org/second", digest: "b".repeat(64) },
+    { ...row, id: "private", private: true }] };
+}
+
+async function evidencePanel(answers: Answers = {}, paths = workspacePaths, v4 = true) {
+  const handlers = projectedChat(paths, {
+    "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [{ role: "assistant", content: "Earlier answer" }], total: 1 }),
+    "research.list": () => ({ items: [researchSnapshot("7")] }),
+    "research.get": evidenceStudy, ...answers,
+  });
+  const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...handlers["aleph.connection"](), live_events: true, workspace_selection_v4: v4 }) },
+    { width: 1320, reducedMotion: true });
+  await app.type("label:Message", "Keep research");
+  await openChatView(app, "Research");
+  await app.press("Compare runtimes");
+  await app.waitFor("Which is faster?");
+  await app.press("label:Research sections >> Sources");
+  await app.waitFor("label:Filter sources");
+  return app;
+}
+
+const secondEvidence = "label:Return evidence to chat · 2";
+
+test("Research evidence returns the filtered second source and expired recovery cannot send after regrant", async () => {
+  const paths = workspacePaths.slice();
+  let sends = 0;
+  const app = await evidencePanel({ "chat.send": () => ++sends === 1 ? new FixtureRefusal("Workspace selection unavailable or expired", -32602) : { run_id: "sent" } }, paths);
+  expect(app.shows("label:Compare runtimes")).toBe(true);
+  expect(app.shows("label:Return evidence to chat · 1")).toBe(true);
+  expect(app.shows("label:Return evidence to chat · 3")).toBe(false);
+  await app.setViewport(390, 844);
+  await app.type("label:Filter sources", "second");
+  expect(app.shows("label:Return evidence to chat · 1")).toBe(false);
+  await app.press(secondEvidence);
+  await app.waitFor("Research source 2 · Revision 7");
+  expect(app.value("label:Message")).toBe("Keep research");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  await app.press("Send");
+  await app.waitUntil(() => rpcCalls(app, "chat.send") === 1 && app.value("label:Message") === "Keep research");
+  expect(rpcParams(app, "chat.send")[0].message).toEqual({ type: "workspace_feedback", text: "Keep research",
+    selection: { version: 4, items: [{ key: { kind: "research", session: "s-1", id: "study" }, revision: "7",
+      session_instance: "one", component: "evidence", range: { type: "evidence", source_id: "second", run_id: "r-1", digest: "b".repeat(64) } }] } });
+  const [row] = paths.splice(paths.findIndex(row => row[0] === "research"), 1);
+  for (const restore of [false, true]) {
+    if (restore) paths.push(row);
+    await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+    await app.wait(220);
+  }
+  const reads = rpcCalls(app, "research.get");
+  await app.press("Send");
+  await app.wait(200);
+  expect(rpcCalls(app, "chat.send")).toBe(1);
+  expect(rpcCalls(app, "research.get")).toBe(reads);
+  expect(app.shows("This selection is no longer available. Select it again.")).toBe(true);
+  expect(app.value("label:Message")).toBe("Keep research");
+  await app.press("label:Remove This selection is no longer available. Select it again.");
+  await app.press("Send");
+  await app.waitUntil(() => rpcCalls(app, "chat.send") === 2);
+  expect(rpcParams(app, "chat.send")[1].message).toBe("Keep research");
+});
+
+test("Research evidence requires v4 and never uses the study id as a title", async () => {
+  const app = await evidencePanel({}, workspacePaths, false);
+  expect(app.shows(secondEvidence)).toBe(false);
+  expect(app.shows("study")).toBe(false);
+  expect(app.shows("label:Research")).toBe(true);
+});
+
+test("Research evidence refreshes session privacy and discards a delayed return", async () => {
+  const quote = deferredReply<void>(), refresh = deferredReply<void>();
+  let reads = 0;
+  const app = await evidencePanel({ "research.get": async () => {
+    const read = ++reads;
+    if (read === 2) await quote.wait();
+    if (read === 3) await refresh.wait();
+    return read < 3 ? evidenceStudy() : { ...evidenceStudy(), selection_source_ids: [] };
+  } });
+  try {
+    await app.press(secondEvidence);
+    await app.waitUntil(() => quote.hasStarted());
+    await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "other", revision: "1" } });
+    await app.waitUntil(() => refresh.hasStarted());
+    expect(app.shows(secondEvidence)).toBe(false);
+    expect(app.shows("label:Compare runtimes")).toBe(false);
+    expect(app.shows("label:Research")).toBe(true);
+    quote.resolve();
+    await app.wait(100);
+    expect(app.shows("Research source 2 · Revision 7")).toBe(false);
+  } finally { quote.resolve(); refresh.resolve(); }
+  await app.wait(120);
+  expect(app.shows(secondEvidence)).toBe(false);
+  expect(app.shows("label:Filter sources")).toBe(true);
+  expect(app.value("label:Message")).toBe("Keep research");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("Research evidence survives an unmarked update after the same revision notification", async () => {
+  const update = deferredReply<void>();
+  let revision = "7";
+  const app = await evidencePanel({
+    "research.get": () => ({ ...evidenceStudy(), revision }),
+    "research.update": async () => { await update.wait(); return { ...evidenceStudy(), revision, selection_source_ids: undefined }; },
+  });
+  try {
+    await app.press("Pause research");
+    await app.waitUntil(() => update.hasStarted());
+    revision = "8";
+    await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "study", revision } });
+    await app.waitFor("Revision 8");
+  } finally { update.resolve(); }
+  await app.waitFor(secondEvidence);
+  await app.press(secondEvidence);
+  await app.waitFor("Research source 2 · Revision 8");
+});
+
+test("Research evidence uses only get authorization after an update without a notification", async () => {
+  let updated = false;
+  const app = await evidencePanel({
+    "research.get": () => updated ? { ...evidenceStudy(), revision: "8", selection_source_ids: ["s1"] } : evidenceStudy(),
+    "research.update": () => { updated = true; return { ...evidenceStudy(), revision: "8" }; },
+  });
+  expect(app.shows(secondEvidence)).toBe(true);
+  await app.press("Pause research");
+  await app.waitFor("Revision 8");
+  await app.waitFor("label:Return evidence to chat · 1");
+  expect(app.shows(secondEvidence)).toBe(false);
+  expect(rpcCalls(app, "research.get")).toBe(2);
+});
+
+test("Research evidence recovers a saved source after a sibling refresh fails during update", async () => {
+  const update = deferredReply<void>();
+  let reads = 0;
+  const app = await evidencePanel({
+    "research.get": () => {
+      if (++reads === 2) return new FixtureRefusal("Permission denied");
+      return reads === 1 ? evidenceStudy() : { ...evidenceStudy(), revision: "8", selection_source_ids: ["s1"] };
+    },
+    "research.update": async () => { await update.wait(); return { ...evidenceStudy(), revision: "8" }; },
+  });
+  await app.press("label:Research sections >> Questions");
+  await app.type("label:New question", "Keep this open question");
+  await app.press("label:Research sections >> Sources");
+  await app.type("label:Source location", "file:new");
+  try {
+    await app.press("Add source");
+    await app.waitUntil(() => update.hasStarted());
+    await app.host.send("aleph.event", { topic: "research.changed", data: { session_key: "s-1", study_id: "other", revision: "1" } });
+    await app.waitFor("Permission denied");
+    expect(app.shows(secondEvidence)).toBe(false);
+  } finally { update.resolve(); }
+  await app.waitFor("Revision 8");
+  if (!app.shows("label:Filter sources")) await app.press("label:Research sections >> Sources");
+  await app.waitFor("label:Return evidence to chat · 1");
+  expect(app.shows(secondEvidence)).toBe(false);
+  expect(app.value("label:Source location")).toBe("");
+  await app.wait(200);
+  expect(rpcCalls(app, "research.get")).toBe(3);
+  expect(rpcCalls(app, "research.update")).toBe(1);
+  await app.press("Research history");
+  await app.press("Compare runtimes");
+  await app.waitFor("label:Filter sources");
+  expect(app.value("label:Source location")).toBe("");
+  await app.press("label:Research sections >> Questions");
+  expect(app.value("label:New question")).toBe("Keep this open question");
+  expect(app.value("label:Message")).toBe("Keep research");
+  expect(rpcCalls(app, "research.get")).toBe(4);
+});
+
+test("Research evidence discards a pending return after filtering out and remounting its card", async () => {
+  const quote = deferredReply<void>();
+  let reads = 0;
+  const app = await evidencePanel({ "research.get": async () => {
+    if (++reads === 2) await quote.wait();
+    return evidenceStudy();
+  } });
+  try {
+    await app.press(secondEvidence);
+    await app.waitUntil(() => quote.hasStarted());
+    await app.type("label:Filter sources", "file:times");
+    expect(app.shows(secondEvidence)).toBe(false);
+    await app.clear("label:Filter sources");
+    await app.waitFor(secondEvidence);
+  } finally { quote.resolve(); }
+  await app.wait(250);
+  expect(app.shows("Research source 2 · Revision 7")).toBe(false);
+  expect(app.value("label:Message")).toBe("Keep research");
+  expect(rpcCalls(app, "research.get")).toBe(2);
+  await app.press(secondEvidence);
+  await app.waitFor("Research source 2 · Revision 7");
+  expect(rpcCalls(app, "research.get")).toBe(3);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+function applicationChat(enabled: boolean, answers: Answers = {}, paths = workspacePaths) {
+  const host = projectedChat(paths, {
+    "workbench.list": () => ({ session_instance: "one", keys: [{ session: "s-1", kind: "surface", id: "existing-form" }] }),
+    ...answers,
+  });
+  return { ...host, "aleph.connection": () => ({ ...host["aleph.connection"](), live_events: true, workspace_apps_v1: enabled }) };
+}
+
+for (const width of [390, 1320]) test(`catalog application exact history and return at ${width}`, async () => {
+  const key = { session: "s-1", kind: "application", id: "loan" };
+  const row = (revision: string) => ({ key, revision, summary: `Loan summary ${revision}`, runnable: false, reason: "remote_read_only" });
+  const app = await openChat(applicationChat(true, {
+    "workbench.application": params => {
+      const { action, revision } = params as { action: string; revision?: string };
+      return { session_instance: "one", items: action === "versions" ? [row("2"), row("1")] : [row(revision ?? "2")] };
+    },
+  }), { platform: "web", width, reducedMotion: true });
+  const reads = () => rpcParams(app, "workbench.application");
+  await openChatView(app, "Forms");
+  await app.waitFor("existing-form");
+  expect(reads()).toEqual([]);
+  await app.press("Simulated applications");
+  await app.waitFor("Read-only on remote connections");
+  await app.press("View loan");
+  await app.press("Version history");
+  await app.press("View version 1");
+  await app.waitFor("Loan summary 1");
+  expect(app.shows("Loan summary 2")).toBe(false);
+  const change = (kind: string, session_instance: string) => app.host.send("aleph.event", { topic: "workbench.changed", data: { kind, session_key: "s-1", session_instance } });
+  await change("design_review", "one");
+  await change("application", "");
+  expect(reads()).toHaveLength(4);
+  await change("application", "one");
+  await app.waitFor("Loan summary 1");
+  expect(reads().slice(3)).toEqual(Array(2).fill({ session: "s-1", instance: "one", action: "summary", key, revision: "1" }));
+  await app.press("label:Back to applications");
+  await app.waitFor("View loan");
+  expect(app.shows("label:Back to applications")).toBe(false);
+  await app.press("Back to catalog");
+  await app.waitFor("existing-form");
+  expect(rpcParams(app, "workbench.list")).toHaveLength(1);
+  await app.setLocaleSettings({ languages: ["zh-CN"] });
+  await app.waitFor("模拟应用");
+  await app.press("模拟应用");
+  await app.waitFor("Loan summary 2");
+  await app.press("查看 loan");
+  await app.waitFor("版本历史");
+  if (width === 390) expect(app.shows("label:返回对话")).toBe(true);
+  await app.press("label:返回应用列表");
+  await app.waitFor("查看 loan");
+  await app.press("返回目录");
+  await app.waitFor("existing-form");
+});
+
+test("catalog application stays absent on old connections", async () => {
+  const app = await openChat(applicationChat(false), { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Forms");
+  await app.waitFor("existing-form");
+  expect(app.shows("Simulated applications")).toBe(false);
+  expect(rpcParams(app, "workbench.application")).toEqual([]);
+});
+
+for (const leave of ["connection", "close", "catalog"]) test(`catalog application rejects delayed reads after ${leave}`, async () => {
+  const gate = deferredReply<void>();
+  const key = { session: "s-1", kind: "application", id: "loan" };
+  let reads = 0;
+  const host = applicationChat(true, {
+    "workbench.application": async () => {
+      const count = ++reads;
+      if (count === 2) await gate.wait();
+      return { session_instance: "one", items: [{ key, revision: "2", summary: `private ${count}`, runnable: false, reason: "runtime_unavailable" }] };
+    },
+  });
+  const app = await openChat(host, { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Forms");
+  await app.press("Simulated applications");
+  await app.waitFor("private 1");
+  await app.waitFor("Read-only · Runtime unavailable");
+  const change = () => app.host.send("aleph.event", { topic: "workbench.changed", data: { kind: "application", session_key: "s-1", session_instance: "one" } });
+  await change();
+  await app.waitUntil(gate.hasStarted);
+  expect(app.shows("private 1")).toBe(false);
+  if (leave === "connection") await app.host.send("aleph.connection", { ...host["aleph.connection"](), workspace_apps_v1: false });
+  else await app.press(leave === "close" ? "id:workspace-close" : "Back to catalog");
+  gate.resolve();
+  await change();
+  expect(app.shows("private 2")).toBe(false);
+  expect(reads).toBe(2);
+  if (leave === "catalog") {
+    await app.press("Simulated applications");
+    await app.waitFor("private 3");
+  } else expect(app.shows("Simulated applications")).toBe(false);
+});
+
+test("catalog application accepts history instance only when list agrees or omits it", async () => {
+  let mismatch = true;
+  const app = await openChat(applicationChat(true, {
+    "chat.history": () => ({ session_key: "s-1", session_instance: "new", messages: [{ role: "assistant", content: "Earlier answer" }], total: 1 }),
+    "workbench.list": () => ({ keys: [{ session: "s-1", kind: "surface", id: mismatch ? "old-form" : "new-form" }], session_instance: mismatch ? "old" : undefined }),
+    "workbench.application": () => ({ session_instance: "new", items: [] }),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Forms");
+  await app.waitFor("Refresh catalog");
+  expect(app.shows("Simulated applications")).toBe(false);
+  expect(app.shows("old-form")).toBe(false);
+  mismatch = false;
+  await app.press("Refresh catalog");
+  await app.waitFor("new-form");
+  await app.press("Simulated applications");
+  await app.waitFor("No applications available");
+  expect(rpcParams(app, "workbench.application")).toEqual([{ action: "summary", session: "s-1", instance: "new" }]);
+});
+
+test("catalog application loses access when Forms is revoked", async () => {
+  const paths = [...workspacePaths];
+  const host = applicationChat(true, {
+    "workbench.application": () => ({ session_instance: "one", items: [{ key: { session: "s-1", kind: "application", id: "a" },
+      revision: "1", summary: "protected summary", runnable: true }] }),
+  }, paths);
+  const { app, arm, change, release } = await openSheetGrantChat(host);
+  await openChatView(app, "Forms");
+  await app.press("Simulated applications");
+  await app.waitFor("protected summary");
+  await app.waitFor("Read-only summary");
+  paths.splice(paths.findIndex(([id]) => id === "catalog"), 1);
+  arm();
+  const changed = change();
+  await release(0, true);
+  await changed;
+  await app.waitFor("protected summary", { state: "gone" });
+  expect(app.shows("Simulated applications")).toBe(false);
+  expect(rpcParams(app, "workbench.application")).toHaveLength(1);
+});
+
+async function applicationRace() {
+  const history = deferredReply<void>(), directory = deferredReply<void>(), summary = deferredReply<void>();
+  let instance = "one", reads = 0, pendingHistory = false, pendingDirectory = false;
+  const app = await openChat(applicationChat(true, {
+    "chat.history": async () => {
+      if (pendingHistory) await history.wait();
+      return { session_key: "s-1", session_instance: instance, messages: [{ role: "assistant", content: "Earlier answer" }], total: 1 };
+    },
+    "workbench.list": async () => {
+      if (pendingDirectory) await directory.wait();
+      return { session_instance: instance, keys: [{ session: "s-1", kind: "surface", id: `form-${instance}` }] };
+    },
+    "workbench.application": async params => {
+      const count = ++reads, owner = (params as { instance: string }).instance;
+      if (count === 2) await summary.wait();
+      return { session_instance: owner, items: [{ key: { session: "s-1", kind: "application", id: "loan" },
+        revision: "1", summary: `summary-${owner}-${count}`, runnable: true }] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  const change = (session_instance = instance) => app.host.send("aleph.event", { topic: "workbench.changed",
+    data: { kind: "application", session_key: "s-1", session_instance } });
+  const rebuild = () => {
+    instance = "two";
+    pendingHistory = pendingDirectory = true;
+    return app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: "s-1" } });
+  };
+  await openChatView(app, "Forms");
+  await app.waitFor("form-one");
+  return { app, history, directory, summary, change, rebuild, reads: () => reads };
+}
+
+for (const scenario of ["rebuild", "background", "overlap"]) test(`catalog application pending summary during ${scenario}`, async () => {
+  const { app, history, directory, summary, change, rebuild, reads } = await applicationRace();
+  await app.press("Simulated applications");
+  await app.waitFor("summary-one-1");
+  await change();
+  await app.waitUntil(summary.hasStarted);
+  if (scenario === "rebuild") {
+    await rebuild();
+    await app.waitUntil(history.hasStarted);
+    await change();
+    summary.resolve();
+    await app.waitFor("Refresh catalog");
+    expect(app.shows("summary-one-2")).toBe(false);
+    expect(app.shows("form-one")).toBe(false);
+    history.resolve();
+    await app.waitUntil(directory.hasStarted);
+    directory.resolve();
+    await app.waitFor("form-two");
+    expect(reads()).toBe(2);
+    await app.press("Simulated applications");
+    await app.waitFor("summary-two-3");
+  } else {
+    if (scenario === "background") {
+      await app.host.send("aleph.chat.foreground", false);
+      await app.host.send("aleph.chat.foreground", true);
+      await app.waitFor("form-one");
+      await app.press("Simulated applications");
+    } else await change();
+    await app.waitFor("summary-one-3");
+    summary.resolve();
+    await app.waitFor("summary-one-3");
+    expect(app.shows("summary-one-2")).toBe(false);
+  }
+  expect(reads()).toBe(3);
+  await change();
+  await app.waitFor(`summary-${scenario === "rebuild" ? "two" : "one"}-4`);
+  expect(reads()).toBe(4);
+});
+
+test("catalog application different instance invalidates visible summary without trusting event", async () => {
+  const { app, change, reads } = await applicationRace();
+  await app.press("Simulated applications");
+  await app.waitFor("summary-one-1");
+  await change("two");
+  await app.waitFor("Refresh catalog");
+  await app.waitFor("Catalog unavailable. Check your connection and permissions.");
+  expect(app.shows("summary-one-1")).toBe(false);
+  expect(app.shows("form-one")).toBe(false);
+  expect(app.shows("Simulated applications")).toBe(false);
+  expect(reads()).toBe(1);
+  expect(rpcParams(app, "workbench.list")).toHaveLength(2);
+});
+
+test("catalog application removes form buttons while rechecking replacement", async () => {
+  const { app, history, directory, rebuild } = await applicationRace();
+  await rebuild();
+  await app.waitUntil(history.hasStarted);
+  history.resolve();
+  await app.waitUntil(directory.hasStarted);
+  expect(app.shows("form-one")).toBe(false);
+  directory.resolve();
+  await app.waitFor("form-two");
+});
+
+test("catalog application keeps legacy forms usable without instance during manual refresh", async () => {
+  const gate = deferredReply<void>();
+  let calls = 0;
+  const app = await openChat(applicationChat(false, {
+    "workbench.list": async () => {
+      if (++calls === 2) await gate.wait();
+      return { keys: [{ session: "s-1", kind: "surface", id: "legacy-form" }] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Forms");
+  await app.waitFor("legacy-form");
+  await app.press("Refresh catalog");
+  await app.waitUntil(gate.hasStarted);
+  expect(app.shows("legacy-form")).toBe(true);
+  gate.resolve();
+  await app.press("legacy-form");
+  await app.waitUntil(() => rpcParams(app, "workbench.get").length === 1);
+  expect(rpcParams(app, "workbench.application")).toEqual([]);
+});
+
+test("catalog application replacement with no history instance uses fresh directory only", async () => {
+  let instance = "one";
+  const app = await openChat(applicationChat(true, {
+    "workbench.list": () => ({ session_instance: instance, keys: [{ session: "s-1", kind: "surface", id: `form-${instance}` }] }),
+    "workbench.application": () => ({ session_instance: instance, items: [] }),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Forms");
+  await app.press("Simulated applications");
+  await app.waitFor("No applications available");
+  instance = "three";
+  await app.host.send("aleph.event", { topic: "workbench.changed", data: { kind: "application", session_key: "s-1", session_instance: "two" } });
+  await app.waitFor("form-three");
+  expect(rpcParams(app, "workbench.application")).toHaveLength(1);
+  await app.press("Simulated applications");
+  await app.waitFor("No applications available");
+  expect(rpcParams(app, "workbench.application").map(p => p.instance)).toEqual(["one", "three"]);
+});
+
+for (const stage of ["initial list", "refresh", "forms", "first summary"]) test(`catalog application standalone replacement during ${stage}`, async () => {
+  const old = deferredReply<void>(), fresh = deferredReply<void>();
+  let instance = "one", lists = 0, returned = false;
+  const app = await openChat(applicationChat(true, {
+    "workbench.list": async () => {
+      const owner = instance;
+      ++lists;
+      if (owner === "three") await fresh.wait();
+      else if (stage === "initial list" || (stage === "refresh" && lists === 2)) {
+        await old.wait();
+        returned = true;
+      }
+      return { session_instance: owner, keys: [{ session: "s-1", kind: "surface", id: `form-${owner}` }] };
+    },
+    "workbench.application": async params => {
+      const owner = (params as { instance: string }).instance;
+      if (owner === "one") {
+        await old.wait();
+        returned = true;
+      }
+      return { session_instance: owner, items: [{ key: { session: "s-1", kind: "application", id: "loan" },
+        revision: "1", summary: `summary-${owner}`, runnable: true }] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  const notify = (session_instance: string, session_key = "s-1", kind = "application") =>
+    app.host.send("aleph.event", { topic: "workbench.changed", data: { kind, session_key, session_instance } });
+  await openChatView(app, "Forms");
+  if (stage !== "initial list") await app.waitFor("form-one");
+  if (stage === "refresh") await app.press("Refresh catalog");
+  if (stage === "first summary") await app.press("Simulated applications");
+  if (stage !== "forms") await app.waitUntil(old.hasStarted);
+  await notify("two", "other");
+  await notify("two", "s-1", "design_review");
+  if (stage === "forms" || stage === "refresh") {
+    await notify("one");
+    expect(app.shows("form-one")).toBe(true);
+  }
+  const prior = stage === "refresh" ? 2 : 1;
+  expect(lists).toBe(prior);
+  instance = "three";
+  await notify("two");
+  expect(fresh.hasStarted()).toBe(true);
+  expect(app.shows("form-one")).toBe(false);
+  expect(app.shows("Simulated applications")).toBe(false);
+  old.resolve();
+  if (stage !== "forms") await app.waitUntil(() => returned);
+  await notify("two", "other");
+  expect(app.shows("form-one")).toBe(false);
+  expect(app.shows("summary-one")).toBe(false);
+  fresh.resolve();
+  await app.waitFor("form-three");
+  expect(lists).toBe(prior + 1);
+  expect(rpcParams(app, "workbench.application")).toHaveLength(stage === "first summary" ? 1 : 0);
+  await app.press("Simulated applications");
+  await app.waitFor("summary-three");
+  expect(rpcParams(app, "workbench.application").map(p => p.instance)).toEqual(stage === "first summary" ? ["one", "three"] : ["three"]);
+});
+
+for (const revision of ["1", "18446744073709551615"]) test(`workspace application history opens summary ${revision}`, async () => {
+  const key = { session: "s-1", kind: "application", id: "loan" };
+  let head = revision;
+  let instance = "one";
+  const app = await openChat(applicationChat(true, {
+    "workbench.list": () => ({ session_instance: instance, keys: [] }),
+    "workbench.application": params => {
+      const version = (params as { revision?: string }).revision ?? head;
+      return { session_instance: instance, items: [{ key, revision: version, summary: `Summary ${version} on ${instance}`, runnable: true }] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Forms");
+  await app.press("Simulated applications");
+  await app.press("View loan");
+  await app.waitFor("Version history");
+  if (revision === "1") head = "2";
+  await app.press("id:workspace-title");
+  const recent = `label:Workspace views >> label:loan · Version ${revision}`;
+  expect(app.count(recent)).toBe(1);
+  await app.press(recent);
+  await app.waitFor(`Summary ${revision} on one`);
+  const exact = { session: "s-1", instance: "one", action: "summary", key, revision };
+  expect(rpcParams(app, "workbench.application").slice(1)).toEqual([exact, exact]);
+  expect(rpcCalls(app, "workbench.list")).toBe(2);
+  await app.press("id:workspace-close");
+  await app.press("label:Open workspace");
+  await app.waitFor(`Summary ${revision} on one`);
+  expect(rpcParams(app, "workbench.application").at(-1)).toEqual(exact);
+  if (revision === "1") {
+    await app.host.send("aleph.chat.foreground", false);
+    await app.waitFor("Summary 1 on one", { state: "gone" });
+    await app.host.send("aleph.chat.foreground", true);
+    await app.waitFor("Summary 1 on one");
+    expect(rpcParams(app, "workbench.application").slice(1)).toEqual(Array(4).fill(exact));
+  }
+  await app.press("id:workspace-close");
+  instance = "two";
+  await app.press("label:Open workspace");
+  await app.waitFor("label:Workspace views");
+  expect(app.shows(recent)).toBe(false);
+  expect(rpcCalls(app, "workbench.application")).toBe(revision === "1" ? 5 : 4);
+  expect(rpcCalls(app, "workbench.get")).toBe(0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+for (const boundary of ["replacement", "session", "missing"]) test(`workspace application rejects late exact read after ${boundary}`, async () => {
+  const key = { session: "s-1", kind: "application", id: "loan" };
+  const gate = deferredReply<void>();
+  let exact = 0;
+  const app = await openChat(applicationChat(true, {
+    "sessions.new": () => ({ new_session_key: "s-2" }),
+    "chat.history": params => {
+      const { session_key } = params as { session_key: string };
+      return { session_key, session_instance: "one", messages: [{ role: "assistant", content: session_key === "s-1" ? "Earlier answer" : "New epoch" }] };
+    },
+    "workbench.application": async params => {
+      const { revision } = params as { revision?: string };
+      if (revision && ++exact === 2) await gate.wait();
+      return { session_instance: "one", items: boundary === "missing" && revision ? [] :
+        [{ key, revision: "1", summary: `Summary #${exact}`, runnable: true }] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Forms");
+  await app.press("Simulated applications");
+  await app.press("View loan");
+  const recent = "label:Workspace views >> label:loan · Version 1";
+  if (boundary === "missing") {
+    await app.waitUntil(() => exact === 1);
+    await app.press("id:workspace-title");
+    expect(app.shows(recent)).toBe(false);
+    return;
+  }
+  await app.waitFor("Summary #1");
+  await app.press("id:workspace-close");
+  try {
+    await app.press("label:Open workspace");
+    await app.waitUntil(gate.hasStarted);
+    if (boundary === "session") {
+      await submitLocal(app, "/new next");
+      await app.waitFor("New epoch");
+    } else await app.host.send("aleph.event", { topic: "workbench.changed", data: {
+      session_key: "s-1", kind: "application", session_instance: "two",
+    } });
+  } finally { gate.resolve(); }
+  await app.wait(200);
+  expect(app.shows("Summary #2")).toBe(false);
+  if (app.shows("label:Open workspace")) await app.press("label:Open workspace");
+  await app.waitFor("label:Workspace views");
+  expect(app.shows(recent)).toBe(false);
+  expect(exact).toBe(2);
+});
+
+test("workspace application keeps an identically named form separate during refresh and return", async () => {
+  const key = { session: "s-1", kind: "surface", id: "loan" };
+  const body = { kind: "surface", surface_kind: "form", catalog_version: 1, complete: true, references: [], inputs: {},
+    components: [{ type: "text", id: "name", text: "Loan form" }], layout: [{ id: "name" }] };
+  let missing = false;
+  const app = await openChat(applicationChat(true, {
+    "workbench.list": () => ({ session_instance: "one", keys: [key] }),
+    "workbench.get": () => ({ session_instance: "one", sources: [], can_edit: true, document: { key, revision: "5", body } }),
+    "workbench.application": () => ({ session_instance: "one", items: missing ? [] :
+      [{ key: { ...key, kind: "application" }, revision: "1", summary: "Loan simulation", runnable: true }] }),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Forms");
+  await app.press("loan");
+  await app.waitFor("Loan form");
+  await app.press("Back to catalog");
+  await app.press("Simulated applications");
+  await app.press("View loan");
+  await app.waitFor("Version history");
+  await app.press("id:workspace-title");
+  const form = "label:Workspace views >> label:loan · Forms";
+  const recent = "label:Workspace views >> label:loan · Version 1";
+  expect(app.shows(form)).toBe(true);
+  await app.press(recent);
+  await app.waitFor("Loan simulation");
+  missing = true;
+  await app.host.send("aleph.event", { topic: "workbench.changed", data: { session_key: "s-1", kind: "application", session_instance: "one" } });
+  await app.waitFor("Loan simulation", { state: "gone" });
+  await app.waitUntil(() => rpcCalls(app, "workbench.application") === 4);
+  await app.press("id:workspace-title");
+  expect(app.shows(recent)).toBe(false);
+  await app.press(form);
+  await app.waitFor("Loan form");
+  expect(rpcParams(app, "workbench.get")).toEqual(Array(2).fill({ key, presentation: "editor" }));
+});
+
+for (const source of ["live", "history", "recreated", "legacy", "disabled", "old history", "revoked", "missing v1"] as const) test(`workspace application receipt from ${source}`, async () => {
+  const key = { session: "s-1", kind: "application", id: "internal-loan" };
+  const instance = source === "recreated" ? "two" : "one";
+  const output = JSON.stringify({ key, revision: "1", request_id: "publish", ...(source === "legacy" ? {} : { session_instance: "one" }) });
+  const call = { run_id: "r-1", call_id: "publish", name: "workspace_document", status: "succeeded", delivery_missing: false, observed_through: 9 };
+  const run = workspaceRun();
+  const gate = deferredReply<void>();
+  const host = applicationChat(source !== "disabled", {
+    "chat.history": () => source === "live" ? { ...run.history(), session_instance: instance } : {
+      session_key: "s-1", session_instance: source === "old history" ? undefined : instance, active_run: null, messages: [
+        { role: "assistant", message_id: "plain", content: output, timestamp: "t0" },
+        { role: "tool", message_id: "delivery", run_id: "r-1", tool_call: call, timestamp: "t1", content: "{}" },
+        { role: "assistant", message_id: "answer", content: "Earlier answer", run_id: "r-1", timestamp: "t2" },
+      ] },
+    "trace.tool_output": () => ({ tool_call_id: "publish", source: "inline", text: output, total_bytes: output.length, truncated: false, offset: 0 }),
+    "workbench.list": () => ({ session_instance: instance, keys: [] }),
+    "workbench.application": async params => {
+      if (source === "revoked") await gate.wait();
+      const revision = (params as { revision?: string }).revision ?? "2";
+      if (source === "missing v1" && revision === "1") return { session_instance: instance, items: [] };
+      return { session_instance: instance, items: [{ key, revision, summary: `Loan summary ${revision}`, runnable: true }] };
+    },
+  });
+  const app = await openChat(host, { platform: "web", width: 1320, reducedMotion: true });
+  const label = "View simulated application · Original version 1";
+  if (source === "live") {
+    for (const revision of ["1", "2", "3", "4", "5"]) {
+      const receipt = { key, revision, request_id: `publish-${revision}`, session_instance: instance };
+      const result = revision === "5" ? { Error: { error: JSON.stringify(receipt), retryable: false } } :
+        { Success: { output: revision === "1" ? JSON.stringify(receipt) : receipt } };
+      await app.host.send("aleph.event", { topic: "stream.agent_trace", data: {
+        session_key: "s-1", run_id: "r-1", seq: Number(revision), event: { kind: "tool_call_completed",
+          call: { tool_name: call.name, tool_id: revision === "4" ? "publish-3" : `publish-${revision}` }, result },
+      } });
+    }
+    await run.finish(app, 6);
+    expect(app.shows("View simulated application · Original version 2")).toBe(true);
+    for (const revision of ["3", "4", "5"]) expect(app.shows(`View simulated application · Original version ${revision}`)).toBe(false);
+  } else {
+    await app.waitFor("View result");
+    expect(app.shows(label)).toBe(false);
+  }
+  expect(rpcCalls(app, "workbench.application")).toBe(0);
+  if (source === "missing v1") {
+    await openChatView(app, "Forms");
+    await app.press("Simulated applications");
+    await app.press("View internal-loan");
+    await app.waitFor("Version history");
+    await app.press("id:workspace-close");
+    await app.press("View result");
+    await app.waitFor("Cannot open this resource");
+    await app.press("label:Workspace views >> label:internal-loan · Version 2");
+    await app.waitFor("Loan summary 2");
+    expect(rpcParams(app, "workbench.application").map(p => (p as { revision?: string }).revision)).toEqual([undefined, "2", "1", "2"]);
+    return;
+  }
+  await app.press(source === "live" ? label : "View result");
+  if (source === "revoked") {
+    await app.waitUntil(gate.hasStarted);
+    await app.host.send("aleph.connection", { ...host["aleph.connection"](), workspace_apps_v1: false });
+    gate.resolve();
+    await app.host.send("aleph.event", { topic: "workbench.changed", data: { kind: "application", session_key: "s-1", session_instance: instance } });
+    expect(app.shows("Loan summary 1")).toBe(false);
+    expect(rpcCalls(app, "workbench.application")).toBe(1);
+  } else if (source === "history" || source === "live") {
+    await app.waitFor("Loan summary 1");
+    expect(rpcParams(app, "workbench.application")).toEqual([{ session: "s-1", instance, action: "summary", key, revision: "1" }]);
+    expect(rpcCalls(app, "workbench.list")).toBe(1);
+    await app.press("label:Back to applications");
+    await app.waitFor("View internal-loan");
+    expect(app.shows("Loan summary 1")).toBe(false);
+  } else {
+    await app.waitFor("Cannot open this resource");
+    expect(rpcCalls(app, "workbench.application")).toBe(0);
+  }
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  expect(rpcCalls(app, "workbench.get")).toBe(0);
+});
+
+for (const outcome of ["ok", "empty", "rejected"]) test(`workspace application yields to a later form after ${outcome}`, async () => {
+  const key = { session: "s-1", kind: "surface", id: "loan" };
+  const body = { kind: "surface", surface_kind: "form", catalog_version: 1, complete: true, references: [], inputs: {},
+    components: [{ type: "text", id: "name", text: "Loan form" }], layout: [{ id: "name" }] };
+  const old = deferredReply<void>(), next = deferredReply<void>();
+  let visits = 0, reads = 0;
+  const app = await openChat(applicationChat(true, {
+    "workbench.list": () => ({ session_instance: "one", keys: [key] }),
+    "workbench.get": async () => {
+      if (++visits === 2) await next.wait();
+      return { session_instance: "one", sources: [], can_edit: true, document: { key, revision: "5", body } };
+    },
+    "workbench.application": async params => {
+      const exact = !!(params as { revision?: string }).revision;
+      if (exact && ++reads === (outcome === "ok" ? 1 : 2)) {
+        await old.wait();
+        if (outcome === "rejected") throw new Error("unavailable");
+        if (outcome === "empty") return { session_instance: "one", items: [] };
+      }
+      return { session_instance: "one", items: [
+        { key: { ...key, kind: "application" }, revision: "1", summary: "Loan simulation", runnable: true }] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await openChatView(app, "Forms");
+  await app.press("loan");
+  await app.waitFor("Loan form");
+  await app.press("Back to catalog");
+  await app.press("Simulated applications");
+  try {
+    await app.press("View loan");
+    if (outcome !== "ok") {
+      await app.waitFor("Version history");
+      await app.host.send("aleph.event", { topic: "workbench.changed", data: { session_key: "s-1", kind: "application", session_instance: "one" } });
+    }
+    await app.waitUntil(old.hasStarted);
+    await app.press("id:workspace-title");
+    await app.press("label:Workspace views >> label:loan · Forms");
+    await app.waitUntil(next.hasStarted);
+    old.resolve();
+    await app.waitFor(outcome === "ok" ? "Version history" : outcome === "empty" ? "This version is no longer available" : "Could not load application summaries");
+  } finally { old.resolve(); next.resolve(); }
+  await app.waitFor("Loan form");
+  expect(visits).toBe(2);
+  expect(app.shows("Loan simulation")).toBe(false);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+for (const order of ["first", "last"]) test(`workspace application conflicting completion arrives ${order}`, async () => {
+  const run = workspaceRun(), instance = "one";
+  const key = { session: "s-1", kind: "application", id: "loan" };
+  const document = { ...key, kind: "document" };
+  const gate = deferredReply<void>();
+  const app = await openChat(applicationChat(true, {
+    "chat.history": () => ({ ...run.history(), session_instance: instance }),
+    "workbench.list": async () => {
+      await gate.wait();
+      return { session_instance: instance, keys: [document] };
+    },
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  let seq = 0;
+  const versions = ["1", "2", "3", "4", "5", "6"];
+  for (const revision of versions) {
+    const tool_id = `call-${revision}`;
+    const ok = { tool_name: "workspace_document", result: { Success: { output: { key, revision, request_id: tool_id, session_instance: instance } } } };
+    const other = revision === "1" ? { tool_name: "shell", result: { Success: { output: "hello" } } } :
+      revision === "2" ? { tool_name: "workspace_document", result: { Error: { error: "failed", retryable: false } } } :
+      revision === "3" ? { tool_name: "workspace_document", result: { Success: { output: { other: "not a receipt" } } } } :
+      revision === "4" ? { tool_name: "workspace_document", result: { Success: { output: { key: document, revision } } } } : ok;
+    for (const { tool_name, result } of revision === "6" ? [ok] : order === "first" ? [other, ok] : [ok, other]) {
+      await app.host.send("aleph.event", { topic: "stream.agent_trace", data: { session_key: key.session, run_id: "r-1", seq: ++seq,
+        event: { kind: "tool_call_completed", call: { tool_name, tool_id }, result } } });
+    }
+  }
+  if (order === "first") await app.waitUntil(gate.hasStarted);
+  gate.resolve();
+  await run.finish(app, ++seq);
+  expect(versions.map(v => app.shows(`View simulated application · Original version ${v}`))).toEqual([false, false, false, false, true, true]);
+  expect(app.shows("Open result loan")).toBe(false);
+  expect(rpcCalls(app, "workbench.application")).toBe(0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+for (const legacy of [false, true]) test(`workspace historical result rejects a recreated sheet during output read · legacy ${legacy}`, async () => {
+  const key = { session: "s-1", kind: "sheet", id: "sample-sheet" };
+  const call = { run_id: "r-1", call_id: "apply", name: "workspace_document", status: "succeeded", delivery_missing: false, observed_through: 9 };
+  const output = JSON.stringify({ key, request_id: "request", revision: "2" });
+  const held = deferredReply<void>();
+  let instance = "one";
+  const app = await openChat(projectedChat(workspacePaths, {
+    "chat.history": () => ({ session_key: "s-1", session_instance: legacy ? undefined : "one", active_run: null, messages: [
+      { role: "tool", message_id: "delivery", run_id: "r-1", tool_call: call, timestamp: "t1", content: "{}" },
+      { role: "assistant", message_id: "answer", content: "Earlier answer", run_id: "r-1", timestamp: "t2" },
+    ] }),
+    "trace.tool_output": async () => {
+      await held.wait();
+      return { tool_call_id: "apply", source: "inline", text: output, total_bytes: output.length, truncated: false, offset: 0 };
+    },
+    "workbench.list": () => ({ session_instance: instance, keys: [key] }),
+    "workbench.get": () => ({ session_instance: instance, can_edit: true, document: {
+      key, revision: "2", body: { kind: "sheet", rows: ["r"], columns: ["c"], cells: {} },
+    } }),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  await app.waitFor("View result");
+  const click = app.press("View result");
+  try {
+    await held.started;
+    instance = "two";
+  } finally { held.resolve(); await click; }
+  await app.waitFor("Cannot open this resource");
+  expect(app.shows("label:A 1")).toBe(false);
+  expect(rpcCalls(app, "workbench.list")).toBe(1);
+  expect(rpcCalls(app, "workbench.get")).toBe(legacy ? 1 : 0);
+});
+
+for (const mode of ["stable", "pin", "unpin"]) for (const result of ["empty", "rejected"]) {
+  test(`workspace application clears unavailable revision after ${mode} during ${result} refresh`, async () => {
+    const gate = deferredReply<void>();
+    const key = { session: "s-1", kind: "application", id: "loan" };
+    let expire = false;
+    const app = await openChat(applicationChat(true, {
+      "workbench.list": () => ({ session_instance: "one", keys: [] }),
+      "workbench.application": async params => {
+        if (expire && (params as { revision?: string }).revision) {
+          await gate.wait();
+          if (result === "rejected") throw new Error("unavailable");
+          return { session_instance: "one", items: [] };
+        }
+        return { session_instance: "one", items: [{ key, revision: "1", summary: "Loan simulation", runnable: false, reason: "remote_read_only" }] };
+      },
+    }), { platform: "web", width: 1320, reducedMotion: true });
+    await openChatView(app, "Forms");
+    await app.press("Simulated applications");
+    await app.press("View loan");
+    await app.waitFor("Version history");
+    if (mode === "unpin") await app.press("Pin");
+    expire = true;
+    try {
+      await app.host.send("aleph.event", { topic: "workbench.changed", data: { session_key: "s-1", kind: "application", session_instance: "one" } });
+      await app.waitUntil(gate.hasStarted);
+      if (mode !== "stable") await app.press(mode === "pin" ? "Pin" : "Unpin");
+    } finally { gate.resolve(); }
+    await app.waitFor(result === "empty" ? "This version is no longer available" : "Could not load application summaries");
+    await app.press("id:workspace-title");
+    await app.waitFor("label:Workspace views");
+    expect(app.shows("label:Workspace views >> label:loan · Version 1")).toBe(false);
+  });
+}
+
+for (const stage of ["before history", "after history", "history after eviction", "history after conflict overflow"]) test(`workspace application history retains a live conflict ${stage}`, async () => {
+  const key = { session: "s-1", kind: "application", id: "loan" };
+  const call = { run_id: "r-1", call_id: "publish", name: "workspace_document", status: "succeeded", delivery_missing: false, observed_through: 9 };
+  const receipt = { key, request_id: "publish", revision: "1", session_instance: "one" };
+  const output = JSON.stringify({ ...receipt, request_id: "safe" });
+  const overflow = stage === "history after conflict overflow";
+  let active = "r-1", delayed = overflow || stage === "history after eviction";
+  const app = await openChat(applicationChat(true, {
+    "chat.history": () => ({ session_key: key.session, session_instance: "one", active_run: active, messages: [
+      { role: "assistant", content: "Earlier answer", message_id: "intro", timestamp: "t0" },
+      ...(delayed || (stage === "before history" && active === "r-1") ? [] : [
+        { role: "tool", message_id: "delivery", run_id: "r-1", tool_call: call, timestamp: "t1", content: "{}" },
+        { role: "tool", message_id: "safe", run_id: "r-1", tool_call: { ...call, call_id: "safe" }, timestamp: "t1", content: "{}" },
+      ]),
+      ...(active === "r-2" ? [{ role: "assistant", message_id: "answer", content: "Published", run_id: "r-1", timestamp: "t2" }] : []),
+      ...(active === "r-2" ? [{ role: "user", content: "Next turn", message_id: "next", timestamp: "t3" }] : []),
+      ...(overflow && !delayed ? [{ role: "user", content: "Delivered", message_id: "late", timestamp: "t4" }] : []),
+    ] }),
+    "trace.tool_output": () => ({ tool_call_id: "safe", source: "inline", text: output, total_bytes: output.length, truncated: false, offset: 0 }),
+    "workbench.application": () => ({ session_instance: "one", items: [{ key, revision: "1", summary: "Safe summary", runnable: true }] }),
+  }), { platform: "web", width: 1320, reducedMotion: true });
+  const emit = (seq: number, tool_id: string, tool_name: string, output: unknown) => app.host.send("aleph.event", { topic: "stream.agent_trace",
+    data: { session_key: key.session, run_id: active, seq, event: { kind: "tool_call_completed", call: { tool_name, tool_id }, result: { Success: { output } } } } });
+  if (delayed) {
+    await emit(1, "publish", "shell", "conflict");
+    await emit(2, "publish", "workspace_document", receipt);
+  } else {
+    await emit(1, "publish", "workspace_document", receipt);
+    await emit(2, "publish", "shell", "conflict");
+  }
+  active = "r-2";
+  await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: key.session } });
+  await app.waitFor("Next turn");
+  await app.waitFor("Published");
+  if (!delayed) await app.waitFor("View result");
+  for (let seq = 1; seq <= 200; seq++) {
+    await emit(seq * 2, `other-${seq}`, "shell", "done");
+    if (overflow) await emit(seq * 2 + 1, `other-${seq}`, "workspace_document", receipt);
+  }
+  if (delayed) {
+    delayed = false;
+    await app.host.send("aleph.event", { topic: "sessions.changed", data: { session_key: key.session } });
+  }
+  if (overflow) {
+    await app.waitFor("Delivered");
+    expect(app.texts().filter(text => text.startsWith("View result"))).toEqual([]);
+    expect(rpcCalls(app, "trace.tool_output")).toBe(0);
+    return;
+  }
+  await app.waitFor("View result");
+  expect(app.shows("View result 2")).toBe(false);
+  await app.press("View result");
+  await app.waitFor("Safe summary");
+  expect(rpcParams(app, "trace.tool_output").map(read => read.tool_call_id)).toEqual(["safe"]);
+  expect(rpcCalls(app, "workbench.application")).toBe(1);
+});
+
+for (const outcome of ["stable", "expired", "failure"]) test(`workspace application yields to evidence review during ${outcome} refresh`, async () => {
+  const refresh = deferredReply<void>(), review = deferredReply<void>(), turn = reviewTurn();
+  let refreshing = false, create!: ReviewCreate;
+  const key = { session: "s-1", kind: "application", id: "loan" };
+  const host = reviewChat(turn.messages, {
+    "workbench.application": async params => {
+      if (refreshing && (params as { revision?: string }).revision) {
+        await refresh.wait();
+        if (outcome === "failure") throw new Error("unavailable");
+        if (outcome === "expired") return { session_instance: "one", items: [] };
+      }
+      return { session_instance: "one", items: [{ key, revision: "1", summary: "Loan simulation", runnable: false, reason: "remote_read_only" }] };
+    },
+    "workbench.create": async params => {
+      create = params as ReviewCreate;
+      await review.wait();
+      return { request_id: create.request_id, key: create.document.key, revision: "1" };
+    },
+    "workbench.get": () => {
+      const { key, body } = create.document;
+      return { session_instance: "one", can_edit: true,
+        document: { key, revision: "1", body: { ...body, references: body.references.map(ref => ({ ...ref, available: true })) } },
+        sources: [{ ...body.references[0], owner: turn.owner, changes: [turn.change] }] };
+    },
+  });
+  const app = await openChat({ ...host, "aleph.connection": () => ({ ...host["aleph.connection"](), live_events: true, workspace_apps_v1: true }) },
+    { platform: "web", width: 1320, height: 844, reducedMotion: true });
+  await openChatView(app, "Forms");
+  await app.press("Simulated applications");
+  await app.press("View loan");
+  await app.waitFor("Version history");
+  refreshing = true;
+  try {
+    await app.host.send("aleph.event", { topic: "workbench.changed", data: { session_key: "s-1", kind: "application", session_instance: "one" } });
+    await app.waitUntil(refresh.hasStarted);
+    await app.waitFor("Version history", { state: "gone" });
+    await app.press(reviewLabel);
+    await app.waitUntil(review.hasStarted);
+    refresh.resolve();
+    await app.waitFor(outcome === "stable" ? "Version history" : outcome === "expired" ? "This version is no longer available" : "Could not load application summaries");
+    expect(rpcCalls(app, "workbench.create")).toBe(1);
+    expect(rpcCalls(app, "workbench.get")).toBe(0);
+  } finally { refresh.resolve(); review.resolve(); }
+  await app.waitFor("let new = 42;");
+  expect(rpcCalls(app, "workbench.create")).toBe(1);
+  expect(rpcCalls(app, "workbench.get")).toBe(1);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
 });

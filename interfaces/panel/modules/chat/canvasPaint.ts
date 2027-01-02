@@ -109,27 +109,47 @@ export function canvasArrow(shape: PaintShape): ArrowGeometry | null {
   return { path, heads, midpoint, extent };
 }
 
+export const CANVAS_LINE_HEIGHT = 18;
+
 export function canvasLabel(shape: PaintShape, arrow = canvasArrow(shape)) {
   if (arrow && shape.label) return { lines: [shape.label], x: arrow.midpoint.x, y: arrow.midpoint.y - 18,
     center: true, color: canvasPaint(shape).color, size: 12 };
   const label = shape.text ?? shape.title;
   if (!label) return null;
-  return { lines: label.split("\n").slice(0, Math.max(1, Math.floor((shape.h - 16) / 18))),
+  return { lines: label.split("\n", Math.max(1, Math.floor((shape.h - 16) / CANVAS_LINE_HEIGHT))),
     x: 8, y: 8, center: false, color: shape.style?.color ? canvasPaint(shape).color : "#172235", size: 14 };
 }
 
 export function canvasExportBounds(shape: PaintShape & Point) {
+  return canvasBounds(shape, false);
+}
+
+export function canvasPreviewBounds(shape: PaintShape & Point) {
+  return canvasBounds(shape, true);
+}
+
+function canvasBounds(shape: PaintShape & Point, preview: boolean) {
   const arrow = canvasArrow(shape);
-  const label = arrow && canvasLabel(shape, arrow);
-  const labelHalf = label ? Array.from(label.lines[0]).length * label.size / 2 : 0;
+  const label = (preview || arrow) && canvasLabel(shape, arrow);
+  const labelHalf = arrow && label ? Array.from(label.lines[0]).length * label.size / 2 : 0;
   const padding = arrow ? HEAD_LENGTH + HEAD_HALF_WIDTH : 5;
   const extent = arrow ? [...arrow.extent, ...(label ? [
     { x: label.x - labelHalf, y: label.y }, { x: label.x + labelHalf, y: label.y + label.size },
   ] : [])] : [];
+  let labelRight = 0, labelBottom = 0;
+  if (preview && label && !label.center) {
+    // Allow a full em per UTF-16 unit plus slack for wide glyphs without shaping every line twice.
+    for (const [index, line] of label.lines.entries()) {
+      const length = line.trimEnd().length;
+      if (!length) continue;
+      labelRight = Math.max(labelRight, label.x + length * label.size * 1.125);
+      labelBottom = label.y + index * CANVAS_LINE_HEIGHT + label.size;
+    }
+  }
   const left = Math.min(0, ...extent.map(p => p.x)) - padding;
   const top = Math.min(0, ...extent.map(p => p.y)) - padding;
-  const right = Math.max(1, shape.w, ...extent.map(p => p.x)) + padding;
-  const bottom = Math.max(1, shape.h, ...extent.map(p => p.y)) + padding;
+  const right = Math.max(1, shape.w, labelRight, ...extent.map(p => p.x)) + padding;
+  const bottom = Math.max(1, shape.h, labelBottom, ...extent.map(p => p.y)) + padding;
   return { x: shape.x + left, y: shape.y + top, w: right - left, h: bottom - top };
 }
 

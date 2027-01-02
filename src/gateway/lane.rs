@@ -196,6 +196,7 @@ impl Lane {
             "teams.chat.thread"
             | "workbench.receipt"
             | "workbench.review"
+            | "workbench.application"
             | "teams.list_tasks"
             | "teams.list_templates"
             | "teams.list_task_comments"

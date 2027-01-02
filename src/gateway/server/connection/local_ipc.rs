@@ -35,10 +35,11 @@ use super::{
 use crate::{
     cluster::PendingInvokes,
     gateway::{
-        handlers::system_hello,
+        handlers::{system_hello, workbench},
         lane::ChannelClass,
         protocol::{
-            JsonRpcRequest, JsonRpcResponse, AUTH_REQUIRED, INTERNAL_ERROR, METHOD_NOT_FOUND,
+            JsonRpcRequest, JsonRpcResponse, AUTH_REQUIRED, INTERNAL_ERROR, INVALID_PARAMS,
+            METHOD_NOT_FOUND,
         },
         security::store::OWNER_USER_ID,
         server::{ConnectionState, GatewaySharedState, ServingReadiness},
@@ -171,7 +172,13 @@ async fn serve_peer(
                 max_inflight_requests: MAX_INFLIGHT,
             },
             system_hello::subject_for(&store, OWNER_USER_ID),
-            &[super::V1_FEATURES, &[Feature::DesktopLongHistory]].concat(),
+            &super::mounted_v1_features(
+                state.middleware_chain.selection_methods_mounted(),
+                state.middleware_chain.research_queries_mounted(),
+                state.middleware_chain.design_review_methods_mounted(),
+                state.middleware_chain.application_queries_mounted(),
+                true,
+            ),
             crate::Config::first_ai_required(),
         )
     } else {
@@ -249,13 +256,12 @@ async fn serve_peer(
             let (writes, mut outgoing) =
                 Writes::<IpcWrite>::queue(MAX_INFLIGHT as usize + CAPTURE_CONTROL_SLOTS + 2);
             let writer = async {
-                while let Some(item) = outgoing.recv().await {
-                    let Some((frame, sent)) = item
-                        .admit(&ctx, &id, &peer, |wire| Some(IpcWrite::without_input_permit(wire)))
-                        .await
-                    else {
-                        continue;
-                    };
+                while let Some((frame, sent)) =
+                    Writes::next_frame(&mut outgoing, &ctx, &id, &peer, |wire| {
+                        Some(IpcWrite::without_input_permit(wire))
+                    })
+                    .await
+                {
                     if frame.requires_live_peer && peer.snapshot().await.is_none() {
                         return Ok(());
                     }
@@ -394,7 +400,12 @@ async fn serve_requests(
                             pending_event = Some(writes.enqueue_plan(wire).ok_or_else(queue_full)?);
                             continue;
                         }
-                        Some(V1Event::ToolPresentation(text)) => IpcWrite {
+                        Some(V1Event::DirectoryInvalidation(text, admission)) => {
+                            let frame = IpcWrite::without_input_permit(text);
+                            pending_event = Some(writes.enqueue_directory_invalidation(frame, admission).ok_or_else(queue_full)?);
+                            continue;
+                        }
+                        Some(V1Event::ChatPresentation(text)) => IpcWrite {
                             text,
                             requires_live_peer: true,
                             _input_permit: None,
@@ -557,7 +568,16 @@ async fn execute(
         ));
     };
     match rpc::prepare(request, &caller, false) {
-        Ok(plan) => Ok(executor.execute(text, request, plan, peer, &caller).await),
+        Ok(plan) => {
+            if let Err(error) = workbench::check_desktop_request(request, text) {
+                return serialize(&JsonRpcResponse::error(
+                    request.id.clone(),
+                    INVALID_PARAMS,
+                    error.to_string(),
+                ));
+            }
+            Ok(executor.execute(text, request, plan, peer, &caller).await)
+        }
         Err(error) => serialize(&error),
     }
 }

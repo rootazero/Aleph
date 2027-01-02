@@ -30,7 +30,8 @@ pub(super) struct RpcPlan {
     pub(super) key: Option<String>,
     note_mutation: Option<NoteMutationReplay>,
     payload_fingerprint: Option<[u8; 32]>,
-    catalog_recovery: bool,
+    chat_recovery: bool,
+    selection_source: Option<aleph_protocol::workbench::selection::Selection>,
 }
 
 struct NoteMutationReplay {
@@ -95,14 +96,17 @@ pub(super) fn prepare(
         req.method.as_str(),
         "chat.queue.withdraw" | "chat.queue.recovery.ack"
     );
-    let catalog = req.method == "chat.send"
-        && req
-            .params
-            .as_ref()
-            .is_some_and(|p| p.get("catalog_submission").is_some());
-    let requires_stable_key =
-        is_note_mutation || is_roster_creation || is_queue_mutation || catalog;
-    // Core receipts and review pages require fresh ownership and snapshot checks on every replay.
+    let chat = req.params.as_ref().filter(|_| req.method == "chat.send");
+    let catalog = chat.is_some_and(|p| p.get("catalog_submission").is_some());
+    let structured_message = chat
+        .and_then(|p| p.get("message"))
+        .filter(|message| !message.is_string());
+    let requires_stable_key = is_note_mutation
+        || is_roster_creation
+        || is_queue_mutation
+        || catalog
+        || structured_message.is_some();
+    // Core receipts, review pages and app queries require fresh ownership and snapshot checks on every replay.
     let uses_core_receipt = matches!(
         req.method.as_str(),
         DESKTOP_ACT_METHOD
@@ -134,6 +138,7 @@ pub(super) fn prepare(
             | "workbench.import"
             | "workbench.export"
             | "workbench.trade"
+            | "workbench.application"
             | "pr.delegation.manage"
             | "chat.switch_agent"
     );
@@ -191,30 +196,49 @@ pub(super) fn prepare(
     } else {
         None
     };
-    // Only the fingerprint sees the original string. The wire request must remain
-    // invalid as a new chat turn, including on older gateways without this lookup.
-    let mut original = None;
-    if let Some(params) = req
-        .params
-        .as_ref()
-        .filter(|p| catalog && p["message"].is_object())
-    {
-        let message = &params["message"];
-        if !message["catalog_recovery"].is_string()
-            || message.as_object().map(|m| m.len()) != Some(1)
-        {
-            return Err(Box::new(JsonRpcResponse::error(
+    // Unwrap only for hashing. Older gateways must still reject the wire message as a new turn.
+    let mut selection_source = None;
+    let original = if let (Some(params), Some(message)) = (chat, structured_message) {
+        let invalid = || {
+            Box::new(JsonRpcResponse::error(
                 req.id.clone(),
                 INVALID_PARAMS,
-                "Invalid catalog recovery",
-            )));
+                "Invalid structured chat message",
+            ))
+        };
+        let fields = message.as_object().ok_or_else(invalid)?;
+        let recovery = if catalog {
+            Some(
+                fields
+                    .get("catalog_recovery")
+                    .filter(|value| value.is_string())
+                    .ok_or_else(invalid)?,
+            )
+        } else {
+            let recovery = fields.get("workspace_feedback_recovery");
+            let feedback = aleph_protocol::workbench::selection::WorkspaceFeedback::deserialize(
+                recovery.unwrap_or(message),
+            )
+            .map_err(|_| invalid())?;
+            if matches!(feedback.selection.version, 3 | 4) {
+                selection_source = Some(feedback.selection);
+            }
+            recovery
+        };
+        if recovery.is_some() && fields.len() != 1 {
+            return Err(invalid());
         }
-        let mut payload = params.clone();
-        payload["message"] = message["catalog_recovery"].clone();
-        original = Some(payload);
-    }
+        recovery.map(|body| {
+            let mut payload = params.clone();
+            payload["message"] = body.clone();
+            payload
+        })
+    } else {
+        None
+    };
+    // Plain text shares the same key namespace with feedback and catalog submissions.
     let payload_fingerprint =
-        if catalog || is_roster_creation || (key.is_some() && directory::handles(req)) {
+        if is_roster_creation || (key.is_some() && (chat.is_some() || directory::handles(req))) {
             let payload =
                 serde_json::to_vec(&original.as_ref().or(req.params.as_ref())).map_err(|_| {
                     Box::new(JsonRpcResponse::error(
@@ -233,7 +257,8 @@ pub(super) fn prepare(
         key: if is_queue_mutation { None } else { key },
         note_mutation,
         payload_fingerprint,
-        catalog_recovery: original.is_some(),
+        chat_recovery: original.is_some(),
+        selection_source,
     })
 }
 
@@ -313,6 +338,15 @@ impl RpcExecutor {
         peer: &DispatchPeer,
         start: &CallerSnapshot,
     ) -> String {
+        // Replays bypass the handler, so check the receiving connection before joining a slot.
+        if let Some(selection) = &plan.selection_source {
+            if !peer
+                .admits_selection_source(start, &self.middleware, selection)
+                .await
+            {
+                return dispatch::viewer_denied_response(req.id.clone());
+            }
+        }
         let rotation = req.method == "gateway.token.rotate";
         // Selection re-applies a process-local assignment even if the same key
         // was used before an intervening switch.
@@ -338,13 +372,13 @@ impl RpcExecutor {
             .as_ref()
             .map(|operation| operation.fingerprint)
             .or(plan.payload_fingerprint);
-        let acquisition = match (plan.catalog_recovery, fingerprint) {
+        let acquisition = match (plan.chat_recovery, fingerprint) {
             (true, fingerprint) => {
                 let Some(receipt) =
                     fingerprint.and_then(|fp| self.idempotency.recover_payload(&key, fp))
                 else {
                     return serde_json::to_string(&JsonRpcResponse::error(req.id.clone(), INVALID_PARAMS,
-                        "Original catalog receipt unavailable. Check conversation history before submitting again."))
+                        "Original chat receipt unavailable. Check conversation history before submitting again."))
                         .unwrap_or_default();
                 };
                 receipt
@@ -468,7 +502,7 @@ impl RpcExecutor {
 
 #[cfg(test)]
 #[test]
-fn workbench_writes_skip_transport_response_caching() {
+fn workbench_writes_skip_transport_response_caching_and_application_reads_stay_fresh() {
     let caller = crate::gateway::server::connection::dispatch::CallerSnapshot {
         role: Some("member".into()),
         user: Some("alice".into()),
@@ -477,6 +511,7 @@ fn workbench_writes_skip_transport_response_caching() {
         remote_workspace: Default::default(),
     };
     for method in [
+        "workbench.application",
         "workbench.create",
         "workbench.apply",
         "workbench.import",
@@ -494,7 +529,14 @@ fn workbench_writes_skip_transport_response_caching() {
             );
             let plan = prepare(&req, &caller, true).unwrap();
             assert!(plan.key.is_none());
-            assert_eq!(plan.lane, Lane::Mutate);
+            assert_eq!(
+                plan.lane,
+                if method == "workbench.application" {
+                    Lane::Query
+                } else {
+                    Lane::Mutate
+                }
+            );
         }
     }
 }

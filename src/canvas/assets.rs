@@ -170,7 +170,7 @@ impl PendingAssetUploads {
     }
 }
 
-fn asset_limit(mime: &str) -> usize {
+pub(super) fn asset_limit(mime: &str) -> usize {
     if mime == "text/html" {
         MAX_HTML_ASSET_BYTES
     } else {
@@ -471,7 +471,7 @@ impl CanvasStore {
         Ok(removed)
     }
 
-    fn assets_dir(&self, id: &str) -> PathBuf {
+    pub(super) fn assets_dir(&self, id: &str) -> PathBuf {
         self.root.join(id).join("assets")
     }
 }

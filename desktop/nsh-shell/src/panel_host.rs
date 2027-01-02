@@ -220,6 +220,7 @@ struct Link {
     /// Bumped when ownership changes, so an older attempt's late outcome is ignored.
     attempt: u64,
     manually_disconnected: bool,
+    transport_interrupted: bool,
     closed: bool,
     capture: Option<CaptureOwner>,
     last_capture: u64,
@@ -241,6 +242,7 @@ impl Link {
     ) {
         self.state = "connected";
         self.manually_disconnected = false;
+        self.transport_interrupted = false;
         self.subject = subject;
         self.client = Some(client);
         self.voice_binding = voice_available.then(Uuid::new_v4);
@@ -282,6 +284,7 @@ impl Handle {
                 live_events: false,
                 attempt: 0,
                 manually_disconnected: false,
+                transport_interrupted: false,
                 closed: false,
                 capture: None,
                 voice_binding: None,
@@ -737,6 +740,9 @@ impl Shared {
         let link = self.link();
         let mut state = connection_state(link.state, link.subject.as_deref());
         state["durable_layout_storage"] = json!(true);
+        if link.transport_interrupted {
+            state["transportInterrupted"] = json!(true);
+        }
         if !link.closed && link.client.is_some() {
             state["can_disconnect"] = json!(true);
             state["live_events"] = json!(link.live_events);
@@ -748,6 +754,27 @@ impl Shared {
                         .or_else(|| matches!(self.target, Target::Remote(_)).then_some(false))
                     {
                         state["workspace_v1"] = json!(granted);
+                        state["workspace_apps_v1"] =
+                            json!(link.live_events && granted && client.hello_workspace_apps_v1());
+                        if self.target.uses_desktop_ipc() {
+                            state["workspace_design_review_v1"] = json!(
+                                link.live_events
+                                    && granted
+                                    && client.hello_workspace_design_review_v1()
+                            );
+                        }
+                        let selection = client.hello_workspace_selection_v3();
+                        let enabled = link.live_events && granted && selection.granted();
+                        state["workspace_selection_v3"] = json!(enabled);
+                        state["workspace_selection_v3_paragraph"] =
+                            json!(enabled && selection.paragraph);
+                        state["workspace_selection_v3_time"] = json!(enabled && selection.time);
+                        state["workspace_selection_v2"] = json!(
+                            link.live_events && granted && client.hello_workspace_selection_v2()
+                        );
+                        state["workspace_selection_v4"] = json!(
+                            link.live_events && granted && client.hello_workspace_selection_v4()
+                        );
                     }
                 }
             }
@@ -807,12 +834,16 @@ impl Shared {
     fn disconnect(&self) {
         let client = {
             let mut link = self.link();
-            if link.closed || !matches!(link.state, "connected" | "connecting") {
+            if link.closed
+                || (!link.transport_interrupted
+                    && !matches!(link.state, "connected" | "connecting"))
+            {
                 return;
             }
             link.attempt += 1;
             link.state = "disconnected";
             link.manually_disconnected = true;
+            link.transport_interrupted = false;
             link.subject = None;
             link.capture = None;
             link.voice_binding = None;
@@ -833,7 +864,7 @@ impl Shared {
             self.publish();
             return;
         }
-        let attempt = {
+        let (attempt, was_interrupted) = {
             let mut link = self.link();
             let pending = link.state == "connecting" && link.attempt > 0;
             if link.closed || pending || link.state == "connected" {
@@ -848,13 +879,14 @@ impl Shared {
             }
             link.attempt += 1;
             link.state = "connecting";
+            let was_interrupted = std::mem::take(&mut link.transport_interrupted);
             link.subject = None;
             link.client = None;
-            link.attempt
+            (link.attempt, was_interrupted)
         };
         // Keep the pairing form mounted while its request is pending so that
         // a rejected credential can be reported in the same form.
-        if reply.is_none() {
+        if reply.is_none() || was_interrupted {
             self.publish();
         }
         let shared = self.clone();
@@ -987,6 +1019,11 @@ impl Shared {
         // Invalidate ingress synchronously and enqueue teardown before a
         // newer connection can take ownership.
         self.playback_admission.disconnected();
+        link.transport_interrupted = client.transport_interrupted()
+            && link
+                .subject
+                .as_deref()
+                .is_some_and(|subject| !subject.trim().is_empty());
         link.client = None;
         link.capture = None;
         link.voice_binding = None;
@@ -1209,8 +1246,14 @@ pub(crate) fn hello() -> HelloParams {
             Feature::WorkspaceV1,
             Feature::WorkspaceSheetV1,
             Feature::WorkspaceDesignV1,
+            Feature::WorkspaceDesignReviewV1,
             Feature::WorkspaceDocumentV1,
             Feature::WorkspaceCatalogV1,
+            Feature::WorkspaceCatalogV2,
+            Feature::WorkspaceSelectionV2,
+            Feature::WorkspaceSelectionV3,
+            Feature::WorkspaceSelectionV4,
+            Feature::WorkspaceAppsV1,
             Feature::WorkspaceTradeV1,
             Feature::WorkspaceTradeTimeV1,
         ],
@@ -1303,6 +1346,34 @@ mod tests {
         let engine =
             nsh_engine::Engine::start(config, || nsh_core::ApproxTextEngine, NoWindow).unwrap();
         (host, engine, rx)
+    }
+
+    #[test]
+    fn workspace_apps_full_hello_fits_wire_budget() {
+        use aleph_protocol::{system_hello::negotiate_features, JsonRpcRequest, JsonRpcResponse};
+        let params = hello();
+        let id = json!("a".repeat(36));
+        let request = JsonRpcRequest::with_id("system.hello", Some(json!(params)), id.clone());
+        let features = negotiate_features(&params.features, &params.features);
+        assert!(features.contains(&Feature::WorkspaceSelectionV4));
+        assert!(aleph_protocol::system_hello::admits_workspace_apps(
+            &features
+        ));
+        let response = JsonRpcResponse::success(
+            id,
+            json!({
+                "protocol":params.protocol, "server":{"name":"aleph", "version":env!("CARGO_PKG_VERSION")},
+                "connection_id":format!("ipc-{}", "a".repeat(36)), "features":features,
+                "subject":"b".repeat(32), "first_ai_required":true,
+                "limits":{"max_message_bytes":1024,"max_inflight_requests":8}
+            }),
+        );
+        for frame in [
+            serde_json::to_vec(&request).unwrap(),
+            serde_json::to_vec(&response).unwrap(),
+        ] {
+            assert!(frame.len() <= 1024, "{} bytes", frame.len());
+        }
     }
 
     #[test]
@@ -1503,6 +1574,35 @@ mod tests {
             topic_event_payload(warning),
             json!({ "topic": "connection.warning", "data": { "reason": "events_overflow" } })
         );
+        let params = json!({
+            "type":"chat_answer","session_key":"agent:main:main","run_id":"r-1",
+            "session_instance":"s","revision":"1",
+            "block":{"catalog_version":2,"id":"a","fallback":"text","complete":true,
+                "layout":[{"id":"t"}],"components":[{"type":"text","id":"t","text":"text"}],
+                "inputs":{},"series":[]}
+        });
+        let answer: StreamEvent = serde_json::from_value(params.clone()).unwrap();
+        assert_eq!(
+            stream_event_payload(&answer).unwrap(),
+            json!({ "topic": "stream.chat_answer", "data": params })
+        );
+        assert!(hello().features.contains(&Feature::ChatTranscript));
+        assert!(hello().features.contains(&Feature::WorkspaceV1));
+        assert!(hello().features.contains(&Feature::WorkspaceCatalogV2));
+        assert!(aleph_protocol::system_hello::admits_selection_v4(
+            &hello().features
+        ));
+        assert!(hello().features.contains(&Feature::WorkspaceSelectionV2));
+        use aleph_protocol::workbench::selection::Component;
+        for component in [Component::Paragraph, Component::Chart] {
+            assert!(aleph_protocol::system_hello::admits_selection_v3(
+                &hello().features,
+                &component,
+            ));
+        }
+        assert!(aleph_protocol::system_hello::admits_design_review(
+            &hello().features
+        ));
         assert!(hello().features.contains(&Feature::LiveEvents));
         assert!(hello().features.contains(&Feature::WorkspaceCatalogV1));
         assert!(hello().features.contains(&Feature::WorkspaceTradeV1));
@@ -1531,18 +1631,21 @@ mod tests {
 
     #[test]
     fn remote_target_takes_precedence_over_any_local_override() {
+        #[cfg(not(windows))]
         let socket = std::env::temp_dir().join("aleph.sock");
+        #[cfg(windows)]
+        let socket = PathBuf::from(r"\\.\pipe\aleph-panel-test");
         let remote = "wss://gw.example/ws";
         let remote_target = Target::resolve(Some(remote), Some(socket.clone().into()));
         assert_eq!(remote_target, Target::Remote(remote.into()));
         assert!(!remote_target.uses_desktop_ipc());
-        #[cfg(all(unix, feature = "embedded-core"))]
+        #[cfg(all(any(unix, windows), feature = "embedded-core"))]
         {
             let bundled = Target::resolve(None, None);
             assert_eq!(bundled, Target::Bundled);
             assert!(bundled.uses_desktop_ipc());
         }
-        #[cfg(not(all(unix, feature = "embedded-core")))]
+        #[cfg(not(all(any(unix, windows), feature = "embedded-core")))]
         assert!(matches!(
             Target::resolve(None, None),
             Target::Unavailable(_)
@@ -1551,12 +1654,16 @@ mod tests {
             Target::resolve(None, Some("aleph.sock".into())),
             Target::Unavailable(_)
         ));
-        if cfg!(unix) {
-            assert_eq!(
-                Target::resolve(None, Some(socket.clone().into())),
-                Target::Local(socket)
-            );
-        }
+        #[cfg(windows)]
+        assert!(matches!(
+            Target::resolve(None, Some(r"\\remote\pipe\aleph-panel-test".into())),
+            Target::Unavailable(_)
+        ));
+        #[cfg(any(unix, windows))]
+        assert_eq!(
+            Target::resolve(None, Some(socket.clone().into())),
+            Target::Local(socket)
+        );
 
         let host = HostChannel::default();
         let handle = Handle::start(

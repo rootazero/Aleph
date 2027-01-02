@@ -413,6 +413,10 @@ pub struct GatewayEventBus {
     typed_sender: broadcast::Sender<GatewayEventFrame>,
 }
 
+// Reserve this exact serialized prefix on the string bus. The raw publisher
+// cannot create it, and the receiving edge rejects every other spelling.
+pub(super) const ANSWER_PREFIX: &str = r#"{"answer_owner":"#;
+
 impl GatewayEventBus {
     /// Create a new event bus with default channel size.
     #[must_use]
@@ -567,11 +571,38 @@ impl GatewayEventBus {
         Ok(typed_count.max(str_count))
     }
 
+    pub(super) fn publish_chat_answer(
+        &self,
+        owner: &str,
+        answer: &aleph_protocol::workbench::answer::ChatAnswer,
+    ) {
+        #[derive(Serialize)]
+        struct Publication<'a> {
+            answer_owner: &'a str,
+            #[serde(flatten)]
+            event: TopicEvent,
+        }
+        let event = TopicEvent::new(
+            aleph_protocol::workbench::answer::CHAT_ANSWER_TOPIC,
+            serde_json::json!(answer),
+        );
+        let wire = serde_json::to_string(&Publication {
+            answer_owner: owner,
+            event,
+        })
+        .expect("JSON answer event");
+        debug_assert!(wire.starts_with(ANSWER_PREFIX));
+        let _ = self.sender.send(wire);
+    }
+
     /// Publish a raw JSON string event to the string channel.
     ///
     /// For new code, prefer `publish_frame()` to get typed channel support.
     pub fn publish(&self, event: impl AsRef<str>) -> usize {
         let event_str = event.as_ref();
+        if event_str.starts_with(ANSWER_PREFIX) {
+            return 0;
+        }
         let preview = if event_str.chars().count() > 100 {
             let truncated: String = event_str.chars().take(100).collect();
             format!("{truncated}...")

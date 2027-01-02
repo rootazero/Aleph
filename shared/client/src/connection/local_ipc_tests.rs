@@ -60,7 +60,7 @@ async fn local_client_uses_hello_and_correlates_out_of_order() {
                 "server": {"name": "fixture", "version": "1"},
                 "connection_id": "fixture-connection",
                 "first_ai_required": true,
-                "features": [],
+                "features": ["workspace_catalog_v1", "workspace_catalog_v2"],
                 "limits": {"max_message_bytes": MAX_FRAME_BYTES, "max_inflight_requests": 2},
             }),
         );
@@ -119,7 +119,7 @@ async fn local_client_uses_hello_and_correlates_out_of_order() {
         let hello = serde_json::from_value(json!({
             "protocol": {"major": 1, "minor": 0},
             "client": {"name": "fixture", "version": "1", "platform": std::env::consts::OS, "ui_runtime": "test"},
-            "features": [],
+            "features": ["workspace_catalog_v1", "workspace_catalog_v2"],
         })).unwrap();
         let (client, _events) = AlephClient::connect_local(&endpoint, &hello).await.unwrap();
         assert!(!client.hello_live_events());
@@ -188,6 +188,7 @@ async fn local_client_uses_hello_and_correlates_out_of_order() {
             assert_local_start_is_ordered_with_retirement(client.clone()).await
         });
         closed.unwrap();
+        assert!(!client.transport_interrupted());
         assert!(matches!(unanswered, Err(CliError::Disconnected(_))));
     };
     timeout(HELLO_TIMEOUT, async {
@@ -268,12 +269,75 @@ async fn local_client_delivers_live_events_only_when_requested() {
         }))
         .unwrap()
     };
+    let full = [
+        "live_events",
+        "chat_transcript",
+        "workspace_v1",
+        "workspace_catalog_v1",
+        "workspace_catalog_v2",
+        "workspace_selection_v2",
+    ];
+    let apps = [&full[..1], &full[2..5], &["workspace_apps_v1"]].concat();
+    let v4 = [&full[..5], &["workspace_selection_v4"]].concat();
+    let v3 = [
+        &full[..5],
+        &[
+            "workspace_selection_v3",
+            "workspace_document_v1",
+            "workspace_trade_v1",
+            "workspace_trade_time_v1",
+        ],
+    ]
+    .concat();
+    let review = [
+        "live_events",
+        "workspace_v1",
+        "workspace_catalog_v1",
+        "workspace_catalog_v2",
+        "workspace_design_v1",
+        "workspace_design_review_v1",
+    ];
+    let duplicate = |feature| {
+        let mut features = full.to_vec();
+        features.push(feature);
+        features
+    };
+    let mut invalid = vec![
+        (&apps[..4], apps.clone()),
+        (&apps[..], apps[1..].to_vec()),
+        (&apps[..], [apps.as_slice(), &apps[4..]].concat()),
+        (&v4[..5], v4.clone()),
+        (&v4[..], v4[1..].to_vec()),
+        (&v4[..], [v4.as_slice(), &v4[5..]].concat()),
+        (&v3[..], v3[..6].to_vec()),
+        (&v3[..], [v3.as_slice(), &v3[5..6]].concat()),
+        (&v3[..6], v3.to_vec()),
+        (&review[..5], review.to_vec()),
+        (&review[..], vec![review[5]]),
+        (&review[..], [review.as_slice(), &review[5..]].concat()),
+        (&full[..0], vec!["live_events"]),
+        (&full[..5], full.to_vec()),
+        (&full[..], duplicate("workspace_selection_v2")),
+        (&full[..], duplicate("live_events")),
+    ];
+    for index in 0..review.len() - 1 {
+        let mut partial = review.to_vec();
+        partial.remove(index);
+        invalid.push((&review[..], partial));
+    }
     let peer = async {
-        for features in [
-            json!(["live_events"]),
+        let valid = [
             json!(["live_events"]),
             json!(["live_events", "chat_transcript"]),
-        ] {
+            json!(full),
+            json!(review),
+            json!(v3[..7]),
+            json!([&v3[..6], &v3[7..]].concat()),
+            json!(v3),
+            json!(v4),
+            json!(apps),
+        ];
+        for features in invalid.iter().map(|(_, grant)| json!(grant)).chain(valid) {
             let (mut stream, _) = listener.accept().await.unwrap();
             let hello: JsonRpcRequest =
                 serde_json::from_str(&read_frame(&mut stream).await.unwrap().unwrap()).unwrap();
@@ -293,6 +357,10 @@ async fn local_client_delivers_live_events_only_when_requested() {
                     "type":"chat_tool","run_id":"r-1","seq":1,"tool_call_id":"call-1",
                     "change":{"kind":"started","display_name":"Tool","args_text":""}}})
                 .to_string(),
+                json!({"jsonrpc":"2.0","method":"stream.chat_answer","params":{
+                    "type":"chat_answer","session_key":"agent:main:main","run_id":"r-1","session_instance":"s","revision":"1",
+                    "block":{"catalog_version":2,"id":"a","fallback":"text","complete":true,"layout":[{"id":"t"}],
+                    "components":[{"type":"text","id":"t","text":"text"}],"inputs":{},"series":[]}}}).to_string(),
                 json!({"jsonrpc":"2.0","method":"stream.run_accepted","params":{
                     "type":"run_accepted","run_id":"r-1","session_key":"agent:main:main","accepted_at":"t"}})
                 .to_string(),
@@ -313,22 +381,59 @@ async fn local_client_delivers_live_events_only_when_requested() {
         }
     };
     let caller = async {
-        let refused = AlephClient::connect_local(&endpoint, &hello_params(json!([]))).await;
-        assert!(refused.is_err(), "unrequested feature granted");
-        for granted in [false, true] {
-            let (client, mut events) = AlephClient::connect_local(
-                &endpoint,
-                &hello_params(json!(["live_events", "chat_transcript"])),
-            )
-            .await
-            .unwrap();
+        for (requested, grant) in &invalid {
+            let refused =
+                AlephClient::connect_local(&endpoint, &hello_params(json!(requested))).await;
+            assert!(
+                matches!(refused, Err(crate::CliError::Connection(message))
+                if message == "Invalid Desktop IPC hello result"),
+                "requested {requested:?}, granted {grant:?}"
+            );
+        }
+        for (granted, answer, reviewed, paragraph, time, research, summaries) in [
+            (false, false, false, false, false, false, false),
+            (true, false, false, false, false, false, false),
+            (true, true, false, false, false, false, false),
+            (false, false, true, false, false, false, false),
+            (true, true, false, true, false, false, false),
+            (true, true, false, false, true, false, false),
+            (true, true, false, true, true, false, false),
+            (true, true, false, false, false, true, false),
+            (false, false, false, false, false, false, true),
+        ] {
+            let requested = [
+                full.as_slice(),
+                &review[4..],
+                &v3[5..],
+                &v4[5..],
+                &apps[4..],
+            ]
+            .concat();
+            let (client, mut events) =
+                AlephClient::connect_local(&endpoint, &hello_params(json!(requested)))
+                    .await
+                    .unwrap();
             assert!(client.hello_live_events());
+            assert_eq!(
+                client.hello_workspace_selection_v2(),
+                answer && !paragraph && !time && !research
+            );
+            assert_eq!(client.hello_workspace_selection_v4(), research);
+            assert_eq!(client.hello_workspace_apps_v1(), summaries);
+            let selection = client.hello_workspace_selection_v3();
+            assert_eq!((selection.paragraph, selection.time), (paragraph, time));
+            assert_eq!(client.hello_workspace_design_review_v1(), reviewed);
             let mut topics = client.take_topic_events().unwrap();
             if granted {
                 assert!(matches!(
                     events.recv().await,
                     Some(StreamEvent::ChatTool { seq: 1, .. })
                 ));
+            }
+            if answer {
+                let event = events.recv().await.unwrap();
+                assert_eq!(event.run_id(), "r-1");
+                assert!(matches!(event, StreamEvent::ChatAnswer { .. }));
             }
             match events.recv().await.unwrap() {
                 StreamEvent::RunAccepted { run_id, .. } => assert_eq!(run_id, "r-1"),
@@ -341,7 +446,16 @@ async fn local_client_delivers_live_events_only_when_requested() {
             let topic = topics.recv().await.unwrap();
             assert_eq!(topic.topic, "connection.warning");
             assert_eq!(client.stream_continuity().dropped_events, 0);
-            drop(client);
+            assert!(matches!(
+                client.call::<(), serde_json::Value>("fixture", None).await,
+                Err(crate::CliError::Disconnected(_))
+            ));
+            assert!(!client.hello_workspace_selection_v4());
+            assert!(!client.hello_workspace_apps_v1());
+            assert!(!client.hello_workspace_design_review_v1());
+            assert_eq!(client.hello_workspace_selection_v3(), Default::default());
+            // IPC EOF alone is ambiguous, even following valid events.
+            assert!(!client.transport_interrupted());
         }
     };
     timeout(Duration::from_secs(5), async { tokio::join!(peer, caller) })
@@ -503,4 +617,57 @@ async fn local_panel_voice_abort_uses_exact_wire_lane_and_timeout_retires_socket
         assert!(matches!(second.await, Err(CliError::Disconnected(_))));
         assert!(matches!(cleanup.await, Err(CliError::Disconnected(_))));
     }).await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_client_rejects_blank_hello_identifiers() {
+    use crate::{error::CliError, AlephClient};
+    use aleph_protocol::{JsonRpcRequest, JsonRpcResponse};
+    use serde_json::json;
+
+    let (_dir, endpoint, listener) = local_listener();
+    let hello = serde_json::from_value(json!({
+        "protocol": {"major": 1, "minor": 0},
+        "client": {"name": "fixture", "version": "1", "platform": std::env::consts::OS, "ui_runtime": "test"},
+        "features": [],
+    }))
+    .unwrap();
+    let mut accepted = Vec::new();
+    for (id, name, version) in [
+        (" \t", "fixture", "1"),
+        ("ipc", "", "1"),
+        ("ipc", "\u{3000}", "1"),
+        ("ipc", "fixture", ""),
+        ("ipc", "fixture", " \n"),
+    ] {
+        let peer = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request: JsonRpcRequest =
+                serde_json::from_str(&read_frame(&mut stream).await.unwrap().unwrap()).unwrap();
+            assert_eq!(request.method, "system.hello");
+            let response = JsonRpcResponse::success(
+                request.id.unwrap(),
+                json!({
+                    "protocol": {"major": 1, "minor": 0},
+                    "server": {"name": name, "version": version},
+                    "connection_id": id,
+                    "features": [],
+                    "limits": {"max_message_bytes": MAX_FRAME_BYTES, "max_inflight_requests": 2},
+                }),
+            );
+            write_frame(&mut stream, &serde_json::to_string(&response).unwrap())
+                .await
+                .unwrap();
+            // Keep the peer open so EOF cannot mask a bad handshake.
+            stream
+        };
+        let (_stream, result) = tokio::join!(peer, AlephClient::connect_local(&endpoint, &hello));
+        match result {
+            Err(CliError::Connection(reason)) if reason == "Invalid Desktop IPC hello result" => {}
+            Err(error) => panic!("unexpected error: {error}"),
+            Ok(_) => accepted.push((id, name, version)),
+        }
+    }
+    assert!(accepted.is_empty(), "accepted {accepted:?}");
 }

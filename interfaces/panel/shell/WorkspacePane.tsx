@@ -181,7 +181,7 @@ export function WorkspacePane(props: {
                 </If>
                 <If when={touchLayout() && props.pick}>
                   <PanelAction testID="workspace-title" class="min-w-0 flex-1" tone="quiet" accessibilityLabel={props.title} onPress={pick}>
-                    <Text role="header" accessibilityLevel={2} class="truncate text-sm font-semibold text-foreground">{props.title}</Text>
+                    <Text role="header" accessibilityLevel={2} accessibilityLabel={props.title} class="w-full min-w-0 truncate text-sm font-semibold text-foreground">{props.title}</Text>
                   </PanelAction>
                 </If>
                 {props.actions}

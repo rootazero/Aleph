@@ -502,6 +502,7 @@ mod tests {
             hunks,
             added: 0,
             removed: 0,
+            versions: None,
             unavailable: None,
         }
     }

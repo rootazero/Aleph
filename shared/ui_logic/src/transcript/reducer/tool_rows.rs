@@ -184,6 +184,8 @@ mod history_tool_tests {
     #[test]
     fn repeated_history_tool_updates_keep_first_position_and_newest_status() {
         let older = HistoryToolCall {
+            request_row_id: None,
+            evidence_revision: None,
             run_id: "run-a".into(),
             call_id: "call-1".into(),
             name: "file_edit".into(),
@@ -192,6 +194,7 @@ mod history_tool_tests {
             delivery_missing: false,
             duration_ms: None,
             presentation: None,
+            code_check: None,
         };
         let newer = HistoryToolCall {
             status: HistoryToolStatus::Succeeded,

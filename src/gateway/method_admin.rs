@@ -921,6 +921,7 @@ mod tests {
             "artifacts.list",
             "workbench.list",
             "workbench.get",
+            "workbench.application",
             "workbench.review",
             "workbench.create",
             "workbench.import",

@@ -3,7 +3,7 @@ use aleph_protocol::workbench::{Block, CellMap, CellValue, Grid, Op, ResourceKey
 use std::collections::HashSet;
 use WorkbenchError::{Invalid, TooLarge};
 
-fn axis(ids: &[String]) -> Result<HashSet<&str>, WorkbenchError> {
+pub(super) fn axis(ids: &[String]) -> Result<HashSet<&str>, WorkbenchError> {
     let unique: HashSet<_> = ids.iter().map(String::as_str).collect();
     if unique.len() != ids.len() || ids.iter().any(|id| id.trim().is_empty()) {
         return Err(Invalid);

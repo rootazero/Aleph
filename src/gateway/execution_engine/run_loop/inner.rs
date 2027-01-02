@@ -1748,26 +1748,20 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     .is_some();
             let resume_in_run = continuing || retry;
             let resume = resume_in_run || request.is_resume();
+            let (turn_input, feedback_marker) =
+                crate::gateway::handlers::agent::AcceptedMessage::feedback_context(request, resume)
+                    .await?;
             let flow_input = if resume_in_run {
                 state.resume_input()
             } else if resume {
                 crate::orchestrator::FlowInput::Resume
-            } else if pending_media.is_some() || !attachment_markers.is_empty() {
-                // Prior turns already exist in the event log. Seed only this
-                // attachment turn, never append a second copy of history.
-                let message = crate::session::events::MessageContent {
-                    text: effective_user_input.clone(),
-                    blocks: attachment_markers.clone(),
-                    thinking: None,
-                    thinking_signature: None,
-                };
-                match &pending_media {
-                    Some(media) => crate::orchestrator::FlowInput::PendingAttachments {
-                        message,
-                        media: media.clone(),
-                    },
-                    None => crate::orchestrator::FlowInput::Multimodal(vec![message]),
-                }
+            } else if let Some(input) = crate::orchestrator::FlowInput::marked_turn(
+                &effective_user_input,
+                &attachment_markers,
+                feedback_marker,
+                pending_media.as_ref(),
+            ) {
+                input
             } else {
                 super::super::helpers::history_to_flow_input(
                     history.clone(),
@@ -1944,6 +1938,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     attempt < MAX_FALLBACK_ATTEMPTS,
                     chat_cancellation,
                 );
+                let dispatch = crate::context::turn_input::PENDING.scope(turn_input, dispatch);
                 let listen = async {
                     while changes.changed().await.is_ok() {
                         super::super::shell_native::wake_online(&tool_service, &cancel_token).await;

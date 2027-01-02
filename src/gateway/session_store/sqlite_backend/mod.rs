@@ -115,6 +115,21 @@ fn read_chat_binding(
     Ok(record.filter(|r| r.for_session(key)))
 }
 
+pub(super) fn workbench_metadata(
+    conn: &rusqlite::Connection,
+    key: &str,
+    id: i64,
+) -> Option<SessionMetadata> {
+    let meta = conn
+        .query_row(
+            &format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE key=? AND id=?"),
+            params![key, id],
+            map_session_metadata,
+        )
+        .ok()?;
+    (meta.state != Some(SessionState::Stopped)).then_some(meta)
+}
+
 #[async_trait]
 impl SessionStore for SessionManager {
     fn thinking_default(&self, subject: &str) -> Option<crate::agents::thinking::ThinkLevel> {
@@ -333,6 +348,23 @@ impl SessionStore for SessionManager {
 
     async fn get_or_create(&self, key: &SessionKey) -> Result<SessionMetadata, SessionStoreError> {
         self.get_or_create(key).await.map_err(map_err)
+    }
+
+    async fn capture_workbench_session(
+        &self,
+        key: &SessionKey,
+        instance: &str,
+    ) -> Option<super::WorkbenchSession> {
+        let id: i64 = instance.strip_prefix("sqlite:")?.parse().ok()?;
+        if format!("sqlite:{id}") != instance {
+            return None;
+        }
+        let conn = self.conn.try_lock().ok()?;
+        let meta = workbench_metadata(&conn, &key.to_key_string(), id)?;
+        Some(super::WorkbenchSession {
+            meta,
+            backend: super::WorkbenchBackend::Sqlite(self.conn.clone(), id),
+        })
     }
 
     async fn workbench_instance(&self, key: &SessionKey) -> Result<String, SessionStoreError> {

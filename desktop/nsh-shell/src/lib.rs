@@ -3,6 +3,11 @@
 //! binary runs the same root through [`run_command_line`] for status
 //! queries, `--connect` and debug QA.
 
+#[cfg(target_os = "linux")]
+extern crate aleph_nsh_platform as nsh_platform_linux;
+#[cfg(target_os = "windows")]
+extern crate aleph_nsh_platform as nsh_platform_windows;
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn host_locale() -> aleph_i18n::Locale {
     aleph_i18n::Locale::resolve(nsh_core::prelude::locale().as_str())

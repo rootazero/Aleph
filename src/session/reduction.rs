@@ -1704,6 +1704,7 @@ mod tests {
 
     fn run_meta(run: &str) -> SessionEvent {
         SessionEvent::AssistantRunMeta {
+            answer: None,
             turn_id: TurnId::new_v4(),
             run_id: run.to_string(),
             author_agent_id: None,

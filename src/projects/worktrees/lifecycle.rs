@@ -656,7 +656,8 @@ impl<R: LifecycleResources> Lifecycle<'_, R> {
                 Ok(WorktreeState::Ready)
             }
             Remove => {
-                git::mutate(root, &["worktree", "remove", "--", &tree.path], lease)
+                let destination = git::worktree_argument(root, &tree.path);
+                git::mutate(root, &["worktree", "remove", "--", destination], lease)
                     .await
                     .map_err(|_| "Git refused worktree removal")?;
                 Ok(WorktreeState::Removed)

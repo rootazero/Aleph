@@ -61,8 +61,14 @@ pub enum Feature {
     /// The Panel can decode the sheet workspace descriptor in a snapshot.
     WorkspaceSheetV1,
     WorkspaceDesignV1,
+    WorkspaceDesignReviewV1,
     WorkspaceDocumentV1,
     WorkspaceCatalogV1,
+    WorkspaceCatalogV2,
+    WorkspaceAppsV1,
+    WorkspaceSelectionV2,
+    WorkspaceSelectionV3,
+    WorkspaceSelectionV4,
     WorkspaceTradeV1,
     /// Simulation reads encode bar and fill timestamps as decimal u64 strings.
     WorkspaceTradeTimeV1,
@@ -82,8 +88,14 @@ impl Serialize for Feature {
             Feature::WorkspaceV1 => s.serialize_str("workspace_v1"),
             Feature::WorkspaceSheetV1 => s.serialize_str("workspace_sheet_v1"),
             Feature::WorkspaceDesignV1 => s.serialize_str("workspace_design_v1"),
+            Feature::WorkspaceDesignReviewV1 => s.serialize_str("workspace_design_review_v1"),
             Feature::WorkspaceDocumentV1 => s.serialize_str("workspace_document_v1"),
             Feature::WorkspaceCatalogV1 => s.serialize_str("workspace_catalog_v1"),
+            Feature::WorkspaceCatalogV2 => s.serialize_str("workspace_catalog_v2"),
+            Feature::WorkspaceAppsV1 => s.serialize_str("workspace_apps_v1"),
+            Feature::WorkspaceSelectionV2 => s.serialize_str("workspace_selection_v2"),
+            Feature::WorkspaceSelectionV3 => s.serialize_str("workspace_selection_v3"),
+            Feature::WorkspaceSelectionV4 => s.serialize_str("workspace_selection_v4"),
             Feature::WorkspaceTradeV1 => s.serialize_str("workspace_trade_v1"),
             Feature::WorkspaceTradeTimeV1 => s.serialize_str("workspace_trade_time_v1"),
             Feature::WorkspaceTray => s.serialize_str("workspace_tray"),
@@ -105,8 +117,14 @@ impl<'de> Deserialize<'de> for Feature {
             "workspace_v1" => Feature::WorkspaceV1,
             "workspace_sheet_v1" => Feature::WorkspaceSheetV1,
             "workspace_design_v1" => Feature::WorkspaceDesignV1,
+            "workspace_design_review_v1" => Feature::WorkspaceDesignReviewV1,
             "workspace_document_v1" => Feature::WorkspaceDocumentV1,
             "workspace_catalog_v1" => Feature::WorkspaceCatalogV1,
+            "workspace_catalog_v2" => Feature::WorkspaceCatalogV2,
+            "workspace_apps_v1" => Feature::WorkspaceAppsV1,
+            "workspace_selection_v2" => Feature::WorkspaceSelectionV2,
+            "workspace_selection_v3" => Feature::WorkspaceSelectionV3,
+            "workspace_selection_v4" => Feature::WorkspaceSelectionV4,
             "workspace_trade_v1" => Feature::WorkspaceTradeV1,
             "workspace_trade_time_v1" => Feature::WorkspaceTradeTimeV1,
             "workspace_tray" => Feature::WorkspaceTray,
@@ -130,8 +148,14 @@ impl Feature {
                 | Feature::WorkspaceV1
                 | Feature::WorkspaceSheetV1
                 | Feature::WorkspaceDesignV1
+                | Feature::WorkspaceDesignReviewV1
                 | Feature::WorkspaceDocumentV1
                 | Feature::WorkspaceCatalogV1
+                | Feature::WorkspaceCatalogV2
+                | Feature::WorkspaceAppsV1
+                | Feature::WorkspaceSelectionV2
+                | Feature::WorkspaceSelectionV3
+                | Feature::WorkspaceSelectionV4
                 | Feature::WorkspaceTradeV1
                 | Feature::WorkspaceTradeTimeV1
         )
@@ -175,6 +199,76 @@ pub fn negotiate_version(
     })
 }
 
+/// Recheck the full summary grant before projecting an application.
+pub fn admits_workspace_apps(features: &[Feature]) -> bool {
+    use Feature::*;
+    [
+        WorkspaceAppsV1,
+        WorkspaceV1,
+        WorkspaceCatalogV1,
+        WorkspaceCatalogV2,
+        LiveEvents,
+    ]
+    .iter()
+    .all(|feature| features.contains(feature))
+}
+
+/// Check the full grant again when admitting a design review operation.
+pub fn admits_design_review(features: &[Feature]) -> bool {
+    use Feature::*;
+    [
+        WorkspaceDesignReviewV1,
+        WorkspaceV1,
+        WorkspaceDesignV1,
+        WorkspaceCatalogV1,
+        WorkspaceCatalogV2,
+        LiveEvents,
+    ]
+    .iter()
+    .all(|feature| features.contains(feature))
+}
+
+/// A v3 grant only covers the sources negotiated by this connection.
+pub fn admits_selection_v3(
+    features: &[Feature],
+    component: &crate::workbench::selection::Component,
+) -> bool {
+    use crate::workbench::selection::Component;
+    use Feature::*;
+    [
+        WorkspaceV1,
+        WorkspaceCatalogV1,
+        WorkspaceCatalogV2,
+        LiveEvents,
+        ChatTranscript,
+        WorkspaceSelectionV3,
+    ]
+    .iter()
+    .all(|feature| features.contains(feature))
+        && match component {
+            Component::Paragraph => features.contains(&WorkspaceDocumentV1),
+            Component::Chart => {
+                features.contains(&WorkspaceTradeV1) && features.contains(&WorkspaceTradeTimeV1)
+            }
+            _ => false,
+        }
+}
+
+/// Wire support only. Research access must be checked separately by the gateway.
+pub fn admits_selection_v4(features: &[Feature]) -> bool {
+    use Feature::*;
+    [
+        WorkspaceV1,
+        WorkspaceCatalogV1,
+        WorkspaceCatalogV2,
+        LiveEvents,
+        ChatTranscript,
+        WorkspaceSelectionV4,
+    ]
+    .iter()
+    .all(|feature| features.contains(feature))
+}
+
 /// Select distinct implemented features in the client's preference order.
 pub fn negotiate_features(requested: &[Feature], implemented: &[Feature]) -> Vec<Feature> {
     let mut negotiated = Vec::new();
@@ -186,12 +280,228 @@ pub fn negotiate_features(requested: &[Feature], implemented: &[Feature]) -> Vec
     if !negotiated.contains(&Feature::LiveEvents) {
         negotiated.retain(|feature| *feature != Feature::ChatTranscript);
     }
+    if !negotiated.contains(&Feature::WorkspaceCatalogV1) {
+        negotiated.retain(|feature| *feature != Feature::WorkspaceCatalogV2);
+    }
+    if !negotiated.contains(&Feature::WorkspaceV1)
+        || !negotiated.contains(&Feature::WorkspaceCatalogV2)
+        || !negotiated.contains(&Feature::ChatTranscript)
+    {
+        negotiated.retain(|feature| *feature != Feature::WorkspaceSelectionV2);
+    }
+    use crate::workbench::selection::Component;
+    if !admits_selection_v3(&negotiated, &Component::Paragraph)
+        && !admits_selection_v3(&negotiated, &Component::Chart)
+    {
+        negotiated.retain(|feature| *feature != Feature::WorkspaceSelectionV3);
+    }
+    if !admits_selection_v4(&negotiated) {
+        negotiated.retain(|feature| *feature != Feature::WorkspaceSelectionV4);
+    }
+    if !admits_workspace_apps(&negotiated) {
+        negotiated.retain(|feature| *feature != Feature::WorkspaceAppsV1);
+    }
+    if !admits_design_review(&negotiated) {
+        negotiated.retain(|feature| *feature != Feature::WorkspaceDesignReviewV1);
+    }
     negotiated
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_apps_require_the_complete_grant_on_both_peers() {
+        use Feature::*;
+        let apps: Feature = serde_json::from_str(r#""workspace_apps_v1""#).unwrap();
+        assert_eq!(apps, WorkspaceAppsV1);
+        assert_eq!(
+            serde_json::to_string(&apps).unwrap(),
+            r#""workspace_apps_v1""#
+        );
+        let all = [
+            apps,
+            WorkspaceV1,
+            WorkspaceCatalogV1,
+            WorkspaceCatalogV2,
+            LiveEvents,
+        ];
+        let subsets: Vec<Vec<_>> = (0..1 << all.len())
+            .map(|mask| {
+                all.iter()
+                    .enumerate()
+                    .filter(|(i, _)| mask & (1 << i) != 0)
+                    .map(|(_, feature)| feature.clone())
+                    .collect()
+            })
+            .collect();
+        for client in &subsets {
+            assert_eq!(admits_workspace_apps(client), client == &all);
+            for server in &subsets {
+                let grant = negotiate_features(client, server);
+                let expected = client == &all && server == &all;
+                assert_eq!(grant.contains(&WorkspaceAppsV1), expected);
+                assert_eq!(admits_workspace_apps(&grant), expected);
+            }
+        }
+        let mut legacy = all.clone();
+        legacy[0] = Unknown("workspace_apps_v1".into());
+        assert!(!admits_workspace_apps(&legacy));
+        for grant in [
+            negotiate_features(&legacy, &all),
+            negotiate_features(&all, &legacy),
+        ] {
+            assert_eq!(grant, all[1..]);
+        }
+    }
+
+    #[test]
+    fn design_review_requires_both_peers_to_support_every_dependency() {
+        use Feature::*;
+        let review: Feature = serde_json::from_str(r#""workspace_design_review_v1""#).unwrap();
+        assert!(review.is_known());
+        assert_eq!(
+            serde_json::to_string(&review).unwrap(),
+            r#""workspace_design_review_v1""#
+        );
+        let all = [
+            review.clone(),
+            WorkspaceV1,
+            WorkspaceDesignV1,
+            WorkspaceCatalogV1,
+            WorkspaceCatalogV2,
+            LiveEvents,
+        ];
+        let subsets: Vec<Vec<_>> = (0..1 << all.len())
+            .map(|mask| {
+                all.iter()
+                    .enumerate()
+                    .filter(|(i, _)| mask & (1 << i) != 0)
+                    .map(|(_, feature)| feature.clone())
+                    .collect()
+            })
+            .collect();
+        for requested in &subsets {
+            assert_eq!(admits_design_review(requested), requested == &all);
+            for implemented in &subsets {
+                let granted = negotiate_features(requested, implemented);
+                assert_eq!(
+                    granted.contains(&review),
+                    requested == &all && implemented == &all
+                );
+            }
+        }
+        let mut repeated = all.to_vec();
+        repeated.extend([Unknown("workspace_design_review_v2".into()), review]);
+        assert_eq!(negotiate_features(&repeated, &repeated), all);
+    }
+
+    #[test]
+    fn workspace_selection_v3_requires_history_and_one_complete_source() {
+        use Feature::*;
+        let v3: Feature = serde_json::from_str(r#""workspace_selection_v3""#).unwrap();
+        for source in [
+            vec![WorkspaceDocumentV1],
+            vec![WorkspaceTradeV1, WorkspaceTradeTimeV1],
+        ] {
+            let mut all = vec![
+                WorkspaceV1,
+                WorkspaceCatalogV1,
+                WorkspaceCatalogV2,
+                LiveEvents,
+                ChatTranscript,
+                v3.clone(),
+            ];
+            all.extend(source);
+            assert_eq!(negotiate_features(&all, &all), all);
+            for i in 0..all.len() {
+                let mut missing = all.clone();
+                missing.remove(i);
+                assert!(!negotiate_features(&missing, &all).contains(&v3));
+                assert!(!negotiate_features(&all, &missing).contains(&v3));
+            }
+            all.extend([
+                WorkspaceDocumentV1,
+                WorkspaceTradeV1,
+                WorkspaceTradeTimeV1,
+                v3.clone(),
+            ]);
+            assert_eq!(
+                negotiate_features(&all, &all)
+                    .iter()
+                    .filter(|f| **f == v3)
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(&v3).unwrap(),
+            r#""workspace_selection_v3""#
+        );
+    }
+
+    #[test]
+    fn workspace_selection_v3_does_not_share_grants_between_sources() {
+        use crate::workbench::selection::Component;
+        use Feature::*;
+        for mask in 0..8 {
+            let mut features = vec![
+                WorkspaceV1,
+                WorkspaceCatalogV1,
+                WorkspaceCatalogV2,
+                LiveEvents,
+                ChatTranscript,
+                WorkspaceSelectionV3,
+            ];
+            for (bit, feature) in [
+                (1, WorkspaceDocumentV1),
+                (2, WorkspaceTradeV1),
+                (4, WorkspaceTradeTimeV1),
+            ] {
+                if mask & bit != 0 {
+                    features.push(feature);
+                }
+            }
+            let granted = negotiate_features(&features, &features);
+            assert_eq!(negotiate_features(&granted, &features), granted);
+            assert_eq!(
+                admits_selection_v3(&granted, &Component::Paragraph),
+                mask & 1 != 0
+            );
+            assert_eq!(
+                admits_selection_v3(&granted, &Component::Chart),
+                mask & 6 == 6
+            );
+            assert!(!admits_selection_v3(&granted, &Component::Grid));
+            assert!(!admits_selection_v3(&granted, &Component::Diff));
+        }
+    }
+
+    #[test]
+    fn workspace_selection_v2_requires_explicit_support_and_history() {
+        use Feature::*;
+        let lines: Feature = serde_json::from_str(r#""workspace_selection_v2""#).unwrap();
+        let all = [
+            WorkspaceV1,
+            WorkspaceCatalogV1,
+            WorkspaceCatalogV2,
+            LiveEvents,
+            ChatTranscript,
+            lines.clone(),
+        ];
+        assert_eq!(negotiate_features(&all, &all), all);
+        for i in 0..all.len() {
+            let mut missing = all.to_vec();
+            missing.remove(i);
+            assert!(!negotiate_features(&missing, &all).contains(&lines));
+            assert!(!negotiate_features(&all, &missing).contains(&lines));
+        }
+        assert_eq!(
+            serde_json::to_string(&lines).unwrap(),
+            r#""workspace_selection_v2""#
+        );
+    }
 
     #[test]
     fn version_uses_lower_minor_and_rejects_major_mismatch() {
@@ -205,6 +515,22 @@ mod tests {
         assert_eq!(negotiate_version(&v1_0, &v1_3), Some(v1_0.clone()));
         assert_eq!(negotiate_version(&v1_max, &v1_0), Some(v1_0.clone()));
         assert_eq!(negotiate_version(&v2_0, &v1_0), None);
+    }
+
+    #[test]
+    fn catalog_v2_requires_negotiated_v1_and_preserves_unknown_names() {
+        use Feature::{WorkspaceCatalogV1 as V1, WorkspaceCatalogV2 as V2};
+        let wire = r#"["workspace_catalog_v2","workspace_catalog_v3","workspace_catalog_v1"]"#;
+        let features: Vec<Feature> = serde_json::from_str(wire).unwrap();
+        assert_eq!(
+            features,
+            [V2, Feature::Unknown("workspace_catalog_v3".into()), V1]
+        );
+        assert_eq!(serde_json::to_string(&features).unwrap(), wire);
+        assert_eq!(negotiate_features(&features, &features), [V2, V1]);
+        assert_eq!(negotiate_features(&features, &[V1]), [V1]);
+        assert!(negotiate_features(&features, &[V2]).is_empty());
+        assert!(negotiate_features(&[V2], &features).is_empty());
     }
 
     #[test]
@@ -300,5 +626,32 @@ mod tests {
         assert_eq!(back.subject, None);
         assert!(!back.first_ai_required);
         assert_eq!(serde_json::to_value(&back).unwrap(), wire);
+    }
+
+    #[test]
+    fn selection_v4_requires_explicit_bilateral_support_and_history() {
+        use Feature::*;
+        let v4: Feature = serde_json::from_str(r#""workspace_selection_v4""#).unwrap();
+        assert_eq!(v4, WorkspaceSelectionV4);
+        assert!(v4.is_known());
+        assert_eq!(
+            serde_json::to_string(&v4).unwrap(),
+            r#""workspace_selection_v4""#
+        );
+        let full = [
+            WorkspaceV1,
+            WorkspaceCatalogV1,
+            WorkspaceCatalogV2,
+            LiveEvents,
+            ChatTranscript,
+            v4.clone(),
+        ];
+        assert_eq!(negotiate_features(&full, &full), full);
+        for missing in &full {
+            let partial: Vec<_> = full.iter().filter(|f| *f != missing).cloned().collect();
+            assert!(!admits_selection_v4(&partial));
+            assert!(!negotiate_features(&partial, &full).contains(&v4));
+            assert!(!negotiate_features(&full, &partial).contains(&v4));
+        }
     }
 }

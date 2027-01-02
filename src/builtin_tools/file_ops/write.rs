@@ -214,7 +214,7 @@ impl AlephTool for FileWriteTool {
                 // made every unreadable pre-image say "previous content
                 // unreadable", including the ones the enum has a precise
                 // word for.
-                let change = if let Some(why) = outcome.pre_image_unavailable {
+                let mut change = if let Some(why) = outcome.pre_image_unavailable {
                     aleph_protocol::FileChange::unavailable(
                         outcome.canonical.to_string_lossy(),
                         aleph_protocol::FileChangeKind::Modified,
@@ -227,6 +227,10 @@ impl AlephTool for FileWriteTool {
                         Some(&args.content),
                     )
                 };
+                // An external writer may have changed the file between the two reads.
+                if outcome.unchanged {
+                    change.versions = None;
+                }
                 let presentation = Some(super::diff::presentation_for(vec![change]));
 
                 let write_output = FileWriteOutput {
@@ -293,6 +297,10 @@ mod tests {
             "unchanged must be true for a byte-equal rewrite"
         );
         assert_eq!(out.bytes_written, "same content".len() as u64);
+        let wire = serde_json::to_value(&out).unwrap();
+        assert!(wire["_presentation"]["changes"][0]
+            .get("versions")
+            .is_none());
         let after = fs::metadata(&file).unwrap().modified().unwrap();
         assert_eq!(before, after, "no-op write must not touch mtime");
     }
@@ -402,6 +410,15 @@ mod tests {
         let change = &v["_presentation"]["changes"][0];
         assert_eq!(change["kind"], "modified");
         assert!(!change["hunks"].as_array().unwrap().is_empty());
+        use sha2::{Digest, Sha256};
+        assert_eq!(
+            change["versions"]["before"],
+            hex::encode(Sha256::digest(b"one\ntwo\nthree\n"))
+        );
+        assert_eq!(
+            change["versions"]["after"],
+            hex::encode(Sha256::digest(b"one\nTWO\nthree\n"))
+        );
     }
 
     /// A binary pre-image cannot be diffed — the write still succeeds, and

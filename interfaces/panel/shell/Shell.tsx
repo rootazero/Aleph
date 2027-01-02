@@ -4,13 +4,15 @@ import type { SheetMemory } from "../modules/chat/workbenchDraft";
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in the Rust `aleph/panel` module.
-import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSizeClass, host, lifecycle, pixelRatio, platform, signal, Storage, Text, View, windowSize, type JSX, type Signal, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, fontScale, horizontalSizeClass, host, lifecycle, linkedSignal, pixelRatio, platform, Scroll, signal, Storage, Text, untracked, View, windowSize, type JSX, type Signal, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
-import { draftAttachmentName, type DraftFile } from "../modules/chat/draftAttachments";
+import { selectionView, type SelectionView } from "../modules/chat/workspaceSelection";
+import { draftAttachmentName, type DraftFile, type ExpiredResearch } from "../modules/chat/draftAttachments";
 import { graphemeEnds } from "../modules/chat/liveTextReveal";
 import { Chat } from "../modules/Chat";
+import { ChatAnswer, type OfflineAnswer } from "../modules/chat/ChatAnswer";
 import { SidebarFocus } from "../modules/Sessions";
 import { createExecutionApprovals } from "../modules/chat/ExecutionApprovals";
 import { MemoryNebula } from "../modules/MemoryNebula";
@@ -32,7 +34,7 @@ import { isNativeDesktop } from "./windowBackground";
 import { appearanceController } from "./appearance";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
-import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, type ResearchDrafts, readDashboardSection, type ShellAccess } from "./sdk";
+import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type FailedFeedback, type FeedbackRequest, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type OfflineReader, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, type ResearchDrafts, readDashboardSection, type ShellAccess, selectionDenied } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import type { EmbeddingDraftRecovery } from "./GatewayEmbeddingProviders";
 import type { GenerationDraftRecovery } from "./GatewayGeneration";
@@ -402,6 +404,52 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   }
 
   const workspacePending = signal(false);
+  const selectionViews = ["catalog", "sheet", "document", "trade", "research"] as const;
+  const grantGenerations = { catalog: signal(0), sheet: signal(0), document: signal(0), trade: signal(0), research: signal(0) };
+  const granted = (panel: PanelView | null, view: SelectionView) => !!panel?.workspace.some(row =>
+    row.id === view && row.status === "enabled" && (view !== "catalog" || row.permissions?.includes("workbench.create")));
+  function revokedFiles(file: DraftFile, recoveryOwner: string): ExpiredResearch[] {
+    return selectionView(file) === "research"
+      ? [{ id: file.id, recoveryOwner, expiredResearch: props.i18n.t("workbench.panel.selection_unavailable") }] : [];
+  }
+  function revokedFeedback(request: FeedbackRequest & { textOwner: string }): FailedFeedback {
+    const { text, textOwner } = request;
+    return { text, textOwner, files: request.files.flatMap(file => revokedFiles(file, textOwner)) };
+  }
+  function recoverableFeedback(request: FeedbackRequest, revoked: boolean): FailedFeedback | null {
+    if (!request.textOwner) return null;
+    const owned = { ...request, textOwner: request.textOwner };
+    if (revoked) return revokedFeedback(owned);
+    // Editing the recovered text must not release the selection from its original owner.
+    return { ...owned, files: owned.files.map(file => ({ ...file, recoveryOwner: owned.textOwner })) };
+  }
+  function invalidateFeedbackGrant(view: SelectionView) {
+    const revoked = (file: DraftFile) => selectionView(file) === view;
+    for (const [key, state] of chatComposers) {
+      // Only recovered research requires explicit removal before a text-only retry.
+      const files = (state.files as DraftFile[]).flatMap<DraftFile>(file =>
+        "selection" in file && file.recoveryOwner && revoked(file) ? revokedFiles(file, file.recoveryOwner) : [file]);
+      if (files.length === state.files.length && files.every((file, index) => file === state.files[index]) &&
+          !state.failedFeedback?.some(item => item.files.some(revoked))) continue;
+      const failedFeedback = state.failedFeedback?.map(item =>
+        "params" in item && item.files.some(revoked) ? revokedFeedback(item) : item);
+      chatComposers.set(key, { ...state, files, failedFeedback });
+      composerSettlements.get(key)?.update(value => value + 1);
+    }
+    grantGenerations[view].update(value => value + 1);
+  }
+  function publishSnapshot(next: PanelView) {
+    batch(() => {
+      const previous = view();
+      for (const source of selectionViews) {
+        if (previous?.projectGeneration !== next.projectGeneration ||
+            (granted(previous, source) !== granted(next, source) && (source !== "catalog" || granted(previous, source)))) {
+          invalidateFeedbackGrant(source);
+        }
+      }
+      view.set(next);
+    });
+  }
   effect(() => {
     const current = view();
     if (!current || workspacePending()) return;
@@ -420,6 +468,24 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   let snapshotRequest = 0;
   let projectGeneration = 0;
   let snapshotRevision = 0;
+  function snapshotGuard(owner: number) {
+    const request = snapshotRequest, projectAtStart = projectGeneration, revisionAtStart = snapshotRevision;
+    const grants = selectionViews.map(source => ({ source, generation: untracked(grantGenerations[source]) }));
+    return (next: unknown, ownerActive = true) => {
+      if (owner !== generation()) return false;
+      if (ownerActive && request === snapshotRequest) return true;
+      // A superseded read or disposed DOM tab may revoke only its original grant.
+      // Validate against the revision at dispatch, even if a newer grant arrived first.
+      const current = grants.filter(item => grantGenerations[item.source]() === item.generation && granted(view(), item.source));
+      if (next != null && projectGeneration === projectAtStart && current.length) {
+        const observed = projectPanelView(next, null, connection(), projectAtStart, revisionAtStart);
+        if (!observed.projectionError && observed.projectGeneration === projectAtStart) {
+          for (const { source } of current) if (!granted(observed, source)) invalidateFeedbackGrant(source);
+        }
+      }
+      return false;
+    };
+  }
   function project(next: unknown, stored: string | null): PanelView {
     const made = projectPanelView(next, stored, connection(), projectGeneration, snapshotRevision);
     if (!made.projectionError && next != null) {
@@ -429,9 +495,9 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     return made;
   }
   const load = async (loading: number, room?: ProjectRoom) => {
-    const request = ++snapshotRequest;
+    ++snapshotRequest;
+    const canPublish = snapshotGuard(loading);
     workspacePending.set(true);
-    const current = () => loading === generation() && request === snapshotRequest && (!room || room.current());
     let next: unknown = null;
     let failure: MessageRef | null = null;
     try {
@@ -439,6 +505,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     } catch (error) {
       failure = { key: "shell.panel.capabilities_unavailable_reason", args: { reason: String((error as Error).message) } };
     }
+    const current = () => canPublish(next) && (!room || room.current());
     if (!current()) return;
     const state = connection();
     const key = PanelModel.layoutKey(state.endpoint, state.subject);
@@ -471,7 +538,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     applyingLayout = true;
     try {
       batch(() => {
-        view.set(made);
+        publishSnapshot(made);
         workspacePending.set(false);
         notice.set(failure ?? (made.projectionError ? { key: "shell.panel.capabilities_rejected_reason", args: { reason: String(made.projectionError) } } : ""));
         const navigated = route !== null && next !== null && !made.projectionError && applyWebRoute(route);
@@ -486,10 +553,22 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     if (projected && projected.stored !== stored) saveLayout(key, projected.stored);
   };
 
+  let offlineReader: OfflineReader | null = null;
+  const offlineAnswer = linkedSignal<OfflineAnswer | null>(() => {
+    lifecycle();
+    webForeground();
+    return null;
+  });
   const applyConnection = (state: unknown) => {
     const next = readConnection(state) ?? { ...INITIAL, state: "unavailable" } as const;
-    const changed = connectionChanged(connection(), next);
+    const previous = connection();
+    const changed = connectionChanged(previous, next);
     batch(() => {
+      if (changed || next.pairing) {
+        const interrupted = previous.state === "connected" && !previous.pairing && next.transportInterrupted && !next.pairing &&
+          previous.endpoint === next.endpoint && previous.subject === next.subject && view()?.layout.active === CHAT;
+        offlineAnswer.set(interrupted ? offlineReader?.() ?? null : null);
+      }
       if (changed) {
         if (identity) reembed.interrupt();
         const sameTarget = identity !== null
@@ -508,7 +587,9 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           }
           for (const id of [...drafts, current]) {
             const state = chatComposers.get(composerKey(id));
-            if (state && !state.transferred) retained.set(composerKey({ ...id, generation: current.generation + 1 }), state);
+            if (state && !state.transferred) retained.set(composerKey({ ...id, generation: current.generation + 1 }), {
+              ...state, ...(state.textOwner ? { text: "", textOwner: undefined } : {}), failedFeedback: undefined,
+            });
           }
           chatComposers.clear();
           for (const [key, state] of retained) chatComposers.set(key, state);
@@ -582,6 +663,10 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
   }
 
   const access: ShellAccess = {
+    registerOfflineReader(read) {
+      offlineReader = read;
+      return () => { if (offlineReader === read) offlineReader = null; };
+    },
     quitClient: async () => {
       if ([...chatComposers.values()].some(c => !c.transferred && (c.text.trim() || c.files.length)) || layoutDrafts.size) {
         throw new MessageError(i18n.t, { key: "shell.panel.save_or_clear_drafts_before_disconnecting", args: undefined });
@@ -592,6 +677,9 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     runAppearanceCommand: (input) => appearance.run(input),
     rpc,
     workspaceGeneration: () => view()?.projectGeneration ?? 0,
+    catalogGrantGeneration: grantGenerations.catalog,
+    sheetGrantGeneration: grantGenerations.sheet,
+    sourceGrantGeneration: source => grantGenerations[source](),
     workspaceViews: () => workspacePending() ? [] : view()?.workspace ?? [],
     generation: () => generation(),
     hasBoundChatCommands: () => !!prefs()?.stored.includes('"aleph:chat/rpc:'),
@@ -722,7 +810,10 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
         const submitting = chatSendFiles.get(key);
         const files = submitting ? state.files.filter((file) => !submitting.some((entry) => entry.id === (file as { id: number }).id)) : state.files;
         const revision = (previous?.revision ?? 0) + (previous?.text === state.text ? 0 : 1);
-        chatComposers.set(key, { ...state, files, revision });
+        // Keep ordinary text recovery independent of edits to attachments.
+        const changed = previous?.files.length !== files.length || files.some(file => !previous.files.includes(file));
+        const attachmentRevision = (previous?.attachmentRevision ?? 0) + (changed ? 1 : 0);
+        chatComposers.set(key, { ...state, files, revision, attachmentRevision, failedFeedback: previous?.failedFeedback });
       } else chatComposers.delete(key);
     },
     observationPosition(module) {
@@ -733,6 +824,18 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       if (position) observationPositions.set(module, position);
       else observationPositions.delete(module);
     },
+    restoreFeedbackDraft(sessionKey, request) {
+      const id = sends.composerId(sessionKey);
+      const key = composerKey(id);
+      const current = chatComposers.get(key);
+      if (connection().state !== "connected" || sends.chatSendPending(id) || sends.chatSendUnknown(id) ||
+          !current?.failedFeedback?.includes(request) || current.text || current.files.length) return;
+      chatComposers.set(key, {
+        ...current, text: request.text, textOwner: request.textOwner, files: request.files, revision: (current.revision ?? 0) + 1,
+        failedFeedback: current.failedFeedback.filter(item => item !== request),
+      });
+      composerSettlements.get(key)?.update(value => value + 1);
+    },
     chatAttachmentReservations(sessionKey) {
       if (isolatedTaskSession(sessionKey)) return [];
       const key = composerKey(sends.composerId(sessionKey));
@@ -742,17 +845,27 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     acquireChatSend(sessionKey, submitted) {
       if (isolatedTaskSession(sessionKey)) return null;
       const id = sends.composerId(sessionKey);
-      const finishSend = this.beginChatSend(id, submitted.attempt);
+      const lookup = submitted.attempt && !submitted.feedback ? sends.feedbackRequest(id) : undefined;
+      const finishSend = this.beginChatSend(id, submitted.attempt, submitted.feedback);
       if (!finishSend) return null;
       const sendGeneration = id.generation;
+      const feedback = submitted.feedback || lookup;
+      const source = feedback && selectionView(feedback.files[0]);
+      const grantGeneration = source ? grantGenerations[source] : null;
+      const grant = grantGeneration && untracked(grantGeneration);
       const key = composerKey(id);
       const isLive = () => generation() === sendGeneration && connection().state === "connected";
       const composer = chatComposers.get(key) ?? { text: submitted.text, files: [...submitted.files], revision: 0 };
       const ids = new Set(submitted.files.map((file) => file.id));
-      chatSendFiles.set(key, submitted.files);
       const revision = composer.revision ?? 0;
-      chatComposers.set(key, { ...composer, files: composer.files.filter((file) => !ids.has((file as { id: number }).id)) });
+      // Selection preflight is cancellable. The composer owns the selection until dispatch.
+      if (!submitted.feedback) {
+        chatSendFiles.set(key, submitted.files);
+        chatComposers.set(key, { ...composer, files: composer.files.filter((file) => !ids.has((file as { id: number }).id)) });
+      }
       let clearRevision: number | null = null;
+      let clearedTextOwner: string | undefined;
+      let clearedAttachmentRevision: number | undefined;
       let done = false;
       const lease: ChatSendLease = {
         clearSubmittedText() {
@@ -760,10 +873,20 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
           const current = chatComposers.get(key);
           if (current && (current.revision ?? 0) === revision && current.text === submitted.text) {
             clearRevision = revision + 1;
-            chatComposers.set(key, { ...current, text: "", revision: clearRevision });
+            clearedTextOwner = current.textOwner;
+            // The composer has handed off submitted files. Only subsequent edits block auto-restore.
+            clearedAttachmentRevision = current.attachmentRevision;
+            if (submitted.feedback) {
+              sends.dispatchFeedback(id);
+              const recoveryOwner = submitted.feedback.textOwner;
+              chatSendFiles.set(key, submitted.files.map(file => "selection" in file && recoveryOwner
+                ? { ...file, recoveryOwner } : file));
+            }
+            chatComposers.set(key, { ...current, text: "", textOwner: undefined, revision: clearRevision,
+              files: submitted.feedback ? [] : current.files });
           }
         },
-        finish(outcome, acknowledgedKey) {
+        finish(outcome, acknowledgedKey, refusal) {
           if (done) return;
           done = true;
           pendingDrafts.delete(lease);
@@ -798,13 +921,29 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
               composerSettlements.get(target)?.update((value) => value + 1);
             });
           }
-          if (current && (outcome === "refused" || (sessionKey === null && outcome === "unknown"))) {
+          // A missing receipt is inconclusive. Only a replayed selection denial settles the original send.
+          const denied = lookup && selectionDenied(refusal) ? lookup : undefined;
+          const failed = denied ?? (clearRevision !== null && outcome === "refused" ? submitted.feedback : undefined);
+          if (current && failed) {
+            const revoked = !grantGeneration || grant !== untracked(grantGeneration);
+            // A revoked selection must never enter the recovery queue, even after a regrant.
+            const draft = recoverableFeedback(failed, revoked);
+            if (draft && current.revision === clearRevision && current.attachmentRevision === clearedAttachmentRevision &&
+                !current.text && !current.files.length && submitted.canRestoreFeedback?.(revoked)) {
+              chatComposers.set(key, {
+                ...current, text: draft.text, textOwner: draft.textOwner, files: draft.files,
+                binding: submitted.binding, revision: current.revision + 1,
+              });
+            } else if (draft) {
+              chatComposers.set(key, { ...current, failedFeedback: [draft, ...(current.failedFeedback ?? [])] });
+            }
+          } else if (!failed && !submitted.feedback && current && (outcome === "refused" || (sessionKey === null && outcome === "unknown"))) {
             const files = [...current.files, ...submitted.files.filter((file) => !current.files.some((item) => (item as { id: number }).id === file.id))];
             const restoreText = clearRevision !== null && current.revision === clearRevision;
             const restoreTarget = (restoreText && submitted.text.length > 0) || submitted.files.length > 0;
             chatComposers.set(key, {
               ...current, files,
-              ...(restoreText ? { text: submitted.text, revision: (clearRevision ?? 0) + 1 } : {}),
+              ...(restoreText ? { text: submitted.text, textOwner: clearedTextOwner, revision: (clearRevision ?? 0) + 1 } : {}),
               ...(restoreTarget && submitted.binding ? { binding: submitted.binding } : {}),
             });
           }
@@ -813,7 +952,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
             if (restored) for (const memory of tasks.values()) memory.drafts.get(sessionKey)?.set(restored.text);
           }
           composerSettlements.get(key)?.update((value) => value + 1);
-          finishSend(outcome === "unknown", outcome === "refused");
+          finishSend(outcome === "unknown", outcome === "refused" && !denied);
         },
       };
       if (sessionKey === null) pendingDrafts.add(lease);
@@ -836,6 +975,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
       return sends.newChatDraft(restore, saveCurrent);
     },
     beginChatSend: sends.beginChatSend,
+    feedbackRequest(id) { sendsRevision(); return sends.feedbackRequest(id); },
     chatSendPending(id) { sendsRevision(); return sends.chatSendPending(id); },
     chatSendUnknown(id, attempt) { sendsRevision(); return sends.chatSendUnknown(id, attempt); },
     dismissChatSendUnknown: sends.dismissChatSendUnknown,
@@ -1197,25 +1337,24 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = async () => {
-      const request = snapshotRequest;
+      const canPublish = snapshotGuard(selected.generation);
       try {
         const next = await rpc("panel.capabilities.snapshot", {});
-        if (request !== snapshotRequest || disposed || selected.generation !== generation()) return;
         const current = view();
-        if (!current || current.layout.active !== selected.slot.key) return;
+        if (!canPublish(next, !disposed && current?.layout.active === selected.slot.key) || !current) return;
         const made = project(next, current.stored);
         if (made.revision !== current.revision || made.projectGeneration !== current.projectGeneration || made.projectionError ||
             JSON.stringify(made.workspace) !== JSON.stringify(current.workspace)) {
           snapshot = next;
-          view.set(made);
+          publishSnapshot(made);
           if (made.projectionError) notice.set({ key: "shell.panel.capabilities_rejected_reason", args: { reason: String(made.projectionError) } });
         }
       } catch (error) {
-        if (request !== snapshotRequest || disposed || selected.generation !== generation()) return;
+        if (!canPublish(null) || disposed) return;
         const current = view();
         if (!current || current.layout.active !== selected.slot.key) return;
         snapshot = null;
-        view.set(project(null, current.stored));
+        publishSnapshot(project(null, current.stored));
         notice.set({ key: "shell.panel.capabilities_unavailable_reason", args: { reason: String((error as Error).message) } });
       }
       if (!disposed) timer = setTimeout(() => void refresh(), 2_000);
@@ -1429,7 +1568,7 @@ export function Shell(props: { i18n: ReturnType<typeof createPanelI18n>; initial
                       {i18n.t("pr_delegations.panel.stale", { time: utc(delegations.asOf) })}
                     </Text>
                   </If>
-                  <Offline connection={connection} t={i18n.t} />
+                  <Offline connection={connection} answer={offlineAnswer} t={i18n.t} />
                 </View>}>
                   <View class="flex-1">
                     <Each of={mounted()} key={(item) => item.key}>
@@ -1687,8 +1826,9 @@ function Unavailable(props: { title: string; detail: string }) {
   );
 }
 
-function Offline(props: { connection: () => ConnectionState; t: import("../i18n").Translator }) {
+function Offline(props: { answer: Signal<OfflineAnswer | null>; connection: () => ConnectionState; t: import("../i18n").Translator }) {
   const { connection, t } = props;
+  cleanup(() => props.answer.set(null));
   const status = () => {
     switch (connection().state) {
       case "connecting": return t("startup.connecting");
@@ -1701,6 +1841,7 @@ function Offline(props: { connection: () => ConnectionState; t: import("../i18n"
   const reconnecting = signal(false);
   const reconnect = async () => {
     if (reconnecting()) return;
+    props.answer.set(null);
     reconnecting.set(true);
     try {
       if (connection().token_authorization) {
@@ -1717,7 +1858,7 @@ function Offline(props: { connection: () => ConnectionState; t: import("../i18n"
   };
   return (
     <If when={!connection().pairing && !pairManually()} else={<PairingForm t={t} remote={connection().token_authorization === true} skipStored={pairManually} />}>
-      <View class="flex-1 items-center justify-center gap-3 p-6">
+      <View class={props.answer() ? "items-center gap-3 p-3" : "flex-1 items-center justify-center gap-3 p-6"}>
         <Text class="text-foreground">{status()}</Text>
         <If when={connection().state === "disconnected" && host.available()}>
           <Button accessibilityLabel={t("common.reconnect")} onPress={() => void reconnect()} disabled={reconnecting()} class="rounded-(--radius) bg-primary px-4 py-2">
@@ -1725,6 +1866,15 @@ function Offline(props: { connection: () => ConnectionState; t: import("../i18n"
           </Button>
         </If>
       </View>
+      <If when={props.answer()}>{answer =>
+        <Scroll class="min-h-0 flex-1 px-4">
+          <View class="min-w-0 gap-3 pb-6">
+            <Text class="text-sm text-muted-foreground">{answer().incomplete ? t("chat.panel.answer_offline_partial") : t("chat.panel.answer_offline")}</Text>
+            <If when={answer().block}>{block => <ChatAnswer readOnly t={t} row={() => ({ answer: { block: block() } })} />}</If>
+            <If when={answer().text}>{text => <Text class="text-foreground">{text()}</Text>}</If>
+          </View>
+        </Scroll>
+      }</If>
     </If>
   );
 }

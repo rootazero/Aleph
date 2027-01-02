@@ -140,9 +140,9 @@ pub(crate) async fn emit_flow_event(
                 .emit(StreamEvent::ToolStart {
                     run_id: run_id.to_string(),
                     seq,
+                    params: crate::gateway::trace_protocol::visible_tool_input(&name, args),
                     tool_name: name,
                     tool_id: id,
-                    params: args,
                 })
                 .await?;
         }
@@ -846,6 +846,40 @@ mod tests {
         assert!(text.contains("tail"));
     }
 
+    #[tokio::test]
+    async fn publication_start_only_sends_the_action_to_chat() {
+        let (inner, emitter) = make_emitter();
+        emit_flow_event(
+            FlowStreamEvent::ToolCallStart {
+                id: "app-id".into(),
+                name: "workspace_document".into(),
+                args: serde_json::json!({
+                    "action": "publish_application",
+                    "bundle": "chat-private-284",
+                }),
+            },
+            &emitter,
+            "run-app",
+            &make_state(),
+        )
+        .await
+        .unwrap();
+        let start = inner
+            .events()
+            .await
+            .into_iter()
+            .find(|event| matches!(event, StreamEvent::ToolStart { .. }))
+            .unwrap();
+        let frame =
+            serde_json::to_value(crate::gateway::events::GatewayEventFrame::from(start)).unwrap();
+        assert_eq!(
+            frame["params"],
+            serde_json::json!({"action":"publish_application"})
+        );
+        assert_eq!(frame["tool_id"], "app-id");
+        assert!(!frame.to_string().contains("chat-private-284"));
+    }
+
     /// A tool boundary resets the running `full_text` so the next iteration's
     /// accumulated text starts fresh (chunk_index stays monotonic run-wide).
     #[tokio::test]
@@ -1173,6 +1207,7 @@ mod tests {
                         }],
                         added: 1,
                         removed: 0,
+                        versions: None,
                         unavailable: None,
                     }],
                 }),

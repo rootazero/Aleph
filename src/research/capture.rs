@@ -13,8 +13,8 @@ use std::path::Path;
 use url::Url;
 
 const MAX_TITLE_BYTES: usize = 256;
-const MAX_EXCERPT_BYTES: usize = 1024;
-const MAX_LOCATOR_BYTES: usize = 8192;
+pub(super) const MAX_EXCERPT_BYTES: usize = 1024;
+pub(super) const MAX_LOCATOR_BYTES: usize = 8192;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservedSource {
@@ -92,7 +92,10 @@ fn web_fetch(output: &Value) -> Option<ObservedSource> {
 }
 
 fn web_locator(output: &Value) -> Option<String> {
-    let raw = output["url"].as_str()?.trim();
+    canonical_web_locator(output["url"].as_str()?.trim())
+}
+
+pub(super) fn canonical_web_locator(raw: &str) -> Option<String> {
     if raw.len() > MAX_LOCATOR_BYTES {
         return None;
     }

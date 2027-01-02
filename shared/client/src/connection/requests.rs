@@ -20,6 +20,7 @@ enum Phase {
     Handshaking,
     Ready,
     Closed,
+    Interrupted,
 }
 
 enum RequestProgress {
@@ -58,6 +59,7 @@ struct PendingRequest {
 
 struct Requests {
     phase: Phase,
+    access_denied: bool,
     limit: usize,
     pending: HashMap<String, PendingRequest>,
 }
@@ -68,6 +70,7 @@ impl RequestState {
     pub(super) fn new() -> Self {
         Self(Mutex::new(Requests {
             phase: Phase::Handshaking,
+            access_denied: false,
             limit: 1,
             pending: HashMap::new(),
         }))
@@ -152,6 +155,12 @@ impl RequestState {
 
     pub(super) fn resolve(&self, id: &str, result: Reply) {
         let mut requests = self.lock();
+        // AUTH_FAILED (-32001) is defined by the Gateway alongside the shared codes.
+        if matches!(&result, Err(error) if matches!(error.code,
+            aleph_protocol::jsonrpc::AUTH_REQUIRED | -32001 | aleph_protocol::jsonrpc::PERMISSION_DENIED))
+        {
+            requests.access_denied = true;
+        }
         match requests
             .pending
             .get_mut(id)
@@ -196,13 +205,30 @@ impl RequestState {
     }
 
     pub(super) fn is_closed(&self) -> bool {
-        self.lock().phase == Phase::Closed
+        matches!(self.lock().phase, Phase::Closed | Phase::Interrupted)
+    }
+
+    pub(super) fn transport_interrupted(&self) -> bool {
+        self.lock().phase == Phase::Interrupted
     }
 
     pub(super) fn close(&self) {
+        self.retire(false);
+    }
+
+    pub(super) fn retire(&self, interrupted: bool) {
         let pending = {
             let mut requests = self.lock();
-            requests.phase = Phase::Closed;
+            // Publish the first terminal cause before waking any pending RPC.
+            if matches!(requests.phase, Phase::Closed | Phase::Interrupted) {
+                return;
+            }
+            requests.phase =
+                if interrupted && requests.phase == Phase::Ready && !requests.access_denied {
+                    Phase::Interrupted
+                } else {
+                    Phase::Closed
+                };
             std::mem::take(&mut requests.pending)
         };
         drop(pending);
@@ -304,6 +330,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn first_retirement_records_loss_before_pending_calls_wake_and_denials_veto_it() {
+        let handshake = RequestState::new();
+        handshake.retire(true);
+        assert!(!handshake.transport_interrupted());
+        for code in [None, Some(-32000), Some(-32001), Some(-32008)] {
+            let state = Arc::new(RequestState::new());
+            assert!(state.mark_ready());
+            if let Some(code) = code {
+                let call = state.reserve("1".into(), "chat.history", false).unwrap();
+                state.resolve(
+                    "1",
+                    Err(super::JsonRpcError {
+                        code,
+                        message: "denied".into(),
+                        data: None,
+                    }),
+                );
+                assert!(call.wait(DEADLINE).await.unwrap().is_err());
+            }
+            let pending = state.reserve("2".into(), "fixture", false).unwrap();
+            state.retire(true);
+            state.close();
+            assert!(matches!(
+                pending.wait(DEADLINE).await,
+                Err(CliError::Disconnected(_))
+            ));
+            assert_eq!(state.transport_interrupted(), code.is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn socket_close_is_terminal_for_its_pending_calls() {
         let old = Arc::new(RequestState::new());
         let new = Arc::new(RequestState::new());
@@ -322,6 +379,8 @@ mod tests {
         old.resolve("1", Ok(json!("old")));
         assert_eq!(first.wait(DEADLINE).await.unwrap().unwrap(), "old");
         old.close();
+        old.retire(true);
+        assert!(!old.transport_interrupted());
         old.resolve("1", Ok(json!("late")));
         assert!(matches!(
             unanswered.wait(DEADLINE).await,

@@ -1,5 +1,6 @@
 import { type Translator, messageSignal } from "../../i18n";
-import { catalogMemory, readCatalog, type CatalogRead } from "./CatalogView";
+import { validApplicationRevision, validApplicationInstance, type ApplicationSelection } from "./ApplicationView";
+import { applicationGrant, readApplication, type ApplicationSession, type ApplicationRead, catalogMemory, readCatalog, type CatalogRead, type CompositionOrigin } from "./CatalogView";
 import { referenceState, sameResource, type ResultLink } from "./workspaceReferences";
 import { covers, isRevision } from "./workspaceReads";
 import { createDraft, type Draft, type SheetMemory } from "./workbenchDraft";
@@ -40,16 +41,22 @@ export function restoreOpener(visible: boolean, focus: (() => void) | undefined,
   else composer();
 }
 
-export type ResourceKey = { session: string; kind: "canvas" | "research" | "webpage" | "sheet" | "design_draft" | "document" | "surface" | "simulation"; id: string };
-export type Resource = { key: ResourceKey; view: ViewId; revision: number | string };
+export type ResourceKey = { session: string; kind: "canvas" | "research" | "webpage" | "sheet" | "design_draft" | "document" | "surface" | "simulation" | "application"; id: string };
+export type Resource = { instance?: string; key: ResourceKey; view: ViewId; revision: number | string };
 export type Viewport = { scroll: number; zoom: number; draft?: string; selection?: string; base_revision?: number | string };
 type Result = { effect: "show"; resource: Resource; viewport: Viewport | null }
   | { effect: "show_directory"; view: ViewId }
   | { effect: "hint"; resource: Resource } | { effect: "keep"; request?: number }
+  | { effect: "retain_instance"; instance: string }
   | { effect: "close" } | { effect: "explain"; reason: string };
 type Scope = { endpoint: string; subject: string; connection: string; project: string; project_generation: number;
   session: string; run: string | null; generation: number };
-type ViewData = { recordInstance?: string; originalRevision?: string; catalog?: CatalogRead; designInstance?: string; sheet?: Draft; canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[]; selectedTab?: string };
+function sameWorkspace(a: Scope, b: Omit<Scope, "generation">) {
+  return a.session === b.session && a.project === b.project && a.project_generation === b.project_generation &&
+    a.connection === b.connection && a.subject === b.subject && a.endpoint === b.endpoint;
+}
+type NavigationLink = ResultLink & { composition?: CompositionOrigin; unavailable?(): void };
+type ViewData = { application?: ApplicationRead; composition?: ResultLink; recordInstance?: string; originalRevision?: string; catalog?: CatalogRead; designInstance?: string; sheet?: Draft; canvas?: unknown; research?: ResearchIdentity; tabs?: BrowserWorkspaceTab[]; selectedTab?: string };
 type Read = ViewData & { revision: number | string };
 type Context = {
   sdk: PanelSdk;
@@ -57,6 +64,9 @@ type Context = {
   session(): string | null;
   project(): string | null;
   ready(): boolean;
+  applicationSession?(): ApplicationSession | null;
+  reviewInstance?(): string | undefined;
+  onRetainInstance?(instance: string): void;
   run(): string | null;
   fullscreen(): boolean;
   team(): boolean;
@@ -74,6 +84,7 @@ type Context = {
 
 async function read(sdk: PanelSdk, key: ResourceKey, project: string, run?: string, passive = false): Promise<Read | null> {
   switch (key.kind) {
+    case "application": return null;
     case "simulation": {
       const directory = await sdk.invokeOnConnection("workbench.list", { session: key.session, presentation: "editor" }) as { keys: ResourceKey[]; session_instance: string };
       if (!directory.session_instance || !directory.keys.some(item => sameResource(item, key))) return null;
@@ -83,7 +94,7 @@ async function read(sdk: PanelSdk, key: ResourceKey, project: string, run?: stri
       return { recordInstance: result.session_instance, revision: result.document.revision };
     }
     case "surface": {
-      const catalog = await readCatalog(sdk, { ...key, kind: "surface" });
+      const catalog = await readCatalog(sdk, { ...key, kind: "surface" }, project);
       return { catalog, revision: catalog.document.revision };
     }
     case "document":
@@ -156,12 +167,19 @@ export function createWorkbench(ctx: Context) {
     return result;
   }
   let interaction = 0;
+  let pinRevision = 0;
+  function navigation(begin = false) {
+    // A resource choice supersedes older reads even while its key is still being resolved.
+    if (begin) ++revision;
+    return JSON.stringify([pinRevision, revision, interaction, pinned()]);
+  }
   function interact() {
     ++interaction;
     if (scope) dispatch({ type: "interact", scope });
   }
   function pin(value: boolean) {
     if (!scope) return;
+    ++pinRevision;
     dispatch({ type: "pin", scope, value });
     if (continuity?.workspace) continuity.workspace.pinned = pinned();
   }
@@ -187,13 +205,13 @@ export function createWorkbench(ctx: Context) {
     return view && selectedTab(view);
   };
   type ResumeLeave = (discard: boolean) => void;
-  type Leave = { resume: ResumeLeave; cancel?: () => void };
+  type Leave = { resume: ResumeLeave; cancel?: () => void; applicationInstance?: string };
   const pendingLeave = signal<Leave | null>(null);
   function replaceLeave(next: Leave | null) {
     pendingLeave()?.cancel?.();
     pendingLeave.set(next);
   }
-  function save(resume?: ResumeLeave, discard = false, cancel?: () => void): boolean {
+  function save(resume?: ResumeLeave, discard = false, options?: Omit<Leave, "resume">): boolean {
     const item = resource();
     if (!scope || !item || !capture) return true;
     try {
@@ -208,7 +226,7 @@ export function createWorkbench(ctx: Context) {
     }
     if (resume) {
       interact();
-      replaceLeave({ resume, cancel });
+      replaceLeave({ resume, ...options });
     }
     return false;
   }
@@ -227,7 +245,7 @@ export function createWorkbench(ctx: Context) {
       const cancel = () => resolve(null);
       const attempt = (discard: boolean) => {
         if (!active()) return cancel();
-        if (!save(attempt, discard, cancel)) return;
+        if (!save(attempt, discard, { cancel })) return;
         const editor = revision, savedAt = interaction;
         resolve(() => active() && revision === editor && interaction === savedAt);
       };
@@ -243,8 +261,9 @@ export function createWorkbench(ctx: Context) {
     }
     return current?.() ? { key: intent.key, current } : null;
   }
-  function clear(keepPicker = false) {
-    ++revision;
+  function clear({ keepPicker = false, replaced = false } = {}) {
+    // Retiring the visible instance leaves pending navigation to the Rust model.
+    if (!replaced) ++revision;
     cancelAnimationFrame(frame);
     replaceLeave(null);
     if (!keepPicker) pickerScope.set(null);
@@ -262,10 +281,10 @@ export function createWorkbench(ctx: Context) {
     if (continuity) continuity.workspace = undefined;
     restoring = undefined;
   }
-  function closeUnavailable(keepPicker = false) {
+  function closeUnavailable(options: { keepPicker?: boolean; replaced?: boolean } = {}) {
     newSession = undefined;
-    const wasOpen = current() !== null && !keepPicker;
-    clear(keepPicker);
+    const wasOpen = current() !== null && !options.keepPicker;
+    clear(options);
     contextSelected.set(false);
     if (wasOpen && sdk.active() && sdk.chatForeground() && !ctx.hidden() && !ctx.team() && !ctx.fullscreen()) ctx.focusComposer();
   }
@@ -287,11 +306,11 @@ export function createWorkbench(ctx: Context) {
     newSession = undefined;
     release();
     contextSelected.set(false);
-    remembered.clear();
+    remembered = [];
     opener = null;
     ctx.onReset();
   }
-  function close(discard = false) {
+  function close(discard = false, returnToComposer = false) {
     if (!save(close, discard)) return;
     if (continuity?.workspace) continuity.workspace.open = false;
     restoring = undefined;
@@ -301,7 +320,7 @@ export function createWorkbench(ctx: Context) {
     const version = revision;
     frame = requestAnimationFrame(() => {
       if (!sdk.active() || !sdk.chatForeground() || version !== revision || ctx.fullscreen() || ctx.team() || ctx.hidden()) return;
-      if (composing) return ctx.focusComposer();
+      if (composing || returnToComposer) return ctx.focusComposer();
       const button = origin ? openers.get(origin) : toggleButton;
       restoreOpener(!origin || (available(origin) && ctx.openerVisible(origin)), button && (() => button.focus()), ctx.focusComposer);
     });
@@ -319,14 +338,39 @@ export function createWorkbench(ctx: Context) {
     ctx.onShow();
   }
   // Resuming a view respects its directory, while reopening the workspace rechecks the last object.
-  const remembered = new Map<ViewId, { key: ResourceKey; directory: boolean; recordInstance?: string }>();
+  type ApplicationLocation = NonNullable<SheetMemory["workspace"]>["application"];
+  type Location = { application?: ApplicationLocation; view: ViewId; key: ResourceKey; directory: boolean; instance?: string };
+  let remembered: Location[] = [];
+  let suspended: { view: ViewId; instance?: string } | null = null;
+  const last = (view: ViewId) => remembered.find(item => item.view === view);
+  function remember(view: ViewId, key: ResourceKey, instance?: string, application?: ApplicationLocation) {
+    // Keep the old one-slot-per-view budget. Evict only older siblings of a view.
+    remembered = remembered.filter(item => !sameResource(item.key, key) &&
+      (item.view !== view || (view !== "trade" && view !== "browser")));
+    remembered.unshift({ view, key, directory: false, instance, application });
+    if (remembered.length > Object.keys(labels).length) {
+      remembered.splice(remembered.findLastIndex(item => item !== last(item.view)), 1);
+    }
+  }
+  function retainInstance(identity: string) {
+    ctx.onRetainInstance?.(identity);
+    if (suspended?.instance && suspended.instance !== identity) suspended = null;
+    remembered = remembered.filter(item => !item.instance || item.instance === identity);
+    if (continuity?.workspace && continuity.workspace.instance !== identity) forget();
+  }
+  function removeLocation(key: ResourceKey, exact?: { instance: string; revision: string; grant: string }) {
+    const matches = (item: Pick<Location, "key" | "instance" | "application">) => sameResource(item.key, key) &&
+      (!exact || (item.instance === exact.instance && item.application?.revision === exact.revision && item.application.grant === exact.grant));
+    remembered = remembered.filter(item => !matches(item));
+    if (continuity?.workspace && matches(continuity.workspace)) forget();
+  }
   function directory(tab: WorkspaceTab, browser?: { tabs: BrowserWorkspaceTab[]; selectedTab: string }, discard = false) {
     const view = tab === "context" ? "files" : tab;
     if (!scope || !available(view) || (tab === "context" && !ctx.fullTranscript())) return;
     if (!save(next => directory(tab, browser, next), discard)) return;
     const result = dispatch({ type: "directory", scope, view });
     if (result.effect !== "show_directory") return;
-    const previous = remembered.get(result.view);
+    const previous = last(result.view);
     if (previous) previous.directory = true;
     forget();
     batch(() => {
@@ -337,23 +381,73 @@ export function createWorkbench(ctx: Context) {
     });
     return true;
   }
+  function currentGrant() {
+    return scope && ctx.applicationSession && applicationGrant(sdk, scope.project, scope.session, ctx.applicationSession());
+  }
+  function applicationLoaded(instance: string, selection: ApplicationSelection | "unavailable" | null) {
+    if (!scope || !inForeground() || current() !== "catalog" || resource()?.key.kind === "surface") return;
+    const active = resource();
+    if (!selection || selection === "unavailable") {
+      if (active?.key.kind !== "application") return;
+      if (selection === "unavailable") removeLocation(active.key);
+      dispatch({ type: "directory", scope, view: "catalog" });
+      const previous = last("catalog");
+      if (previous && sameResource(previous.key, active.key)) previous.directory = true;
+      forget();
+      resource.set(null);
+      loaded.set(null);
+      ++revision;
+      return;
+    }
+    if (active?.key.kind === "application" && active.key.id === selection.id && active.revision === selection.revision && active.instance === instance) return;
+    const key = { session: scope.session, kind: "application" as const, id: selection.id };
+    const ref = { type: "application" as const, key, revision: selection.revision };
+    void resolve(key, "catalog", undefined, { recordInstance: instance, revision: selection.revision }, undefined, undefined, false, undefined, { ref, instance });
+  }
   function invalidateOffers() {
     if (scope) dispatch({ type: "invalidate_offers", scope });
   }
-  type Opening = { scope: Scope; minimum?: string; changed?: boolean; unversioned?: boolean };
+  type Opening = { scope: Scope; applicationInstance?: string; minimum?: string; changed?: boolean; unversioned?: boolean };
   const opening = new Map<string, Opening>();
+  const applicationChanges = signal(0);
+  function applicationChanged(instance?: string) {
+    if (!validApplicationInstance(instance)) return;
+    const waiting = pendingLeave()?.applicationInstance;
+    if (waiting && waiting !== instance) replaceLeave(null);
+    for (const slot of opening.values()) {
+      if (slot.scope === scope && slot.applicationInstance && slot.applicationInstance !== instance) slot.changed = true;
+    }
+    for (const item of remembered) {
+      if (item.application && item.instance !== instance) removeLocation(item.key);
+    }
+    applicationChanges.update(value => value + 1);
+  }
   const openingId = (key: ResourceKey) => JSON.stringify([key.kind, key.id]);
   async function resolve(key: ResourceKey, preferred?: ViewId, run?: string, listed?: Read,
-    restore?: SheetMemory["workspace"], seq?: number, discard = false, minimum?: string, link?: ResultLink) {
+    restore?: SheetMemory["workspace"], seq?: number, discard = false, minimum?: string, link?: NavigationLink) {
     const origin = scope;
+    if (link?.current && !link.current()) return;
     if (!origin || !sdk.active() || origin.session !== key.session || (run !== undefined && run !== origin.run)) return;
-    const view = key.kind === "simulation" ? "trade" : key.kind === "webpage" ? "browser" : key.kind === "surface" ? "catalog" : key.kind;
+    const view = key.kind === "simulation" ? "trade" : key.kind === "webpage" ? "browser" : key.kind === "surface" || key.kind === "application" ? "catalog" : key.kind;
     if (!available(view)) return;
+    const expected = link?.instance ?? restore?.instance;
+    const target = link?.ref.revision ?? restore?.application?.revision;
+    const history = key.kind === "application" ? ctx.applicationSession?.()?.instance : undefined;
+    const grant = key.kind === "application" ? currentGrant() : undefined;
+    if (key.kind === "application" && (run !== undefined || !grant || !validApplicationInstance(expected) || !validApplicationRevision(target) ||
+        (history !== undefined && history !== expected) || (restore && restore.application?.grant !== grant))) return;
     const manual = run === undefined && !restore;
-    const resume: ResumeLeave = next => void resolve(key, preferred, run, listed, restore, seq, next, minimum, link);
+    const applicationInstance = grant ? expected : undefined;
+    const resume: ResumeLeave = next => {
+      if (grant && grant !== currentGrant()) return;
+      void resolve(key, preferred, run, listed, restore, seq, next, minimum, link);
+    };
     if (manual) ++revision;
-    if (manual && !save(resume, discard)) return;
+    if (manual && !save(resume, discard, { applicationInstance })) return;
     const leavingAt = interaction;
+    const pinAtStart = pinRevision, version = revision;
+    const superseded = () => pinAtStart !== pinRevision || version !== revision;
+    const stillRequested = () => !superseded() && leavingAt === interaction && (!link?.current || link.current());
     const begin = dispatch(run === undefined ? { type: "open", scope: origin, key, preferred } : { type: "offer", scope: origin, key, seq });
     if (begin.effect !== "keep" || !begin.request) return;
     if (manual) {
@@ -362,37 +456,77 @@ export function createWorkbench(ctx: Context) {
     }
     const slot: Opening = { scope: origin, minimum };
     const id = openingId(key);
-    if (key.kind === "surface" || key.kind === "sheet" || key.kind === "document") opening.set(id, slot);
+    slot.applicationInstance = applicationInstance;
+    if (slot.applicationInstance || key.kind === "surface" || key.kind === "sheet" || key.kind === "document") opening.set(id, slot);
+    const evidenceInstance = key.kind === "surface" && catalogMemory(sdk, key.session, origin.project, key.id)?.evidenceInstance;
+    const evidenceReplaced = () => evidenceInstance && evidenceInstance !== ctx.reviewInstance?.();
     let data: Read | null = null;
     let status = "denied";
     try {
-      data = listed ?? await read(sdk, key, origin.project, run, !!restore || run !== undefined);
+      const active = loaded()?.sheet;
+      const reopen = key.kind === "sheet" && active && sameResource(active.key, key) && active.ownsMemory(origin.project)
+        ? () => active.reopen(() => stillRequested() && scope === origin && opening.get(id) === slot &&
+          loaded()?.sheet === active && (!link || active.instance() === link.instance) && active.ownsMemory(origin.project))
+        : undefined;
+      if (active && reopen) {
+        const actual = await reopen();
+        if (actual) data = { revision: actual, sheet: active };
+        else status = active.status() === "denied" ? "denied" : "failed";
+      } else if (key.kind === "application" && grant && expected && target && !listed) {
+        const application = await readApplication(sdk, key.session, expected, { id: key.id, revision: target }, grant, history,
+          () => !slot.changed && scope === origin && stillRequested() && currentGrant() === grant);
+        if (application && !slot.changed) data = { application, revision: target };
+      } else if (!evidenceReplaced()) {
+        data = listed ?? await read(sdk, key, origin.project, run, !!restore || run !== undefined);
+      }
       // Coalesce notifications into the existing owner. Never mount the stale first read.
       while (slot.changed && data?.sheet && data.sheet.current() && scope === origin && opening.get(id) === slot) {
         const expected = slot.minimum;
         if (!slot.unversioned && covers(data.sheet.document()?.revision, expected)) break;
         slot.changed = slot.unversioned = false;
-        const actual = await data.sheet.recover(false, true);
+        const actual = await (reopen ? reopen() : data.sheet.recover(false, true));
         if (data.sheet.status() === "denied") { data = null; break; }
         // A failed refresh may leave a readable but obsolete document in the draft.
         if (!actual || (expected && !covers(actual, expected))) throw new Error("Sheet revision not confirmed");
         data = { sheet: data.sheet, revision: actual };
       }
       if (slot.minimum && data?.sheet && !covers(data.sheet.document()?.revision, slot.minimum)) throw new Error("Sheet revision not confirmed");
-      if (data && (typeof data.revision === "string" ? key.kind === "simulation" || key.kind === "research" || key.kind === "sheet" || key.kind === "document" || key.kind === "surface" : Number.isSafeInteger(data.revision) && data.revision >= 0)) status = "granted";
+      if (data && (typeof data.revision === "string" ? key.kind === "application" || key.kind === "simulation" || key.kind === "research" || key.kind === "sheet" || key.kind === "document" || key.kind === "surface" : Number.isSafeInteger(data.revision) && data.revision >= 0)) status = "granted";
     } catch (cause) {
       status = cause instanceof RpcError && [-32008, -32009].includes(cause.code) ? "denied" : "failed";
     }
     if (opening.get(id) === slot) opening.delete(id);
-    if (!sdk.active() || scope !== origin || !available(view)) return;
-    if (restore && restoring !== restore) return;
-    const identity = data?.catalog?.session_instance ?? data?.sheet?.instance() ?? data?.designInstance ?? data?.recordInstance;
-    if (link && status === "granted" && identity !== link.instance) status = "denied";
-    if (restore && status === "granted" && identity !== restore.instance) status = "denied";
+    if (!sdk.active() || !available(view)) return;
+    if (scope !== origin) {
+      // A run change cancels navigation, but the same source authorization can still be denied.
+      if (status === "denied" && scope && sameWorkspace(origin, scope)) link?.composition?.unavailable();
+      return;
+    }
+    const identity = data?.application?.instance ?? data?.catalog?.session_instance ?? data?.sheet?.instance() ?? data?.designInstance ?? data?.recordInstance;
+    const settle = (result: { status: string; revision?: string | number }, saved: boolean) =>
+      dispatch({ type: "resolve", scope: origin, key, request: begin.request, result,
+        activity: { compact: ctx.compact(), instance: identity,
+          fallback: identity ? undefined : JSON.stringify([origin.connection, origin.project_generation]),
+          editing: ctx.editing(), composing: ctx.composing(), dirty: !saved || !!pendingLeave() || ctx.dirty() || (!!loaded()?.sheet && loaded()?.sheet?.status() !== "saved"), opening: picking(),
+          fullscreen: ctx.fullscreen(), team: ctx.team(), background: ctx.hidden() || !sdk.chatForeground() } });
+    if ((grant && (grant !== currentGrant() || !stillRequested())) || (manual && superseded()) || (link?.current && !stillRequested()) || (restore && restoring !== restore)) {
+      if (status === "denied") link?.composition?.unavailable();
+      // Release only this pending request, without applying its result or capturing the new editor.
+      settle({ status: "failed" }, false);
+      return;
+    }
+    if (evidenceReplaced()) status = "replaced";
+    if ((link || restore) && status === "granted" && identity !== expected) status = identity ? "replaced" : "denied";
+    if (status !== "granted") link?.unavailable?.();
+    // A pinned composition must never silently open another revision for editing.
+    const changed = link?.composition && status === "granted" && link.ref.revision !== data?.revision;
+    if (changed) status = "failed";
     // Discard belongs to this navigation only. A later edit must pass capture again.
     const saved = (discard && leavingAt === interaction) || save();
     // Settle only the matching request, without switching away from an unsaved editor.
     const blocked = manual && status === "granted" && !saved;
+    const result = settle(blocked ? { status: "failed" } : status === "granted" ? { status, revision: data?.revision } : { status }, saved);
+    if (result.effect === "keep") return;
     const cache = key.kind === "design_draft" ? sdk.sheetMemory?.(key.session, JSON.stringify([origin.project, key.kind, key.id])) : null;
     if (key.kind === "surface" && status === "denied") {
       const memory = catalogMemory(sdk, key.session, origin.project, key.id);
@@ -403,28 +537,34 @@ export function createWorkbench(ctx: Context) {
       if (cache.design === design) design = undefined;
       cache.design = {};
     }
-    const result = dispatch({ type: "resolve", scope: origin, key, request: begin.request,
-      result: blocked ? { status: "failed" } : status === "granted" ? { status, revision: data?.revision } : { status },
-      activity: { compact: ctx.compact(), instance: identity ?? JSON.stringify([origin.connection, origin.project_generation]),
-        editing: ctx.editing(), composing: ctx.composing(), dirty: !saved || !!pendingLeave() || ctx.dirty() || (!!loaded()?.sheet && loaded()?.sheet?.status() !== "saved"), opening: picking(),
-        fullscreen: ctx.fullscreen(), team: ctx.team(), background: ctx.hidden() || !sdk.chatForeground() } });
+    if (result.effect === "retain_instance") {
+      retainInstance(result.instance);
+      const visible = resource()?.instance;
+      if (visible && visible !== result.instance) closeUnavailable({ replaced: true });
+      return;
+    }
+    const reopening = manual && !current() && sameResource(last(view)?.key, key);
+    if (identity && !blocked && (status === "granted" || status === "replaced")) retainInstance(identity);
     if (blocked && result.effect === "explain") {
       interact();
-      replaceLeave({ resume });
+      replaceLeave({ resume, applicationInstance });
       return;
     }
     if (restore) restoring = undefined;
     if (result.effect === "close" || result.effect === "explain") {
-      const reopening = manual && !current() && remembered.get(view)?.key.id === key.id;
-      if (result.effect === "close") closeUnavailable();
-      if (status === "denied") {
-        if (remembered.get(view)?.key.id === key.id) remembered.delete(view);
-        if (continuity?.workspace?.view === view && continuity.workspace.key.id === key.id) forget();
+      if (result.effect === "close") {
+        const visible = resource()?.instance;
+        closeUnavailable({ replaced: !!identity && !!visible && visible !== identity });
       }
+      if (changed || status === "denied") link?.composition?.unavailable(changed ? String(data?.revision) : undefined);
+      if (grant && expected && target && (status === "failed" || status === "denied")) {
+        removeLocation(key, { instance: expected, revision: target, grant });
+      } else if (status === "denied") removeLocation(key);
       if (reopening) pick();
       if (!run) {
-        error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined });
-        retry.set(status === "failed" ? () => {
+        error.set({ key: changed ? "chat.panel.catalog_source_changed" : link?.composition && status === "replaced" ? "chat.panel.catalog_replaced" :
+          link?.composition && status === "denied" ? "chat.panel.sheet_editor_access_denied" : "workbench.panel.cannot_open_this_resource", args: undefined });
+        retry.set(!changed && status === "failed" ? () => {
           if (scope !== origin) return;
           if (restore) restoring = restore;
           void resolve(key, preferred, undefined, undefined, restore, undefined, false, slot.minimum, link);
@@ -435,14 +575,16 @@ export function createWorkbench(ctx: Context) {
     const sheet = data.sheet;
     sheet?.onInvalidated(() => {
       if (!scope || loaded()?.sheet !== sheet) return;
-      if (dispatch({ type: "revoke_resource", scope, key }).effect !== "close") return;
-      remembered.delete(view);
-      forget();
+      const replacement = sheet.instance();
+      if (dispatch({ type: "revoke_resource", scope, key, instance: replacement }).effect !== "close") return;
+      if (replacement) retainInstance(replacement);
+      removeLocation(key);
       closeUnavailable();
       error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined });
     });
     if (restore?.pinned) pin(true);
-    if (continuity) continuity.workspace = identity && key.kind !== "simulation" ? { key, view: result.resource.view, instance: identity, pinned: pinned(), open: true } : undefined;
+    const application = grant && target ? { grant, revision: target } : undefined;
+    if (continuity) continuity.workspace = identity && key.kind !== "simulation" ? { key, view: result.resource.view, instance: identity, application, pinned: pinned(), open: true } : undefined;
     if (run !== undefined && resource()?.key.kind === key.kind && resource()?.key.id === key.id) {
       resource.set(result.resource);
       return true;
@@ -452,11 +594,16 @@ export function createWorkbench(ctx: Context) {
       design = writable && cache ? (cache.design ??= {}) : undefined;
       if (cache) { cache.view = "design_draft"; cache.instance = data.designInstance; }
       viewport = cache ? design?.viewport ?? null : result.viewport;
-      remembered.delete(result.resource.view);
-      remembered.set(result.resource.view, { key: result.resource.key, directory: false, recordInstance: data.recordInstance });
+      remember(result.resource.view, result.resource.key, identity, application);
+      if (link?.composition && sheet) {
+        sheet.pinRevision();
+        data.composition = { ref: { type: "object", key: link.composition.key }, instance: link.instance,
+          current: () => loaded() === data && !!scope && sameWorkspace(origin, scope) && sheet.current() &&
+            sheet.instance() === link.instance && sheet.canReturn() };
+      }
       if (link && (key.kind === "simulation" || referenceState(link.ref, String(data.revision)) === "changed")) data.originalRevision = link.ref.revision;
-      // The authorized trade reader is already mounted. Preserve its drafts and viewer lease.
-      if (listed && key.kind === "simulation") {
+      // Keep the authorized reader mounted after a selection in its own directory.
+      if (listed && (key.kind === "simulation" || key.kind === "application")) {
         loaded.set(data);
         resource.set(result.resource);
         return;
@@ -470,8 +617,8 @@ export function createWorkbench(ctx: Context) {
   }
   function rememberBrowser(id: string | null) {
     if (!scope?.session || current() !== "browser") return;
-    remembered.delete("browser");
-    if (id) remembered.set("browser", { key: { kind: "webpage", session: scope.session, id }, directory: false });
+    if (id) remember("browser", { kind: "webpage", session: scope.session, id });
+    else remembered = remembered.filter(item => item.view !== "browser");
   }
   function openBrowser(origin: Scope | null, id: string, tabs: BrowserWorkspaceTab[]) {
     if (!origin || origin !== scope) return;
@@ -493,21 +640,27 @@ export function createWorkbench(ctx: Context) {
     }
     void resolve(key, "trade", undefined, { recordInstance: instance, revision: version });
   }
-  function openResult(link: ResultLink) {
+  function openResult(link: NavigationLink) {
     void resolve(link.ref.key, undefined, undefined, undefined, undefined, undefined, false, undefined, link);
   }
   function openResource(key: ResourceKey, preferred?: ViewId): void {
-    const record = remembered.get("trade");
-    if (key.kind === "simulation" && record?.recordInstance && sameResource(record.key, key)) {
-      return openResult({ ref: { type: "object", key }, instance: record.recordInstance });
+    const record = last("trade");
+    if (key.kind === "simulation" && record?.instance && sameResource(record.key, key)) {
+      return openResult({ ref: { type: "object", key }, instance: record.instance });
     }
     void resolve(key, preferred);
   }
   function offerResource(key: ResourceKey, runId: string, seq?: number): void { void resolve(key, undefined, runId, undefined, undefined, seq); }
+  function reopen(item: Location) {
+    const { key, instance, application } = item;
+    if (key.kind === "application") {
+      if (application && application.grant === currentGrant()) openResult({ ref: { type: "application", key: { ...key, kind: "application" }, revision: application.revision }, instance });
+    } else openResource(key, item.view);
+  }
   function select(view: WorkspaceTab) {
     if (view === "context") return directory(view);
-    const previous = remembered.get(view);
-    if (previous && !previous.directory) openResource(previous.key, view);
+    const previous = last(view);
+    if (previous && !previous.directory) reopen(previous);
     else directory(view);
   }
   const open = () => current() !== null || picking();
@@ -527,25 +680,33 @@ export function createWorkbench(ctx: Context) {
   function toggle() {
     if (open()) return close();
     opener = null;
-    for (const [view, { key }] of [...remembered].reverse()) {
-      if (available(view)) return openResource(key, view);
+    for (const item of remembered) {
+      if (available(item.view)) return reopen(item);
     }
     pick();
   }
   function recent(): PickerItem[] {
+    applicationChanges();
     const result: PickerItem[] = [];
-    function add(view: ViewId, key: ResourceKey) {
-      if (available(view) && key.session === scope?.session && !result.some(item => item.id === view && item.key?.id === key.id)) {
-        result.push({ id: view, label: `${key.id} · ${labels[view][0](ctx.t)}`, key });
+    function add(view: ViewId, key: ResourceKey, instance?: string) {
+      if (available(view) && key.session === scope?.session && !result.some(item => sameResource(item.key, key))) {
+        result.push({ id: view, label: `${key.id} · ${labels[view][0](ctx.t)}`, key, instance });
       }
     }
-    for (const proposal of [...proposals()].reverse()) add(proposal.view, proposal.key);
-    for (const [view, { key }] of [...remembered].reverse()) add(view, key);
+    for (const { view, key, instance } of [...proposals()].reverse()) {
+      add(view, key, instance ?? remembered.find(item => sameResource(item.key, key))?.instance);
+    }
+    for (const { view, key, instance, application } of remembered) {
+      if (key.kind !== "application") add(view, key, instance);
+      else if (application && instance && available(view) && application.grant === currentGrant()) {
+        result.push({ id: view, key, instance, revision: application.revision,
+          label: ctx.t("workbench.panel.application_tab", { id: key.id, revision: application.revision }) });
+      }
+    }
     return result;
   }
   function activate() {
     let prior = "";
-    let suspended: ViewId | null = null;
     effect(() => {
       const state = sdk.connection();
       const workspace = views();
@@ -563,17 +724,15 @@ export function createWorkbench(ctx: Context) {
       untracked(() => {
         const saved = save();
         const priorScope = scope ?? pickerScope();
-        const changed = priorScope && (priorScope.session !== session || priorScope.project !== next.project ||
-          priorScope.project_generation !== next.project_generation || priorScope.connection !== next.connection ||
-          priorScope.subject !== next.subject || priorScope.endpoint !== next.endpoint);
+        const changed = priorScope && !sameWorkspace(priorScope, next);
         if (!connected || !workspace.length || (room && room.sessionKey !== session)) {
           if (scope) dispatch({ type: connected ? "revoke" : "invalidate", scope });
           if (connected) forget();
           continuity = undefined;
           restoring = undefined;
           // The shell temporarily projects no views while refreshing capabilities. Keep only the search in the same foreground scope.
-          closeUnavailable(connected && foreground && !changed && picking() && !workspace.length);
-          remembered.clear();
+          closeUnavailable({ keepPicker: connected && foreground && !changed && picking() && !workspace.length });
+          remembered = [];
           suspended = null;
           if (connected) { scope = null; ctx.onReset(); }
           activation.set(null);
@@ -589,20 +748,36 @@ export function createWorkbench(ctx: Context) {
         const change = dispatch({ type: session ? "switch" : "switch_library", scope, workspace });
         activation.set(scope);
         retry.set(null);
-        for (const view of remembered.keys()) if (!available(view)) remembered.delete(view);
+        remembered = remembered.filter(item => available(item.view));
+        if (continuity?.workspace && !available(continuity.workspace.view)) forget();
         if (change.effect === "close" || (current() && !available(current()!))) closeUnavailable();
         if (ready && session && foreground && !continuity) {
           continuity = sdk.sheetMemory?.(session, JSON.stringify(["workspace", next.endpoint, next.subject, next.project])) ?? undefined;
           const recent = continuity?.workspace;
-          if (recent && available(recent.view)) {
-            remembered.set(recent.view, { key: recent.key, directory: false });
+          if (recent && available(recent.view) && (recent.key.kind !== "application" || (recent.application && recent.application.grant === currentGrant()))) {
+            remember(recent.view, recent.key, recent.instance, recent.application);
             if (recent.open && !current() && !suspended) restoring = recent;
           } else if (recent) forget();
         }
         if (foreground && restoring) {
           void resolve(restoring.key, restoring.view, undefined, undefined, restoring);
-        } else if (!foreground && current() && saved) { suspended = current(); release(); }
-        else if (foreground && suspended) { const id = suspended; suspended = null; select(selectedTab(id)); }
+        } else if (!foreground && current() && saved) {
+          suspended = { view: current()!, instance: resource()?.instance };
+          release();
+        } else if (foreground && suspended) {
+          const { view } = suspended;
+          suspended = null;
+          select(selectedTab(view));
+        }
+      });
+    });
+    if (ctx.applicationSession) effect(() => {
+      const active = activation();
+      const grant = active && currentGrant();
+      untracked(() => {
+        for (const item of remembered) {
+          if (item.application && item.application.grant !== grant) removeLocation(item.key);
+        }
       });
     });
     cleanup(() => { newSession = undefined; replaceLeave(null); save(); cancelAnimationFrame(frame); scope = null; model.dispose(); });
@@ -627,8 +802,9 @@ export function createWorkbench(ctx: Context) {
     return data && active?.key.kind === "surface" && active.revision === data.document.revision &&
       active.key.session === data.document.key.session && active.key.id === data.document.key.id ? data : undefined;
   }
-  return { focusOnOpen, catalog, selectRecord, recordLoaded, handleChange, activate, instance, rememberBrowser, openBrowser, openResult, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close: () => close(), reset, hide,
+  return { focusOnOpen, applicationChanged, applicationLoaded, catalog, selectRecord, recordLoaded, handleChange, activate, instance, rememberBrowser, openBrowser, openResult, openResource, offerResource, invalidateOffers, visible, available, views, select, directory, toggle, close: () => close(), returnToComposer: () => close(false, true), reset, hide,
     clearContext, saveBeforeSwitch: save, beforeNew, mountedView,
+    navigation,
     pendingLeave, finishLeave, interact, pin, follow, pinned, proposals, hint, error, retry, loaded, resource, viewport: () => viewport, capture: (fn: () => Viewport) => { capture = fn; },
     contextAvailable, open, picking, pick, cancelPicker, recent, editorTitle, revision: () => revision, scope: activation,
     from: (view: ViewId) => { opener = view; select(view); },
@@ -657,6 +833,7 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
     const view = controller.visible();
     if (!view) return props.t("workbench.panel.choose_workspace");
     if (view === "context") return props.t("chat.panel.context");
+    if (view === "research") return controller.editorTitle()?.() || labels[view][1](props.t);
     const body = controller.loaded()?.sheet?.document()?.body;
     const heading = body?.kind === "document" ? body.blocks.find(block => block.kind === "title") : undefined;
     return controller.editorTitle()?.() || (heading?.kind === "title" && heading.text.trim()) || controller.resource()?.key.id || labels[view][1](props.t);
@@ -668,7 +845,9 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
   ];
   function choose(item: PickerItem) {
     if (controller.visible()) controller.cancelPicker();
-    if (item.key) controller.openResource(item.key, item.id === "context" ? undefined : item.id);
+    if (item.key?.kind === "application" && item.revision && item.instance) controller.openResult({ ref: { type: "application", key: { ...item.key, kind: "application" }, revision: item.revision }, instance: item.instance });
+    else if (item.key && item.instance) controller.openResult({ ref: { type: "object", key: item.key }, instance: item.instance });
+    else if (item.key) controller.openResource(item.key, item.id === "context" ? undefined : item.id);
     else controller.directory(item.id);
   }
   const shown = () => controller.visible() !== null || controller.picking();
@@ -677,6 +856,8 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
     return view ? [{ view, instance: controller.instance() }] : [];
   };
   const notices = () => <View class="shrink-0 gap-1 px-3">
+    <If when={controller.loaded()?.composition}>{link => <PanelAction label={props.t("chat.panel.catalog_return")}
+      disabled={!controller.loaded()?.sheet?.canReturn()} onPress={() => controller.openResult(link())} />}</If>
     <If when={controller.loaded()?.originalRevision === controller.resource()?.revision ? undefined : controller.loaded()?.originalRevision}>{original => <Text>{props.t("workbench.panel.result_changed", {
       original: original(), current: String(controller.resource()?.revision) })}</Text>}</If>
     <If when={controller.pendingLeave()}>
@@ -693,7 +874,11 @@ export function Workbench(props: WorkbenchProps): JSX.Element {
     <If when={controller.picking() ? undefined : controller.hint()}>{(offer) => <PanelAction
       label={props.t("workbench.panel.open_view_id", { view: String(labels[offer().view][0](props.t)), id: String(offer().key.id) }) +
         (controller.proposals().length > 1 ? ` +${controller.proposals().length - 1}` : "")}
-      accessibilityLiveRegion="polite" onPress={() => controller.openResource(offer().key, offer().view)} />}</If>
+      accessibilityLiveRegion="polite" onPress={() => {
+        const { key, view, instance } = offer();
+        if (instance) controller.openResult({ ref: { type: "object", key }, instance });
+        else controller.openResource(key, view);
+      }} />}</If>
   </View>;
   return <View class={props.hidden ? "hidden" : "flex-1 min-w-0"}>
     <WorkspacePane focusOnOpen={controller.focusOnOpen()} open={shown()} hidden={props.hidden}

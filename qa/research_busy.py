@@ -1,9 +1,7 @@
 """Exercise queued, steered and forced input while a scripted Research turn is held."""
 import argparse
-from functools import partial
 from pathlib import Path
 import time
-from unittest.mock import patch
 
 import auto_mode_gateway as gateway
 from research_dual import HOLD, ResearchModel
@@ -39,9 +37,8 @@ class HeldTurn(ResearchModel):
 def replay(binary, out, action):
     expected, state = CASES[action]
     model = HeldTurn({})
-    install = partial(gateway.install, tool_turn=model.tool_turn)
-    with patch.object(gateway, 'install', install), gateway.desktop_core(
-            binary, out, model.reply) as (rpc, *_):
+    with gateway.desktop_core(
+            binary, out, model.reply, tool_turn=model.tool_turn) as (rpc, *_):
         try:
             first = rpc('chat.send', dict(message=HOLD, mode='research', stream=True))
             session = dict(session_key=first['session_key'])

@@ -62,21 +62,28 @@ impl DocLocks {
         f(&mut slots)
     }
 
+    // IDs are ASCII. Fold only the lock key so case-insensitive volumes cannot
+    // split a critical section, even before creation or after deletion.
+    pub(super) fn key(id: &str) -> String {
+        id.to_ascii_lowercase()
+    }
+
     /// Resolve the lock for `id`, creating it if no live holder exists.
     ///
     /// Upgrade-or-insert happens under the table's own mutex, so two tasks
     /// racing on the same id always end up with the same `Arc` — the check
     /// and the insert cannot interleave.
     fn slot(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let key = Self::key(id);
         self.with_slots(|slots| {
-            if let Some(live) = slots.get(id).and_then(Weak::upgrade) {
+            if let Some(live) = slots.get(&key).and_then(Weak::upgrade) {
                 return live;
             }
             if slots.len() >= PRUNE_AT {
                 slots.retain(|_, w| w.strong_count() > 0);
             }
             let fresh = Arc::new(tokio::sync::Mutex::new(()));
-            slots.insert(id.to_string(), Arc::downgrade(&fresh));
+            slots.insert(key, Arc::downgrade(&fresh));
             fresh
         })
     }
@@ -89,8 +96,13 @@ impl DocLocks {
     /// on validation failure, and the half-applied in-memory copy dies with
     /// the guard instead of landing on disk.
     pub(super) async fn lock(&self, id: &str, path: PathBuf) -> Result<DocGuard, CanvasError> {
-        let permit = self.slot(id).lock_owned().await;
+        let permit = self.acquire(id).await;
         let doc = read(&path).await?;
+        if doc.as_ref().is_some_and(|doc| doc.id != id) {
+            return Err(CanvasError::Internal(format!(
+                "canvas {id} document id mismatch"
+            )));
+        }
         Ok(DocGuard {
             path,
             doc,
@@ -98,24 +110,8 @@ impl DocLocks {
         })
     }
 
-    /// Lock a canvas for deletion, treating an unreadable document as an
-    /// absent document while preserving the lock through directory removal.
-    ///
-    /// A document that cannot be read — unparseable, over the read cap, or
-    /// unreadable for any other reason — must still be deletable: the
-    /// alternative is a canvas the API can neither list nor delete.
-    pub(super) async fn lock_for_delete(
-        &self,
-        id: &str,
-        path: PathBuf,
-    ) -> Result<DocGuard, CanvasError> {
-        let permit = self.slot(id).lock_owned().await;
-        let doc = read(&path).await.unwrap_or(None);
-        Ok(DocGuard {
-            path,
-            doc,
-            _permit: permit,
-        })
+    pub(super) async fn acquire(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        self.slot(id).lock_owned().await
     }
 
     /// How many slots the table is holding. Test-only observability for the
@@ -216,7 +212,7 @@ pub(super) async fn read(path: &Path) -> Result<Option<CanvasDoc>, CanvasError> 
 /// larger than the compact encoding — a gate that sized the compact form
 /// would let a document through that the read path then refuses, leaving a
 /// canvas file that cannot be loaded at all.
-fn serialize(doc: &CanvasDoc) -> Result<String, CanvasError> {
+pub(super) fn serialize(doc: &CanvasDoc) -> Result<String, CanvasError> {
     serde_json::to_string_pretty(doc)
         .map_err(|e| CanvasError::Internal(format!("failed to serialize canvas doc: {e}")))
 }
@@ -260,6 +256,7 @@ mod tests {
         let a = locks.slot("cv-1");
         let b = locks.slot("cv-1");
         assert!(Arc::ptr_eq(&a, &b));
+        assert!(Arc::ptr_eq(&a, &locks.slot("CV-1")));
         let c = locks.slot("cv-2");
         assert!(!Arc::ptr_eq(&a, &c));
     }

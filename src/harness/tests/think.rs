@@ -1060,3 +1060,177 @@ fn nudge_is_transient_not_persisted() {
         "the persisted prefix must be byte-identical with or without a fired nudge"
     );
 }
+
+mod turn_input {
+    use super::*;
+    use crate::context::turn_input::{scope, TurnInput};
+    use crate::providers::adapter::StopReason;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use tokio::sync::Barrier;
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Pause {
+        BeforeFirst,
+        Tool,
+        Empty,
+        Truncated,
+    }
+
+    struct Probe {
+        pause: Pause,
+        gate: Barrier,
+        live: AtomicBool,
+        reads: AtomicUsize,
+        calls: std::sync::Mutex<Vec<Vec<String>>>,
+    }
+
+    impl Probe {
+        async fn wait(&self) {
+            self.gate.wait().await;
+            self.gate.wait().await;
+        }
+
+        fn input(self: &Arc<Self>) -> TurnInput {
+            let probe = self.clone();
+            Arc::new(move || {
+                let probe = probe.clone();
+                Box::pin(async move {
+                    if probe.pause == Pause::BeforeFirst && probe.reads.fetch_add(1, SeqCst) == 1 {
+                        probe.wait().await;
+                    }
+                    probe.live.load(SeqCst).then(|| "private-A1".to_owned())
+                })
+            })
+        }
+    }
+
+    impl AiProvider for Probe {
+        fn supports_streaming(&self) -> bool {
+            matches!(self.pause, Pause::BeforeFirst | Pause::Truncated)
+        }
+
+        fn process<'a>(
+            &'a self,
+            payload: RequestPayload<'a>,
+        ) -> Pin<Box<dyn Future<Output = AlephResult<ProviderResponse>> + Send + 'a>> {
+            // Count construction too. A provider can inspect its input synchronously.
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(payload.messages.iter().map(|m| m.text_content()).collect());
+            let first = calls.len() == 1;
+            Box::pin(async move {
+                if first {
+                    match self.pause {
+                        Pause::Tool => {
+                            return Ok(FixedProvider::with_tool_call("working", "echo")
+                                .response
+                                .clone())
+                        }
+                        Pause::Empty | Pause::Truncated => {
+                            self.wait().await;
+                            if self.pause == Pause::Empty {
+                                return Ok(ProviderResponse::default());
+                            }
+                            let mut response = ProviderResponse::text_only("partial".into());
+                            response.stop_reason = StopReason::MaxTokens;
+                            return Ok(response);
+                        }
+                        Pause::BeforeFirst => {}
+                    }
+                }
+                Ok(ProviderResponse::text_only("done".into()))
+            })
+        }
+        fn name(&self) -> &str {
+            "turn-input-probe"
+        }
+        fn color(&self) -> &str {
+            "#000000"
+        }
+    }
+
+    #[async_trait]
+    impl ToolService for Probe {
+        async fn execute(
+            &self,
+            _: &str,
+            _: serde_json::Value,
+        ) -> Result<crate::session::events::ToolOutput, ToolError> {
+            self.wait().await;
+            Ok(crate::session::events::ToolOutput {
+                value: serde_json::json!({"ok":true}),
+                metadata: Default::default(),
+            })
+        }
+        async fn list(&self) -> Vec<ToolDefinition> {
+            Vec::new()
+        }
+        async fn describe(&self, _: &str) -> Option<ToolDefinition> {
+            None
+        }
+        fn metadata_schema(&self) -> std::sync::Arc<[crate::tool_metadata::ToolDefinition]> {
+            std::sync::Arc::from([])
+        }
+    }
+
+    #[tokio::test]
+    async fn every_disclosure_requires_the_live_turn() {
+        for pause in [
+            Pause::BeforeFirst,
+            Pause::Tool,
+            Pause::Empty,
+            Pause::Truncated,
+        ] {
+            for revoke in [false, true] {
+                let probe = Arc::new(Probe {
+                    pause,
+                    gate: Barrier::new(2),
+                    live: AtomicBool::new(true),
+                    reads: AtomicUsize::new(0),
+                    calls: Default::default(),
+                });
+                let session =
+                    MockSession::new(vec![turn_started_event(), user_message_event("check this")]);
+                let mut deps = default_deps(session.clone(), probe.clone());
+                deps.tools = probe.clone();
+                deps.recall_context = Some("ordinary recall".into());
+                let harness = AgentHarness::new(deps);
+                let run = scope(Some(probe.input()), async {
+                    let id = sample_session_id();
+                    let mut state = harness.run_turn(&id, &mut NoopHarnessCallback).await?;
+                    if state == TurnState::Continue {
+                        state = harness.run_turn(&id, &mut NoopHarnessCallback).await?;
+                    }
+                    Ok::<_, HarnessError>(state)
+                });
+                let change = async {
+                    probe.gate.wait().await;
+                    probe.live.store(!revoke, SeqCst);
+                    probe.gate.wait().await;
+                };
+                let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    tokio::join!(run, change)
+                })
+                .await
+                .expect("disclosure barrier");
+                if revoke {
+                    assert!(
+                        matches!(&result, Err(HarnessError::Llm(error)) if error.to_string().contains("Turn input unavailable")),
+                        "{pause:?} {result:?}"
+                    );
+                } else {
+                    assert_eq!(result.unwrap(), TurnState::Done);
+                }
+                let expected = usize::from(pause != Pause::BeforeFirst) + usize::from(!revoke);
+                let calls = probe.calls.lock().unwrap().clone();
+                assert_eq!(calls.len(), expected, "{pause:?}");
+                for messages in calls {
+                    for text in ["private-A1", "ordinary recall"] {
+                        assert_eq!(messages.iter().filter(|s| s.as_str() == text).count(), 1);
+                    }
+                }
+                assert!(!format!("{:?}", session.snapshot().await).contains("private-A1"));
+                assert!(crate::context::turn_input::read().await.unwrap().is_none());
+            }
+        }
+    }
+}

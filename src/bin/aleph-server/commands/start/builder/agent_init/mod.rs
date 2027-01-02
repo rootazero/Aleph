@@ -1059,7 +1059,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
         let sm_chat = session_store.clone();
         let telecom_context_chat = gateway_context_cell.clone();
         let questions = (team_store.clone(), coord_runtime.entry());
-        server.handlers_mut().register("chat.send", move |req| {
+        server.handlers_mut().register_engine_chat_send(move |req| {
             let engine = engine_chat.clone();
             let event_bus = event_bus_chat.clone();
             let agent_registry = agent_registry_chat.clone();

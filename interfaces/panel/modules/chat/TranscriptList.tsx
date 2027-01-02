@@ -1,6 +1,6 @@
 import { messageSignal, type Translator } from "../../i18n";
 import {
-  Canvas, cleanup, Clipboard, effect, keymap, lifecycle, List, Path2D, reduceMotion, signal, Text, token, untracked, View,
+  Canvas, cleanup, Clipboard, computed, effect, keymap, lifecycle, List, Path2D, reduceMotion, signal, Text, token, untracked, View,
   type ClipboardWrite, type ListRef, type ScrollEvent, type Signal, type ViewRef,
 } from "nsh";
 import { defaultKey } from "../../shell/commands";
@@ -15,9 +15,10 @@ import type { DiffSource } from "./Diff";
 import { MessageBody, type Diagram } from "./MessageBody";
 import type { RevealPhase } from "./liveTextReveal";
 import { outputReader } from "./output";
+import { ChatAnswer, type AnswerRow } from "./ChatAnswer";
 import { ToolCard } from "./ToolCard";
 import { readThoughtBlocks } from "./ThoughtReader";
-import { createTranscriptFollow, jumpToPrompt } from "./transcriptFollow";
+import { answerCommitKeys, createEditorVisibility, createTranscriptFollow, jumpToPrompt, type AnswerOrder } from "./transcriptFollow";
 
 type Reader = ReturnType<typeof outputReader>;
 
@@ -26,7 +27,16 @@ const messageIcons = {
   retry: "M2.5 2.5v4h4M2.7 6.5a5.5 5.5 0 1 1 .7 4.5",
 };
 
+export type RenderedTranscript = {
+  feedbackVisible: (component?: "paragraph" | "chart" | "evidence") => boolean;
+  answers: WeakSet<AnswerRow>;
+  prose: WeakMap<Extract<ChatRow, { kind: "text" }>, () => { text: string; pending: boolean }>;
+};
+
 function TranscriptItem(props: {
+  onInputFocus(node: ViewRef): () => void;
+  onInputLayout(): void;
+  rendered: RenderedTranscript;
   t: Translator;
   sdk: PanelSdk;
   session: () => string | null;
@@ -102,6 +112,17 @@ function TranscriptItem(props: {
       }} />
     </PanelAction>;
   };
+  const feedback = () => {
+    const row = body();
+    return row?.role === "user" && row.workspace_feedback && props.rendered.feedbackVisible(row.workspace_feedback.component) ? row.workspace_feedback : null;
+  };
+  function feedbackLabel(note: NonNullable<ReturnType<typeof feedback>>) {
+    const ranges = String(note.ranges);
+    if ("cells" in note) return t("chat.panel.sheet_history_selection", { ranges, cells: String(note.cells) });
+    if (note.component === "evidence") return t("chat.panel.research_history_selection", { ranges });
+    return note.component === "paragraph" ? t("chat.panel.paragraph_history_selection", { ranges })
+      : t("chat.panel.chart_history_selection", { ranges });
+  }
   const copyMessage = () => {
     void Clipboard.writeText(body()?.text ?? "").then(result => copyStatus.set(result), () => copyStatus.set("failed"));
   };
@@ -120,7 +141,7 @@ function TranscriptItem(props: {
       </If>
     </View>
   );
-  return (
+  const messageOrTool = () => (
     <If when={props.row()?.kind === "tool"} else={
       <If when={body()?.role === "notice"} else={
         <View class={props.desktop ? "min-w-0 gap-2 pt-4 pb-2" : "gap-1 py-2"}>
@@ -130,6 +151,11 @@ function TranscriptItem(props: {
               {messageActions()}
             </View>
             {copyFeedback()}
+          </If>
+          <If when={feedback()}>{(note) =>
+            <Text testID={note().component ? "chat-source-reference" : "chat-sheet-reference"} class={props.desktop ? "self-end max-w-[80%] text-xs text-muted-foreground" : "text-xs text-muted-foreground"}>
+              {feedbackLabel(note())}
+            </Text>}
           </If>
           <If when={body()?.role === "assistant"} else={
             <If when={props.desktop} else={<Text class="text-foreground">{body()?.text}</Text>}>
@@ -152,8 +178,20 @@ function TranscriptItem(props: {
             <View testID="chat-assistant-body" class="min-w-0 max-w-full"
               ref={(node) => bodyRef.set(node)} onLayout={() => props.layoutBody(body()?.key ?? "")}>
               <MessageBody t={props.t} results={props.results} run={body()?.settled_run_id} text={body()?.text ?? ""} streaming={body()?.streaming ?? false} reveal={props.reveal()}
+                bindVisible={read => effect(() => {
+                  const row = body();
+                  if (row?.role !== "assistant") return;
+                  const { prose } = props.rendered;
+                  prose.set(row, read);
+                  cleanup(() => { if (prose.get(row) === read) prose.delete(row); });
+                })}
                 typingSpeed={props.typingSpeed} onRevealPending={props.onRevealPending} layout={props.diagram} />
             </View>
+            <If when={body()?.evidence?.length ? props.results.review?.(body()!.key) : null}>{review => <View class="items-start">
+              <PanelAction tone="quiet" label={review().changed ? t("chat.panel.evidence_create_updated") : t("workbench.panel.review_code")} onPress={() => review().open()} />
+              <If when={review().changed}><Text class="text-muted-foreground">{t("chat.panel.evidence_changed")}</Text></If>
+              <If when={review().failed}><Text class="text-muted-foreground">{t("chat.panel.evidence_missing")}</Text></If>
+            </View>}</If>
             <If when={body()?.settled_run_id}>
               {(run) => <View class="gap-1">
                 <If when={thoughts()}><Text class="text-xs text-muted-foreground">{thoughts()}</Text></If>
@@ -175,6 +213,11 @@ function TranscriptItem(props: {
         onToggle={() => props.onToggle(tool().key)} onFullscreen={() => props.onFullscreen(tool().key)} />
     </If>
   );
+  return (
+    <If when={props.row()?.kind === "answer"} else={messageOrTool()}>
+      <ChatAnswer t={t} actions={props.results.answerSheets} onInputFocus={props.onInputFocus} onInputLayout={props.onInputLayout} row={() => props.row() as AnswerRow} />
+    </If>
+  );
 }
 
 export function TranscriptList(props: {
@@ -183,6 +226,7 @@ export function TranscriptList(props: {
   columnInset: number;
   dockHeight: number;
   bottomFade: number;
+  rendered: RenderedTranscript;
   keys: () => string[];
   callKeys: () => string[];
   group: (key: string) => string[] | undefined;
@@ -325,13 +369,6 @@ export function TranscriptList(props: {
     else bodies.delete(key);
     layoutBody(key);
   };
-  effect(() => {
-    // Subscribe here, but read the current insets when the coalesced measurement resolves.
-    void props.topInset;
-    void props.dockHeight;
-    untracked(measurePrompt);
-    measureOutcome();
-  });
   cleanup(() => {
     ++promptRead;
     ++measureVersion;
@@ -348,6 +385,26 @@ export function TranscriptList(props: {
   let dragStart: number | undefined;
   let jumpPending = false;
   const follow = createTranscriptFollow((offset) => list?.scrollToOffset({ offset, animated: false }));
+  let previous: AnswerOrder = { keys: [] };
+  let disposed = false;
+  cleanup(() => { disposed = true; });
+  const finishCommit = signal(0);
+  const listKeys = computed(() => {
+    finishCommit();
+    const keys = props.keys();
+    const key = keys.findLast(item => item.startsWith("answer/"));
+    const row = key && untracked(() => props.row(key)?.());
+    const next = row && row.kind === "answer" ? { keys, key, edits: row.edits, source_seq: row.source_seq } : { keys };
+    const step = answerCommitKeys(previous, next);
+    previous = next;
+    if (step !== keys) {
+      // Re-read the current projection before paint. Never publish a queued snapshot.
+      void Promise.resolve().then(() => {
+        if (!disposed && previous === next) finishCommit.update(value => value + 1);
+      });
+    }
+    return step;
+  });
   const tail = () => props.keys().at(-1);
   const paused = () => lifecycle() === "background" || !!props.fullscreen() || props.recovering();
   const animate = () => {
@@ -364,14 +421,53 @@ export function TranscriptList(props: {
     frame = undefined;
     follow.pause();
   };
+  const editor = createEditorVisibility(follow);
+  let editorFrame: number | undefined;
+  const jumpGap = 8;
+  let jumpHeight = 0;
+  const releaseEditor = () => {
+    editor.release();
+    if (editorFrame !== undefined) cancelAnimationFrame(editorFrame);
+    editorFrame = undefined;
+  };
+  cleanup(releaseEditor);
   const interrupt = () => {
+    releaseEditor();
     dragStart = undefined;
     allowResume = jumpPending = false;
     follow.interrupt();
     following.set(false);
     stop();
   };
+  // Invalidate on layout, before the coalesced frame starts its next read.
+  const keepEditorVisible = () => {
+    if (!editor.active()) return;
+    editor.invalidate();
+    if (editorFrame !== undefined) return;
+    const id = requestAnimationFrame(() => {
+      if (editorFrame !== id) return;
+      editorFrame = undefined;
+      if (!list) return;
+      const overlay = props.dockHeight && !following() && props.canJump() ? jumpHeight + jumpGap : 0;
+      void editor.measure(list, props.topInset, props.dockHeight + overlay, paused);
+    });
+    editorFrame = id;
+  };
+  const focusEditor = (node: ViewRef) => {
+    interrupt();
+    const blur = editor.focus(node);
+    keepEditorVisible();
+    return blur;
+  };
+  effect(() => {
+    void props.topInset;
+    void props.dockHeight;
+    untracked(keepEditorVisible);
+    untracked(measurePrompt);
+    measureOutcome();
+  });
   const jump = () => {
+    releaseEditor();
     stop();
     jumpPending = paused();
     follow.resume((contentHeight ?? 0) - viewportHeight, !jumpPending && !!list);
@@ -391,6 +487,7 @@ export function TranscriptList(props: {
     } else stop();
   };
   const layout = () => {
+    keepEditorVisible();
     if (!list || !viewportHeight || contentHeight === undefined || paused()) return;
     const key = tail();
     const replaced = key !== measuredTail;
@@ -413,6 +510,7 @@ export function TranscriptList(props: {
   let suspended = false;
   effect(() => {
     if (paused()) {
+      editor.invalidate();
       if (props.recovering() && follow.following()) jumpPending = true;
       suspended = true;
       stop();
@@ -437,6 +535,7 @@ export function TranscriptList(props: {
     untracked(() => {
       if (session !== nextSession) {
         stop();
+        releaseEditor();
         follow.reset();
         expanded.set(new Map());
         following.set(true);
@@ -549,8 +648,9 @@ export function TranscriptList(props: {
     });
   });
   keymap.bind("escape", leaveFullscreen, { when: "always", passThrough: true });
-  const renderItem = (key: () => string) => <TranscriptItem t={props.t} bindBody={bindBody} layoutBody={layoutBody} row={() => {
+  const renderItem = (key: () => string) => <TranscriptItem onInputFocus={focusEditor} onInputLayout={keepEditorVisible} rendered={props.rendered} t={props.t} bindBody={bindBody} layoutBody={layoutBody} row={() => {
     const row = props.row(key())?.();
+    if (row?.kind === "answer") props.rendered.answers.add(row);
     return row?.kind === "tool" && row.working && !props.showProgress() ? { ...row, working: false } : row;
   }}
     reveal={() => following() && !reduceMotion() ? props.revealPhase(key()) : "immediate"} typingSpeed={props.typingSpeed}
@@ -605,7 +705,7 @@ export function TranscriptList(props: {
       <If when={!props.dockHeight}>{historyControls()}</If>
       {/* NSH only pins the oldest visible row at offset zero when start-loading
           is enabled. Keep network reads explicit: only the button fetches. */}
-      <List testID="chat-transcript" ref={(ref) => { list = ref; }} each={props.keys()} keyExtractor={(key) => key}
+      <List testID="chat-transcript" ref={(ref) => { list = ref; }} each={listKeys()} keyExtractor={(key) => key}
         style={props.bottomFade > 0 ? { maskImage: `linear-gradient(0deg, transparent, black ${props.bottomFade}px)` } : undefined}
         contentStyle={{ paddingHorizontal: props.columnInset, paddingTop: props.topInset,
           paddingBottom: props.dockHeight ? props.dockHeight + 40 : 0 }}
@@ -640,7 +740,7 @@ export function TranscriptList(props: {
         }}
         onWheel={({ delta }) => {
           if (delta.y < 0) interrupt();
-          else if (delta.y > 0) allowResume = true;
+          else if (delta.y > 0) { releaseEditor(); allowResume = true; }
         }}
         onScrollDragStart={({ offset }) => { interrupt(); dragStart = offset.y; }}
         onScrollDragEnd={() => {
@@ -689,7 +789,11 @@ export function TranscriptList(props: {
         </View>
       }</If>
       <If when={!following() && props.canJump()}>
-        <View class="self-end" style={props.dockHeight ? { position: "absolute", bottom: props.dockHeight + 8, right: props.columnInset } : undefined}>
+        <View class="self-end" style={props.dockHeight ? { position: "absolute", bottom: props.dockHeight + jumpGap, right: props.columnInset } : undefined}
+          onLayout={({ bounds }) => {
+            jumpHeight = bounds.size.height;
+            keepEditorVisible();
+          }}>
           <PanelAction onPress={jump} icon glass={chatGlass} testID="chat-bottom"
             class={`self-end size-9 rounded-full ${chatGlass() ? "border-transparent" : "bg-(--float)"}`}
             accessibilityLabel={t("chat.panel.jump_bottom")} accessibilityDescription={unread()} accessibilityLiveRegion="polite" tooltip={jumpHint()}>

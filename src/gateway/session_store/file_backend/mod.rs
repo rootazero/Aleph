@@ -990,6 +990,26 @@ impl SessionStore for FileSessionStore {
         Ok(())
     }
 
+    async fn capture_workbench_session(
+        &self,
+        key: &SessionKey,
+        instance: &str,
+    ) -> Option<super::WorkbenchSession> {
+        let path = self
+            .session_dir(&key.to_key_string())
+            .join("workbench-instance");
+        let raw = tokio::fs::read_to_string(path).await.ok()?;
+        let id = uuid::Uuid::parse_str(&raw).ok()?;
+        if format!("file:{id}") != instance {
+            return None;
+        }
+        let (meta, session) = self.capture_channel_shell_session(key).await?;
+        Some(super::WorkbenchSession {
+            meta,
+            backend: super::WorkbenchBackend::File(session),
+        })
+    }
+
     async fn workbench_instance(&self, key: &SessionKey) -> Result<String, SessionStoreError> {
         let session = key.to_key_string();
         // A live turn may hold the metadata lock. Existing witnesses are immutable

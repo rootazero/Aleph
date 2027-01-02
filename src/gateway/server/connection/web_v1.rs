@@ -1070,7 +1070,16 @@ async fn serve(
                 .security_store
                 .as_deref()
                 .and_then(|store| system_hello::subject_for(store, binding.user())),
-            super::V1_FEATURES,
+            &super::mounted_v1_features(
+                gateway.middleware_chain.selection_methods_mounted(),
+                matches!(&binding, WebAuthority::Device(_))
+                    && gateway.middleware_chain.research_queries_mounted(),
+                matches!(&binding, WebAuthority::Device(_))
+                    && gateway.middleware_chain.design_review_methods_mounted(),
+                matches!(&binding, WebAuthority::Device(_))
+                    && gateway.middleware_chain.application_queries_mounted(),
+                false,
+            ),
             false,
         )
     } else {
@@ -1133,15 +1142,12 @@ async fn serve(
         let (writes, mut replies) = Writes::<Message>::queue(MAX_PENDING_VOICE_CONTROLS + 1);
         let writer = async {
             use futures_util::SinkExt;
-            while let Some(item) = replies.recv().await {
-                let Some((frame, sent)) = item
-                    .admit(&ctx, &conn_id, &peer, |wire| {
-                        wire_message(&wire, None, INTERNAL_ERROR, false)
-                    })
-                    .await
-                else {
-                    continue;
-                };
+            while let Some((frame, sent)) =
+                Writes::next_frame(&mut replies, &ctx, &conn_id, &peer, |wire| {
+                    wire_message(&wire, None, INTERNAL_ERROR, false)
+                })
+                .await
+            {
                 timeout(IO_TIMEOUT, sink.send(frame)).await.ok()?.ok()?;
                 let _ = sent.send(());
             }
@@ -1167,11 +1173,20 @@ async fn serve(
                                 writes.enqueue_plan(wire)?.await.ok()?;
                                 continue;
                             }
-                            Some(V1Event::ToolPresentation(frame)) => {
+                            Some(V1Event::DirectoryInvalidation(frame, admission)) => {
                                 if peer.snapshot().await.is_none() {
                                     break;
                                 }
-                                writes.flush(wire_message(&frame, None, INTERNAL_ERROR, false)?).await?;
+                                let message = wire_message(&frame, None, INTERNAL_ERROR, false)?;
+                                writes.enqueue_directory_invalidation(message, admission)?.await.ok()?;
+                                continue;
+                            }
+                            Some(V1Event::ChatPresentation(frame)) => {
+                                if peer.snapshot().await.is_none() {
+                                    break;
+                                }
+                                let message = wire_message(&frame, None, INTERNAL_ERROR, false)?;
+                                writes.enqueue_chat_presentation(message)?.await.ok()?;
                                 continue;
                             }
                             Some(V1Event::Lost(warning)) => {

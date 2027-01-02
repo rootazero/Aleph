@@ -3,9 +3,10 @@
 //! `_presentation` (hoisted by `apply_layer_two`, never seen by the model).
 
 use aleph_protocol::file_change::{
-    FileChange, FileChangeKind, Hunk, HunkLine, LineTag, Presentation, Unavailable, CONTEXT_LINES,
-    MAX_HUNK_LINES,
+    FileChange, FileChangeKind, FileChangeVersions, Hunk, HunkLine, LineTag, Presentation,
+    Unavailable, CONTEXT_LINES, MAX_HUNK_LINES,
 };
+use sha2::{Digest, Sha256};
 use similar::{ChangeTag, TextDiff};
 
 /// Pre-images larger than this are not diffed. For `Created`/`Deleted` the
@@ -197,11 +198,21 @@ fn compute_file_change_by(
         hunks,
         added,
         removed,
+        versions: None,
         unavailable: None,
     };
     if total_lines > MAX_HUNK_LINES {
         change.hunks.clear();
         change.unavailable = Some(Unavailable::TooLarge);
+    } else if kind == FileChangeKind::Modified
+        && !change.hunks.is_empty()
+        && !old.contains('\0')
+        && !new.contains('\0')
+    {
+        change.versions = Some(FileChangeVersions {
+            before: hex::encode(Sha256::digest(old.as_bytes())),
+            after: hex::encode(Sha256::digest(new.as_bytes())),
+        });
     }
     change
 }
@@ -213,6 +224,38 @@ pub(crate) fn presentation_for(changes: Vec<FileChange>) -> Presentation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_replacements_do_not_supply_line_versions() {
+        let change = compute_file_change("f", Some("a"), Some("b\0"));
+        assert!(change.versions.is_none());
+    }
+
+    #[test]
+    fn nul_beyond_binary_probe_excludes_either_version_but_keeps_diff() {
+        let text = format!("{}\0", "a".repeat(8192));
+        assert!(!super::super::is_binary(text.as_bytes()));
+        for (old, new) in [(text.as_str(), "b"), ("b", text.as_str())] {
+            let change = compute_file_change("f", Some(old), Some(new));
+            assert!(!change.hunks.is_empty());
+            assert!(change.versions.is_none());
+        }
+    }
+
+    #[test]
+    fn versions_cover_bytes_outside_identical_hunks() {
+        let edit = |prefix: &str| {
+            let old = format!("{prefix}\n1\n2\n3\n4\n5\na\n");
+            compute_file_change("f", Some(&old), Some(&old.replace('a', "b")))
+        };
+        let first = edit("x");
+        let second = edit("y");
+        assert_eq!(first.hunks, second.hunks);
+        let first = first.versions.unwrap();
+        let second = second.versions.unwrap();
+        assert_ne!(first.before, second.before);
+        assert_ne!(first.after, second.after);
+    }
 
     #[test]
     fn a_one_line_edit_yields_one_hunk_with_context_and_exact_stats() {
@@ -244,6 +287,7 @@ mod tests {
         assert_eq!((c.added, c.removed), (2, 0));
         let d = compute_file_change("n.rs", Some("a\nb\nc\n"), None);
         assert_eq!(d.kind, FileChangeKind::Deleted);
+        assert!(c.versions.is_none() && d.versions.is_none());
         assert_eq!((d.added, d.removed), (0, 3));
     }
 
@@ -256,6 +300,7 @@ mod tests {
         let c = compute_file_change("a", Some(&old), Some(&new));
         assert_eq!(c.unavailable, Some(Unavailable::TooLarge));
         assert!(c.hunks.is_empty());
+        assert!(c.versions.is_none());
         assert!(c.added > 0 && c.removed > 0, "stats survive the cap");
     }
 
@@ -269,6 +314,7 @@ mod tests {
     fn identical_content_is_a_modified_change_with_no_hunks() {
         let c = compute_file_change("a", Some("x\n"), Some("x\n"));
         assert!(c.hunks.is_empty());
+        assert!(c.versions.is_none());
         assert_eq!((c.added, c.removed), (0, 0));
         assert!(c.unavailable.is_none());
     }
@@ -283,6 +329,7 @@ mod tests {
         assert_eq!(c.kind, FileChangeKind::Modified);
         assert_eq!(c.unavailable, Some(Unavailable::TooLarge));
         assert!(c.hunks.is_empty());
+        assert!(c.versions.is_none());
         // Neither side's line count is a real stat here — both are 0,
         // meaning "not computed", per the invariant documented on
         // `MAX_DIFF_INPUT_BYTES`.
@@ -294,6 +341,7 @@ mod tests {
         let c = compute_file_change("a", None, None);
         assert_eq!(c.unavailable, Some(Unavailable::ToolFailed));
         assert!(c.hunks.is_empty());
+        assert!(c.versions.is_none());
         assert_eq!((c.added, c.removed), (0, 0));
     }
 
@@ -320,6 +368,7 @@ mod tests {
             compute_file_change_by("slow.rs", Some(&old), Some(&new), std::time::Instant::now());
         assert_eq!(c.unavailable, Some(Unavailable::TooLarge));
         assert!(c.hunks.is_empty());
+        assert!(c.versions.is_none());
         assert_eq!(
             (c.added, c.removed),
             (0, 0),

@@ -678,6 +678,7 @@ mod tests {
             }],
             added: 12,
             removed: 3,
+            versions: None,
             unavailable: None,
         };
         let mut row = ToolRow::new(

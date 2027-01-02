@@ -99,6 +99,18 @@ pub(crate) struct RetiredToolExecutions {
 }
 
 impl RetiredToolExecutions {
+    #[cfg(test)]
+    pub(crate) fn retire_for_test(&mut self, turn_id: TurnId, call_id: Option<&str>) {
+        if let Some(call_id) = call_id {
+            self.calls
+                .entry(turn_id)
+                .or_default()
+                .insert(call_id.into());
+        } else {
+            self.turns.insert(turn_id);
+        }
+    }
+
     pub(crate) fn contains(&self, turn_id: TurnId, call_id: &str) -> bool {
         self.turns.contains(&turn_id)
             || self
@@ -196,6 +208,10 @@ pub trait SessionEventStore: Send + Sync + 'static {
     ) -> Result<(), SessionError> {
         let retire = match effect {
             Some(BatchEffect::CommitFolds(_)) => return Err(rejected()),
+            Some(BatchEffect::Answer(_)) => {
+                base_stamp(events)?;
+                None
+            }
             Some(BatchEffect::SplitClose) => {
                 return Err(SessionError::Storage(
                     "atomic split close unavailable".into(),
@@ -673,6 +689,14 @@ pub trait SessionEventStore: Send + Sync + 'static {
 /// `load_head_seq` cannot see, because soft delete keeps the retired row's
 /// `MAX(seq)` in place.
 pub type RetireGeneration = u64;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HistoryPin {
+    // A later append cannot change a stamped answer.
+    Retirement(RetireGeneration),
+    // A later delivery can invalidate the uniqueness of tool evidence.
+    Recovery(RecoveryCut),
+}
 
 pub type ToolPresentations = HashMap<(String, String), StoredToolPresentation>;
 
@@ -1177,8 +1201,47 @@ pub struct SqliteEventStore {
         std::sync::Mutex<Option<(usize, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
+pub struct AnswerWrite {
+    stamp: super::service::AnswerStamp,
+    included: std::sync::OnceLock<()>,
+}
+
+fn base_stamp(events: &[(SessionEvent, i64)]) -> Result<&str, SessionError> {
+    match events {
+        [(
+            SessionEvent::AssistantRunMeta {
+                run_id,
+                answer: None,
+                ..
+            },
+            _,
+        )] => Ok(run_id),
+        _ => Err(SessionError::Other("invalid answer stamp".into())),
+    }
+}
+
+impl BatchEffect {
+    pub(super) fn answer(stamp: super::service::AnswerStamp) -> Self {
+        Self::Answer(Arc::new(AnswerWrite {
+            stamp,
+            included: Default::default(),
+        }))
+    }
+}
+
+impl AnswerWrite {
+    pub(super) fn apply(&self, events: &mut [(SessionEvent, i64)]) {
+        if self.included.get().is_some() {
+            if let [(SessionEvent::AssistantRunMeta { answer, .. }, _)] = events {
+                *answer = Some(self.stamp.value.clone());
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum BatchEffect {
+    Answer(Arc<AnswerWrite>),
     CommitFolds(Arc<FoldWrite>),
     Retire(Retire),
     SplitClose,
@@ -1204,6 +1267,41 @@ impl continuity::RecoverySource for SqliteEventStore {
 }
 
 impl SqliteEventStore {
+    /// Serialize a short synchronous effect with history changes on this store.
+    /// Never wait for the event writer while holding a workbench transaction.
+    pub(crate) fn try_pin_history(
+        &self,
+        id: &SessionId,
+        expected: HistoryPin,
+    ) -> Option<impl Sized + '_> {
+        let (guard, current) = self.try_pin_history_page(id, expected)?;
+        (current == expected).then_some(guard)
+    }
+
+    /// A later append preserves stamped rows, but invalidates exact-head evidence.
+    /// Return the surviving scope together with the lock protecting that decision.
+    pub(crate) fn try_pin_history_page(
+        &self,
+        id: &SessionId,
+        expected: HistoryPin,
+    ) -> Option<(impl Sized + '_, HistoryPin)> {
+        let key = session_id_to_string(id).ok()?;
+        let conn = self.conn.try_lock().ok()?;
+        let generation = observation::retire_generation(&conn, &key).ok()?;
+        let current = match expected {
+            HistoryPin::Retirement(previous) if previous == generation => expected,
+            HistoryPin::Recovery(cut) if cut.retirement_generation == generation => {
+                match observation::head_seq(&conn, &key).ok()?.cmp(&cut.head) {
+                    std::cmp::Ordering::Equal => expected,
+                    std::cmp::Ordering::Greater => HistoryPin::Retirement(generation),
+                    std::cmp::Ordering::Less => return None,
+                }
+            }
+            _ => return None,
+        };
+        Some((conn, current))
+    }
+
     // A committed run marker, not a later lookup by display key, binds a live
     // producer to its incarnation. Queue admission also checks the claimed run.
     pub(crate) async fn scope_for_run(
@@ -1300,6 +1398,11 @@ impl SqliteEventStore {
         let page = continuity::page(&tx, after, limit).map_err(recovery_sql_error)?;
         tx.commit().map_err(recovery_sql_error)?;
         Ok(page)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn block_answer_commit(&self) -> tokio::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().await
     }
 
     /// Wrap an already-migrated `Connection`. Callers must invoke
@@ -3435,10 +3538,16 @@ impl SessionEventStore for SqliteEventStore {
             }
             return Ok(());
         }
-        if events
-            .iter()
-            .any(|(e, _)| matches!(e, SessionEvent::ViewFoldsCommitted { .. }))
-        {
+        if events.iter().any(|(e, _)| {
+            matches!(
+                e,
+                SessionEvent::ViewFoldsCommitted { .. }
+                    | SessionEvent::AssistantRunMeta {
+                        answer: Some(_),
+                        ..
+                    }
+            )
+        }) {
             return Err(rejected());
         }
         let tracked = tool_execution::validate_batch(events)?;
@@ -3452,9 +3561,37 @@ impl SessionEventStore for SqliteEventStore {
         }
         let at = crate::session::events::now_ms();
 
-        let mut conn = self.conn.lock().await;
         // Direct store callers must also persist the tracking fence at FULL.
-        if durability == Durability::Barrier
+        let mut conn = self.conn.lock().await;
+        if let Some(BatchEffect::Answer(write)) = &effect {
+            let run_id = base_stamp(events)?;
+            let permit = write.stamp.authority.try_enter(session_id, run_id).await;
+            // No suspension between the final account check and transaction completion.
+            let guard = if permit.is_some() {
+                write.stamp.authority.try_guard().await
+            } else {
+                None
+            };
+            if guard.is_some() {
+                let (mut event, at) = events[0].clone();
+                if let SessionEvent::AssistantRunMeta { answer, .. } = &mut event {
+                    *answer = Some(write.stamp.value.clone());
+                }
+                rows[0] = encode_event_row(first_seq, &event, at)?;
+            }
+            let result = with_synchronous_full(&mut conn, |c| {
+                write_batch(c, session_id, &session_key, &rows, None, at, &tracked)
+            })
+            .and_then(|result| result);
+            // Preserve the attempted row for unknown-outcome reconciliation. A
+            // definite refusal leaves the candidate unconsumed for a fresh check.
+            if guard.is_some()
+                && matches!(&result, Ok(()) | Err(SessionError::AppendOutcomeUnknown(_)))
+            {
+                let _ = write.included.set(());
+            }
+            result?;
+        } else if durability == Durability::Barrier
             || effect.is_some()
             || !tracked.is_empty()
             || events
@@ -5206,6 +5343,14 @@ pub(crate) const SESSION_EVENT_STORE_READERS: &[(&str, &str)] = &[
         "`chat.transcript_details` returns statuses and marks presentation bodies as omitted",
     ),
     (
+        "src/gateway/handlers/workbench.rs",
+        "answer sheets and evidence requests requiring event history are denied",
+    ),
+    (
+        "src/gateway/handlers/workbench/selection.rs",
+        "diff selections are denied before disclosure or model delivery",
+    ),
+    (
         "src/gateway/resume_coordinator/view.rs",
         "without a coordinator or global event store, the recovery view is omitted",
     ),
@@ -6521,6 +6666,7 @@ mod tests {
         let tid = uuid::Uuid::new_v4();
         let at = now_ms();
         let meta = |run: &str| SessionEvent::AssistantRunMeta {
+            answer: None,
             turn_id: tid,
             run_id: run.into(),
             author_agent_id: None,
@@ -7113,6 +7259,55 @@ mod tests {
             |row| row.get::<_, Option<i64>>(0),
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn answer_sheet_history_pin_excludes_rewind_and_rejects_old_cut() {
+        let store = make_store();
+        let sid = sample_session_id();
+        let at = now_ms();
+        store
+            .append(
+                &sid,
+                1,
+                &user_message(uuid::Uuid::new_v4(), "answer", at),
+                at,
+            )
+            .await
+            .unwrap();
+        let cut = store.load_recovery_events(&sid).await.unwrap().cut.unwrap();
+        let sheet = HistoryPin::Retirement(cut.retirement_generation);
+        let evidence = HistoryPin::Recovery(cut);
+        let pin = store.try_pin_history(&sid, sheet).unwrap();
+        assert!(store.conn.try_lock().is_err());
+        assert!(store.try_pin_history(&sid, evidence).is_none());
+        assert!(store.try_pin_history_page(&sid, evidence).is_none());
+        drop(pin);
+        let pin = store.try_pin_history(&sid, evidence).unwrap();
+        assert!(store.conn.try_lock().is_err());
+        drop(pin);
+        store
+            .append(
+                &sid,
+                2,
+                &user_message(uuid::Uuid::new_v4(), "later", at),
+                at,
+            )
+            .await
+            .unwrap();
+        assert!(store.try_pin_history(&sid, sheet).is_some());
+        assert!(store.try_pin_history(&sid, evidence).is_none());
+        let (pin, current) = store.try_pin_history_page(&sid, evidence).unwrap();
+        assert!(current == sheet);
+        assert!(store.conn.try_lock().is_err());
+        drop(pin);
+        let fresh = store.load_recovery_events(&sid).await.unwrap().cut.unwrap();
+        let latest = HistoryPin::Recovery(fresh);
+        assert!(store.try_pin_history(&sid, latest).is_some());
+        assert_eq!(store.retire_from(&sid, 2).await.unwrap(), 1);
+        assert!(store.try_pin_history(&sid, sheet).is_none());
+        assert!(store.try_pin_history(&sid, latest).is_none());
+        assert!(store.try_pin_history_page(&sid, latest).is_none());
     }
 
     #[tokio::test]

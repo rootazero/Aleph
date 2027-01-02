@@ -26,6 +26,14 @@ Shared NSH Settings → Network uses `gateway:network`, backed by Runtime Resour
 
 [会话工作台](../../src/capability/workbench.rs)的稳定标识是 `aleph/chat/workbench`。右栏只接受内置声明。已有社区页面继续走页面导航。`workspace_v1` 和各视图协商标志用于判断客户端能否解释内容。Core 每次按会话、代次和具体操作检查权限。只读时仍可打开获准的内容。表单按钮由 `workbench.review` 核对，不能代替审批或交易确认。见[投影](../../src/gateway/handlers/panel_capabilities.rs)和[目录校验](../../src/workbench/catalog.rs)。
 
+[结构化回答](INTELLIGENT_UI_ANSWERS.md)沿用工作台能力。`workspace_catalog_v1` 和 `workspace_catalog_v2` 同时获准才支持 v2。协商只表明客户端能解释内容，`workspace_document` 的 `present_answer` 仍由 Core 按当前轮授权，消息内试算无成果写权限。
+
+[模拟应用](INTELLIGENT_UI_APPLICATIONS.md#发布与查询)由 Core 按连接、会话实例和模拟来源复核。摘要授权不提供执行权限。
+
+[比较方案与选区反馈](INTELLIGENT_UI_WORKSPACE.md#目录与发送边界)依赖当前连接和各来源的实际授权。能打开设计稿不等于可创建评审。段落和模拟行情分别检查文档、交易与时间范围权限。研究证据另需 [Core 复核可引用资格](INTELLIGENT_UI_WORKSPACE.md#研究证据)，重授后重新读取来源并选择。
+
+[从回答进入表格](INTELLIGENT_UI_ANSWERS.md#从回答进入表格)沿用工作台的表格权限。打开已有成果、另存和修改各由 Core 校验。选区回传还须有当前主体在该会话实例的有效读取授权。Core 在交给模型前重新读取指定修订的范围，任一项失效即拒绝整批。撤权后不再显示受限的选区注记，恢复权限也不能沿用已失效的发送凭据。
+
 只协商 `workspace_v1` 的旧面板可继续使用原八个视图。表格写入请升级到支持 `workspace_sheet_v1` 的客户端，先用编辑器目录读取 `session_instance`，再随写请求传回。缺少实例返回 `-32602`。同键会话重建后须重读实例并另行确认修改。工具调用继续使用 Core 的受信授权入口。
 
 独立表格和周报提交前按 Desktop IPC 和 Web v1 共同可读范围检查。单个普通字符串最多 65,536 个 UTF-8 字节，数组或对象最多 4,096 项，Web 完整消息上限为 1 MiB，预留响应封装空间。超过导入文件限制前也可能因原稿过大被拒绝。面板同时预检撤销批次。超长 HTML 预览按字符边界分块，整个预览响应仍需满足通道限制。导出产物另按文件接口读取。

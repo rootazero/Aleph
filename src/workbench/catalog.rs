@@ -1,5 +1,6 @@
 //! Validate static catalog data. Resource existence and revisions are checked by Store.
 use super::{
+    composition::{source_kind, supports_catalog, validate_composition},
     Access, Action as Permission,
     WorkbenchError::{self, Invalid},
 };
@@ -65,12 +66,6 @@ impl super::Store {
     }
 }
 
-fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-}
 fn normalized(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
@@ -117,35 +112,38 @@ fn plain(text: &str) -> bool {
 }
 
 pub fn validate_surface(surface: &Surface, access: &Access) -> Result<(), WorkbenchError> {
-    validate_structure(surface)?;
+    validate_composition(surface)?;
     for reference in &surface.references {
-        access.authorize(Permission::Read, &reference.key.resource())?;
+        access.authorize(
+            Permission::Read,
+            &reference.key.resource().ok_or(WorkbenchError::Denied)?,
+        )?;
     }
     Ok(())
 }
 
-fn validate_structure(surface: &Surface) -> Result<(), WorkbenchError> {
-    if surface.catalog_version != CATALOG_VERSION
-        || surface.components.len() > MAX_COMPONENTS
-        || surface.layout.len() != surface.components.len()
+pub(super) fn validate_structure(surface: &Surface) -> Result<(), WorkbenchError> {
+    if !supports_catalog(surface.catalog_version)
+        || !valid_layout(&surface.components, &surface.layout)
         || surface.references.len() > MAX_COMPONENTS
         || surface.inputs.len() > surface.components.len()
     {
         return Err(Invalid);
     }
-    let mut sources = HashSet::new();
+    let mut sources = HashMap::new();
     for r in &surface.references {
-        if !valid_id(&r.id) || !sources.insert(&r.id) || r.revision.0 == 0 {
+        if !valid_id(&r.id)
+            || sources.insert(&r.id, &r.key.kind).is_some()
+            || r.revision.0 == 0
+            || (surface.catalog_version == CATALOG_VERSION
+                && !matches!(r.key.kind, SourceKind::Sheet | SourceKind::Simulation))
+        {
             return Err(Invalid);
         }
     }
-    let mut ids = HashSet::new();
     let mut fields = HashSet::new();
     for c in &surface.components {
         let id = c.id();
-        if !valid_id(id) || !ids.insert(id) {
-            return Err(Invalid);
-        }
         match c {
             Component::Input { label, .. } => {
                 if !plain(label) {
@@ -165,7 +163,19 @@ fn validate_structure(surface: &Surface) -> Result<(), WorkbenchError> {
                 fields.insert(id);
             }
             Component::Table { reference, .. } | Component::Chart { reference, .. } => {
-                if !sources.contains(reference) {
+                if !matches!(
+                    sources.get(reference).copied(),
+                    Some(SourceKind::Sheet | SourceKind::Simulation)
+                ) {
+                    return Err(Invalid);
+                }
+            }
+            Component::Embed {
+                reference, role, ..
+            } => {
+                if surface.catalog_version != COMPOSITION_VERSION
+                    || sources.get(reference).copied() != Some(&source_kind(*role))
+                {
                     return Err(Invalid);
                 }
             }
@@ -203,25 +213,6 @@ fn validate_structure(surface: &Surface) -> Result<(), WorkbenchError> {
             }
         }
     }
-    let mut parents = HashMap::new();
-    for node in &surface.layout {
-        if !ids.contains(node.id.as_str())
-            || parents.insert(&node.id, node.parent.as_ref()).is_some()
-        {
-            return Err(Invalid);
-        }
-    }
-    // A bounded walk rejects both cycles and overly deep trees without recursion.
-    for node in &surface.layout {
-        let mut current = Some(&node.id);
-        for _ in 0..MAX_DEPTH {
-            let Some(id) = current else { break };
-            current = *parents.get(id).ok_or(Invalid)?;
-        }
-        if current.is_some() {
-            return Err(Invalid);
-        }
-    }
     Ok(())
 }
 
@@ -230,7 +221,7 @@ pub(super) fn apply(
     ops: Vec<Op>,
     mut check_reference: impl FnMut(&Reference) -> Result<(), WorkbenchError>,
 ) -> Result<(), WorkbenchError> {
-    validate_structure(surface)?;
+    validate_composition(surface)?;
     // Creation, appending and finishing require a fully authorized snapshot.
     // Independent edits never consume sources. A refresh checks only its own source.
     if ops.is_empty() {
@@ -279,7 +270,7 @@ pub(super) fn apply(
             }
             _ => return Err(Invalid),
         }
-        validate_structure(surface)?;
+        validate_composition(surface)?;
         if require_all {
             for reference in &surface.references {
                 check_reference(reference)?;
@@ -401,6 +392,143 @@ mod tests {
     }
 
     #[test]
+    fn composition_rejects_invalid_append() {
+        assert_eq!((MAX_COMPONENTS, MAX_DEPTH), (256, 8));
+        assert!(supports_catalog(1) && supports_catalog(2) && !supports_catalog(92));
+        let (_dir, mut store) = setup();
+        let a = access();
+        let mut doc = draft();
+        surface(&mut doc).catalog_version = 2;
+        store.create(&a, doc.clone(), "create").unwrap();
+        let before = store.get(&a, &doc.key).unwrap();
+        let mut cyclic = surface(&mut doc).clone();
+        cyclic.layout[0].parent = Some("send".into());
+        cyclic.layout[1].parent = Some("name".into());
+        assert!(validate_composition(&cyclic).is_err());
+        for (id, placement, session) in [
+            ("name", json!({"id":"name"}), "session"),
+            ("x", json!({"id":"name"}), "session"),
+            ("x", json!({"id":"x","parent":"missing"}), "session"),
+            ("x", json!({"id":"x"}), "other"),
+        ] {
+            let edit = patch(
+                &doc,
+                1,
+                "append",
+                json!([
+                    {"op":"append_components","components":[{"type":"embed","id":id,"reference":"r","role":"grid"}],"layout":[placement],
+                     "references":[{"id":"r","key":{"kind":"sheet","session":session,"id":"sheet"},"revision":"1"}]},
+                    {"op":"finish_surface"}
+                ]),
+            );
+            assert!(store.apply(&a, edit).is_err());
+            assert_eq!(store.receipt(&a, &doc.key, "append").unwrap(), None);
+            let mut saved = store.get(&a, &doc.key).unwrap();
+            assert_eq!(saved, before);
+            assert_eq!(surface(&mut saved).enabled_actions().count(), 0);
+        }
+
+        for (nested, limit) in [(false, 256), (true, 8)] {
+            let (_dir, mut store) = setup();
+            let mut doc = draft();
+            surface(&mut doc).catalog_version = 2;
+            if nested {
+                surface(&mut doc).layout[1].parent = Some("name".into());
+            }
+            store.create(&a, doc.clone(), "create").unwrap();
+            let append = |range: std::ops::RangeInclusive<usize>| {
+                let mut components = Vec::new();
+                let mut layout = Vec::new();
+                for n in range {
+                    let id = n.to_string();
+                    components.push(Component::Text {
+                        id: id.clone(),
+                        text: "safe".into(),
+                    });
+                    layout.push(Placement {
+                        id,
+                        parent: nested.then(|| {
+                            if n == 3 {
+                                "send".into()
+                            } else {
+                                (n - 1).to_string()
+                            }
+                        }),
+                    });
+                }
+                json!({"op":"append_components","components":components,"layout":layout})
+            };
+            let at_limit = patch(&doc, 1, "limit", json!([append(3..=limit)]));
+            let receipt = store.apply(&a, at_limit).unwrap();
+            assert_eq!(receipt.revision, Revision(2));
+            let mut saved = store.get(&a, &doc.key).unwrap();
+            assert_eq!(saved.revision, Revision(2));
+            assert_eq!(surface(&mut saved).components.len(), limit);
+            assert_eq!(surface(&mut saved).enabled_actions().count(), 0);
+            let overflow = patch(
+                &doc,
+                2,
+                "overflow",
+                json!([append(limit + 1..=limit + 1), {"op":"finish_surface"}]),
+            );
+            assert!(matches!(
+                store.apply(&a, overflow),
+                Err(WorkbenchError::Invalid)
+            ));
+            assert_eq!(store.receipt(&a, &doc.key, "overflow").unwrap(), None);
+            assert_eq!(store.receipt(&a, &doc.key, "limit").unwrap(), Some(receipt));
+            let mut after = store.get(&a, &doc.key).unwrap();
+            assert_eq!(after, saved);
+            assert_eq!(surface(&mut after).enabled_actions().count(), 0);
+        }
+    }
+
+    #[test]
+    fn composition_roles_require_their_exact_v2_sources() {
+        use EmbedRole::*;
+        let mut doc = dashboard();
+        let s = surface(&mut doc);
+        for (role, kind) in [
+            (Grid, SourceKind::Sheet),
+            (Trend, SourceKind::Sheet),
+            (PriceChart, SourceKind::Simulation),
+            (RiskTable, SourceKind::Simulation),
+            (Paragraph, SourceKind::Document),
+            (Design, SourceKind::DesignDraft),
+            (Diagnostic, SourceKind::Evidence),
+            (Diff, SourceKind::Evidence),
+            (Verification, SourceKind::Evidence),
+        ] {
+            s.components[2] = Component::Embed {
+                id: "sheet".into(),
+                reference: "sheet".into(),
+                role,
+            };
+            s.references[0].key.kind = kind.clone();
+            s.catalog_version = 1;
+            assert!(validate_composition(s).is_err());
+            s.catalog_version = 2;
+            assert!(validate_composition(s).is_ok());
+            if matches!(kind, SourceKind::DesignDraft | SourceKind::Evidence) {
+                assert!(validate_surface(s, &access()).is_err());
+            }
+            s.references[0].key.kind = if kind == SourceKind::Sheet {
+                SourceKind::Document
+            } else {
+                SourceKind::Sheet
+            };
+            assert!(validate_composition(s).is_err());
+        }
+        s.components[2] = Component::Text {
+            id: "sheet".into(),
+            text: "ok".into(),
+        };
+        s.catalog_version = 1;
+        s.references[0].key.kind = SourceKind::Document;
+        assert!(validate_composition(s).is_err());
+    }
+
+    #[test]
     fn late_duplicate_never_enables() {
         let (_dir, mut store) = setup();
         let a = access();
@@ -436,6 +564,110 @@ mod tests {
             1
         );
     }
+    #[test]
+    fn workbench_catalog_versions_round_trip_without_changing_receipt_shape() {
+        let (_dir, mut store) = setup();
+        let a = access();
+        for version in [1, 2] {
+            let mut doc = draft();
+            doc.key.id = format!("surface-{version}");
+            surface(&mut doc).catalog_version = version;
+            let receipt = store.create(&a, doc.clone(), "create").unwrap();
+            assert_eq!(
+                serde_json::to_value(&receipt)
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .len(),
+                3
+            );
+            assert_eq!(
+                surface(&mut store.get(&a, &doc.key).unwrap()).catalog_version,
+                version
+            );
+            assert_eq!(store.create(&a, doc, "create").unwrap(), receipt);
+        }
+    }
+
+    #[test]
+    fn workbench_catalog_visibility_covers_reads_writes_reviews_and_replays() {
+        use crate::workbench::{CatalogAccess, Commit};
+        let dir = tempfile::tempdir().unwrap();
+        let open = |v1, v2| {
+            super::super::Store::open(dir.path().join("workbench.db"))
+                .unwrap()
+                .with_catalog_access(CatalogAccess { v1, v2 })
+        };
+        let a = access();
+        let mut modern = open(true, true);
+        assert!(modern.list(&a).unwrap().is_empty());
+        let mut doc = draft();
+        surface(&mut doc).complete = true;
+        surface(&mut doc).catalog_version = 2;
+        let mut legacy = open(true, false);
+        assert!(matches!(
+            legacy.create(&a, doc.clone(), "new"),
+            Err(WorkbenchError::Denied)
+        ));
+        let Commit::Written(written) = modern.create_commit(&a, doc.clone(), "new").unwrap() else {
+            panic!()
+        };
+        assert_eq!(written.catalog_version, Some(2));
+        assert_eq!(
+            serde_json::to_value(&written).unwrap(),
+            serde_json::to_value(&written.receipt).unwrap()
+        );
+        let op = patch(
+            &doc,
+            1,
+            "edit",
+            json!([{"op":"set_input","id":"name","value":"Ada"}]),
+        );
+        let Commit::Written(written) = modern.apply_commit(&a, op.clone()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(written.catalog_version, Some(2));
+        assert_eq!(modern.list(&a).unwrap(), vec![doc.key.clone()]);
+        assert_eq!(
+            modern
+                .review_action(&doc.key, Revision(2), "send", &a)
+                .unwrap()
+                .fields["name"],
+            "Ada"
+        );
+        assert_eq!(
+            modern.receipt(&a, &doc.key, "edit").unwrap(),
+            Some(written.receipt)
+        );
+        for mut denied in [legacy, open(false, false), open(false, true)] {
+            assert!(denied.list(&a).unwrap().is_empty());
+            assert!(matches!(
+                denied.get(&a, &doc.key),
+                Err(WorkbenchError::Denied)
+            ));
+            assert!(matches!(
+                denied.review_action(&doc.key, Revision(2), "send", &a),
+                Err(WorkbenchError::Denied)
+            ));
+            assert!(matches!(
+                denied.receipt(&a, &doc.key, "edit"),
+                Err(WorkbenchError::Denied)
+            ));
+            assert!(matches!(
+                denied.apply_commit(&a, op.clone()),
+                Err(WorkbenchError::Denied)
+            ));
+            let mut replacement = doc.clone();
+            surface(&mut replacement).catalog_version = 1;
+            assert!(matches!(
+                denied.create(&a, replacement, "new"),
+                Err(WorkbenchError::Denied)
+            ));
+        }
+        assert!(matches!(modern.apply_commit(&a, op), Ok(Commit::Replay(_))));
+        assert_eq!(modern.get(&a, &doc.key).unwrap().revision, Revision(2));
+    }
+
     #[test]
     fn unknown_version_recovers_readonly() {
         let (_dir, mut store) = setup();
@@ -473,6 +705,22 @@ mod tests {
             )
             .is_err());
         assert_eq!(store.get(&a, &doc.key).unwrap().revision, Revision(1));
+        let projected =
+            store.with_catalog_access(crate::workbench::CatalogAccess { v1: true, v2: true });
+        assert!(!projected.list(&a).unwrap().contains(&doc.key));
+        assert!(matches!(
+            projected.get(&a, &doc.key),
+            Err(WorkbenchError::Denied)
+        ));
+        assert!(matches!(
+            projected.receipt(&a, &doc.key, "first"),
+            Err(WorkbenchError::Denied)
+        ));
+        projected.db.execute(
+            "UPDATE documents SET document=json_set(document, '$.body.catalog_version', json('true')) WHERE resource=?",
+            [serde_json::to_string(&doc.key).unwrap()],
+        ).unwrap();
+        assert!(!projected.list(&a).unwrap().contains(&doc.key));
     }
     #[test]
     fn invalid_reference_not_materialized() {

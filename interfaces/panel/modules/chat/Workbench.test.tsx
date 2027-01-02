@@ -273,3 +273,128 @@ test("workspace picker cancellation preserves the mounted draft and selection be
   expect(app.count("Cannot open this resource")).toBe(1);
   expect(app.value("label:Draft")).toBe("private");
 });
+
+for (const replaced of [true, false]) test(`workspace instance background replacement ${replaced}`, async () => {
+  const app = await open("./WorkbenchInstance.fixture.tsx", { platform: "macos", width: 1300, height: 900 });
+  await app.press("Open A");
+  await app.waitFor("1 reads A");
+  await app.press("Background");
+  await app.waitFor("1 reads closed");
+  if (replaced) await app.press("Replace");
+  await app.press("Offer B");
+  await app.press("Inspect");
+  await app.press("Foreground");
+  expect(app.shows(replaced ? "1 reads closed" : "2 reads A")).toBe(true);
+  expect(app.shows(replaced ? "0 recent none" : "1 recent one")).toBe(true);
+  expect(app.shows(replaced ? "Pane closed" : "Pane open")).toBe(true);
+});
+
+for (const outcome of ["same", "replaced", "failed"]) test(`workspace instance delayed manual after ${outcome} offer`, async () => {
+  const app = await open("./WorkbenchInstance.fixture.tsx", { platform: "macos", width: 1300, height: 900 });
+  await app.press("Delay A");
+  await app.press("Open A");
+  await app.waitFor("1 reads closed");
+  if (outcome !== "same") await app.press("Replace");
+  if (outcome === "failed") await app.press("Fail B");
+  await app.press("Offer B");
+  await app.press("Release A");
+  await app.press("Inspect");
+  expect(app.shows(outcome === "replaced" ? "1 reads closed" : "1 reads A")).toBe(true);
+  expect(app.shows(outcome === "replaced" ? "1 recent none" : outcome === "same" ? "2 recent one" : "1 recent one")).toBe(true);
+});
+
+test("workspace instance replacement clears content and recent location after newer offer fails", async () => {
+  const app = await open("./WorkbenchInstance.fixture.tsx", { platform: "macos", width: 1300, height: 900 });
+  await app.press("Open A");
+  await app.waitFor("1 reads A");
+  await app.press("Replace");
+  await app.press("Delay offers");
+  await app.press("Offer B");
+  await app.press("Offer C");
+  await app.press("Release B");
+  await app.press("Inspect");
+  expect(app.shows("Pane closed")).toBe(true);
+  expect(app.shows("1 reads closed")).toBe(true);
+  expect(app.shows("0 recent none")).toBe(true);
+  await app.press("Reject C");
+  await app.press("Inspect");
+  expect(app.shows("1 reads closed")).toBe(true);
+  expect(app.shows("0 recent none")).toBe(true);
+});
+
+for (const outcome of ["single", "failed C", "successful C", "stale A"]) test(`workspace replacement validates pending manual navigation with ${outcome}`, async () => {
+  const app = await open("./WorkbenchInstance.fixture.tsx", { platform: "macos", width: 1300, height: 900 });
+  await app.press("Open D");
+  await app.waitFor("0 reads D");
+  if (outcome !== "stale A") await app.press("Replace");
+  await app.press("Delay A");
+  await app.press("Open A");
+  await app.waitFor("1 reads D");
+  if (outcome === "stale A") await app.press("Replace");
+  await app.press("Delay offers");
+  await app.press("Offer B");
+  if (outcome !== "single") await app.press("Offer C");
+  await app.press("Release B");
+  await app.press("Inspect");
+  expect(app.shows("Pane closed")).toBe(true);
+  expect(app.shows("0 recent none")).toBe(true);
+  if (outcome === "failed C") await app.press("Reject C");
+  if (outcome === "successful C") await app.press("Release C");
+  await app.press("Release A");
+  await app.press("Inspect");
+  if (outcome === "stale A") {
+    expect(app.shows("1 reads closed")).toBe(true);
+    expect(app.shows("Pane closed")).toBe(true);
+    expect(app.shows("0 recent none")).toBe(true);
+    return;
+  }
+  expect(app.shows("1 reads A")).toBe(true);
+  expect(app.shows("Pane open")).toBe(true);
+  expect(app.shows(outcome === "successful C" ? "2 recent two" : "1 recent two")).toBe(true);
+});
+
+for (const manual of [false, true]) test(`workspace pending offer after replacement ${manual ? "yields to a new manual choice" : "opens the newer grant"}`, async () => {
+  const app = await open("./WorkbenchInstance.fixture.tsx", { platform: "macos", width: 1300, height: 900 });
+  await app.press("Open D");
+  await app.waitFor("0 reads D");
+  await app.press("Replace");
+  await app.press("Delay offers");
+  await app.press("Offer B");
+  await app.press("Offer C");
+  await app.press("Release B");
+  await app.press("Inspect");
+  expect(app.shows("Pane closed")).toBe(true);
+  expect(app.shows("0 recent none")).toBe(true);
+  if (manual) await app.press("Open A");
+  await app.press("Release C");
+  await app.press("Inspect");
+  expect(app.shows(manual ? "1 reads A" : "0 reads C")).toBe(true);
+  expect(app.shows("1 recent two")).toBe(true);
+});
+
+for (const choice of ["Cancel", "Discard", "replacement"]) test(`failed capture before application ${choice}`, async () => {
+  const app = await open("./WorkbenchLeave.fixture.tsx", { platform: "macos", width: 1300, height: 900 });
+  await app.press("Open loan");
+  await app.waitFor("Loan summary");
+  await app.press("Open A");
+  await app.type("label:Draft", "private");
+  await app.press("Select shape");
+  await app.press("Break capture");
+  await app.press("id:workspace-title");
+  await app.press("loan · Version 1");
+  await app.waitFor("Discard");
+  expect(app.shows("Reads 1 writes 0")).toBe(true);
+  if (choice === "replacement") {
+    await app.press("Replace instance");
+    expect(app.shows("Discard")).toBe(false);
+  } else await app.press(choice);
+  if (choice === "Discard") {
+    await app.waitFor("Loan summary");
+    expect(app.shows("Reads 2 writes 0")).toBe(true);
+  } else {
+    expect(app.shows("Reads 1 writes 0")).toBe(true);
+    expect(app.shows("Editor A")).toBe(true);
+    expect(app.value("label:Draft")).toBe("private");
+    expect(app.shows("Selected shape")).toBe(true);
+  }
+});

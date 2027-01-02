@@ -36,6 +36,33 @@ impl Store {
  PRIMARY KEY(session,study,command), FOREIGN KEY(session,study) REFERENCES research_studies(session,id) ON DELETE CASCADE);").map_err(err)?;
         Ok(Self(conn))
     }
+    pub(super) fn with_public_session<T>(
+        path: &Path,
+        session: &str,
+        read: impl FnOnce(&Self) -> Result<T>,
+    ) -> Result<T> {
+        let db = Self(crate::utils::sqlite_open::open_sqlite_readonly(path).map_err(err)?);
+        // Keep the session privacy decision and all requested studies at one SQLite snapshot.
+        let snapshot = db.0.unchecked_transaction().map_err(err)?;
+        if db.private(session)? {
+            return Err("study unavailable".into());
+        }
+        let result = read(&db)?;
+        snapshot.commit().map_err(err)?;
+        Ok(result)
+    }
+    pub(super) fn get_with_privacy<T: DeserializeOwned>(
+        &self,
+        session: &str,
+        id: &str,
+    ) -> Result<(T, bool)> {
+        let snapshot = self.0.unchecked_transaction().map_err(err)?;
+        let study = self.get(session, id)?;
+        // An unreadable sibling disables selection but must not hide the study.
+        let private = self.private(session).unwrap_or(true);
+        snapshot.commit().map_err(err)?;
+        Ok((study, private))
+    }
     pub fn get<T: DeserializeOwned>(&self, session: &str, id: &str) -> Result<T> {
         read(
             self.0

@@ -52,6 +52,22 @@ impl MiddlewareChain {
         self.state_registry.clone()
     }
 
+    pub(crate) fn design_review_methods_mounted(&self) -> bool {
+        self.handlers.design_review_methods_mounted()
+    }
+
+    pub(crate) fn selection_methods_mounted(&self) -> bool {
+        self.handlers.selection_methods_mounted()
+    }
+
+    pub(crate) fn application_queries_mounted(&self) -> bool {
+        self.handlers.application_queries_mounted()
+    }
+
+    pub(crate) fn research_queries_mounted(&self) -> bool {
+        self.handlers.research_queries_mounted()
+    }
+
     pub(crate) fn with_panel_projects(
         mut self,
         selector: Option<Arc<PanelProjectSelector>>,

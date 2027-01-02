@@ -94,6 +94,13 @@ pub enum Unavailable {
     Redacted,
 }
 
+/// Lowercase SHA-256 hex of both complete byte sequences, before line splitting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChangeVersions {
+    pub before: String,
+    pub after: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChange {
     pub path: String,
@@ -102,6 +109,9 @@ pub struct FileChange {
     pub hunks: Vec<Hunk>,
     pub added: u32,
     pub removed: u32,
+    /// Only available for an intact, unmasked modification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub versions: Option<FileChangeVersions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<Unavailable>,
 }
@@ -116,6 +126,7 @@ impl FileChange {
             hunks: Vec::new(),
             added: 0,
             removed: 0,
+            versions: None,
             unavailable: Some(why),
         }
     }
@@ -176,9 +187,21 @@ mod tests {
                 }],
                 added: 1,
                 removed: 1,
+                versions: None,
                 unavailable: None,
             }],
         }
+    }
+
+    #[test]
+    fn file_change_versions_round_trip_as_an_optional_pair() {
+        let mut wire = serde_json::to_value(sample()).unwrap();
+        assert!(wire["changes"][0].get("versions").is_none());
+        wire["changes"][0]["versions"] = serde_json::json!({
+            "before": "a".repeat(64), "after": "b".repeat(64)
+        });
+        let decoded: Presentation = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), wire);
     }
 
     #[test]

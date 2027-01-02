@@ -14,6 +14,7 @@ export type ResearchSnapshot = Omit<ResearchSummary, "generation"> & {
   reason: string | null;
   questions: { id: string; text: string }[];
   source_scope?: { local_only: boolean; domains: string[] };
+  selection_source_ids?: string[];
   sources: { id: string; locator: string; title: string; excerpt: string; digest: string; lead_only: boolean; private: boolean; excluded: boolean; superseded?: boolean }[];
   findings: { id: string; question_id: string; text: string; dependencies: string[]; counterevidence: string[]; stale: boolean;
     kind: "direct" | "inference" | "disputed" | "insufficient" }[];

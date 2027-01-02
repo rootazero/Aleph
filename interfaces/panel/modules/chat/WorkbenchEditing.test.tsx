@@ -80,6 +80,137 @@ function fake(invokeOnConnection: (method: string, params: any) => Promise<unkno
     connection: () => ({ subject: "a", endpoint: "ipc", state: "connected", workspace_v1: true }) } as unknown as PanelSdk;
 }
 
+test("sheet selection retains only committed input for its current owner", async () => {
+  const memory: SheetMemory = { staged: [] };
+  const sdk = fake(async () => presentation("1"));
+  sdk.sheetMemory = () => memory;
+  const first = createDraft(sdk, key);
+  await first.recover(); first.select("r", "c");
+  const input = cellInput("", first.setSelectionNote);
+  input.change("Review");
+  input.composition(true); input.change("Reviewzhong");
+  const second = createDraft(sdk, key);
+  await second.recover();
+  expect(second.selectionNote()).toBe("Review");
+  input.composition(false);
+  first.select("other", "c");
+  first.setAnchor(["r", "c"]);
+  const third = createDraft(sdk, key);
+  await third.recover();
+  expect(third.selected()).toEqual(["r", "c"]);
+  expect(third.anchor()).toBe(undefined);
+  expect(third.selectionNote()).toBe("Review");
+  third.setSelectionNote("");
+  const last = createDraft(sdk, key);
+  await last.recover();
+  expect(last.selectionNote()).toBe("");
+});
+
+test("sheet selection never restores an unconfirmed single cell on a new revision", async () => {
+  const memory: SheetMemory = { staged: [] };
+  let revision = "1";
+  const sdk = fake(async () => presentation(revision));
+  sdk.sheetMemory = () => memory;
+  const first = createDraft(sdk, key);
+  await first.recover(); first.select("r", "c");
+  first.setSelectionNote("Review");
+  revision = "2";
+  await first.recover();
+  expect(first.selectionRevision()).toBe("1");
+  first.setSelectionNote("Edited before confirmation");
+  const reopened = createDraft(sdk, key);
+  await reopened.recover();
+  expect(reopened.selected()).toBe(undefined);
+  expect(reopened.selectionNote()).toBe("");
+});
+
+test("sheet selection clears on loss of apply and cannot be revived by a later grant", async () => {
+  const memory: SheetMemory = { staged: [] };
+  const sdk = fake(async () => presentation("1"));
+  sdk.sheetMemory = () => memory;
+  const editableViews = sdk.workspaceViews;
+  const first = createDraft(sdk, key);
+  await first.recover(); first.select("r", "c");
+  first.setAnchor(first.selected()); first.setSelectionNote("Review");
+  sdk.workspaceViews = () => editableViews().map(view => ({ ...view, permissions: [] }));
+  const readOnly = createDraft(sdk, key);
+  await readOnly.recover();
+  expect(readOnly.selected()).toBe(undefined);
+  expect(readOnly.selectionNote()).toBe("");
+  sdk.workspaceViews = editableViews;
+  const restored = createDraft(sdk, key);
+  await restored.recover();
+  expect(restored.anchor()).toBe(undefined);
+  expect(restored.selectionNote()).toBe("");
+});
+
+test("sheet selection keeps a confirmed single cell and drops a discarded range", async () => {
+  let revision = "1";
+  const sdk = fake(async (method, params) => {
+    if (method === "workbench.get") return presentation(revision);
+    if (revision === "2") throw { code: -32602 };
+    revision = "2";
+    return { key, revision, request_id: params.edit.request_id };
+  });
+  const draft = createDraft(sdk, key);
+  await draft.recover(); draft.select("r", "c");
+  draft.setSelectionNote("Review");
+  draft.stage([op("first")]); await draft.flush();
+  expect(draft.selectionRevision()).toBe("2");
+  expect(draft.selected()).toEqual(["r", "c"]);
+  expect(draft.selectionNote()).toBe("Review");
+  draft.setAnchor(draft.selected());
+  draft.setSelectionNote("Check");
+  draft.stage([op("next")]); await draft.flush();
+  expect(draft.status()).toBe("rejected");
+  draft.resolve(false);
+  expect(draft.anchor()).toBe(undefined);
+  expect(draft.selectionNote()).toBe("");
+});
+
+for (const latest of ["2", "3"]) test(`sheet selection range saved at v2 with readback v${latest}`, async () => {
+  let revision = "1";
+  const sdk = fake(async (method, params) => {
+    if (method === "workbench.get") return presentation(revision);
+    revision = latest;
+    return { key, revision: "2", request_id: params.edit.request_id };
+  });
+  const memory: SheetMemory = { staged: [] };
+  sdk.sheetMemory = () => memory;
+  const draft = createDraft(sdk, key);
+  await draft.recover(); draft.select("r", "c");
+  draft.setAnchor(draft.selected());
+  draft.setSelectionNote("Review");
+  draft.stage([op("first")]); await draft.flush();
+  expect(draft.document()?.revision).toBe(latest);
+  expect(draft.anchor()).toBe(undefined);
+  expect(draft.selectionNote()).toBe("");
+  expect(draft.selectionRevision()).toBe(latest === "2" ? "2" : undefined);
+  const reopened = createDraft(sdk, key);
+  await reopened.recover();
+  expect(reopened.anchor()).toBe(undefined);
+  expect(reopened.selectionNote()).toBe("");
+});
+
+test("same sheet reopen ignores a replacement memory and preserves its pending recovery", async () => {
+  const original: SheetMemory = { staged: [] };
+  let memory = original, reads = 0;
+  const sdk = fake(async () => {
+    if (++reads === 2) memory = { instance: "one", staged: [op("other draft")], base: "1" };
+    return presentation(String(reads));
+  });
+  sdk.sheetMemory = () => memory;
+  const draft = createDraft(sdk, key, "project");
+  await draft.recover(false);
+  expect(draft.ownsMemory("other project")).toBe(false);
+  await draft.reopen(() => draft.ownsMemory("project"));
+  expect(reads).toBe(2);
+  expect(draft.document()?.revision).toBe("1");
+  expect(draft.ownsMemory("project")).toBe(false);
+  expect(memory.staged).toEqual([op("other draft")]);
+  expect(memory.owner).toBe(undefined);
+});
+
 test("conflict keeps local input until explicit reapply, external edits expire undo", async () => {
   let revision = 1;
   let text = "initial";
@@ -181,7 +312,7 @@ for (const { width, resume, replace } of [
   const subject = "0123456789abcdef0123456789abcdef";
   let revision = 1;
   let doc: ReturnType<typeof presentation>["document"] | undefined;
-  const sends: { session_key: string; message: string }[] = [];
+  const sends: { session_key: string; message: unknown }[] = [];
   const writes: string[] = [];
   const bases: string[] = [];
   let instance = "one";
@@ -381,6 +512,7 @@ for (const { width, resume, replace } of [
         await app.press("Retry");
       }
       await app.waitFor("Saved v2");
+      await app.waitFor("label:A 1");
       expect(reads - before).toBe(resume === "manual stale" ? 4 : retry ? 3 : 2);
       expect(app.value("label:A 1")).toBe("fresh");
       expect(attempted).toBe(0);
@@ -551,16 +683,17 @@ for (const { width, resume, replace } of [
   await app.press("Return selection to chat");
   await app.waitFor("label:Message");
   expect(app.value("label:Message")).toBe("Review");
-  await app.waitFor(`Sheet · ${doc!.key.id} · A 1 · v${revision}`);
+  await app.waitFor(`Sheet · ${doc!.key.id.length > 20 ? doc!.key.id.slice(-8) : doc!.key.id} · A 1 · v${revision}`);
   expect(sends).toHaveLength(0);
   if (width === 540) {
     await app.type("label:Message", " more");
     await app.press("Send");
     await app.waitUntil(() => sends.length === 1);
     expect(sends[0].session_key).toBe("s");
-    const [comment, payload] = sends[0].message.split("\n");
-    expect(comment).toBe("Review more");
-    expect(JSON.parse(payload)).toEqual({ key: doc!.key, revision: String(revision), selection: { row_id: "1", column_id: "A" } });
+    expect(sends[0].message).toEqual({ type: "workspace_feedback", text: "Review more", selection: { version: 1, items: [{
+      key: doc!.key, revision: String(revision), session_instance: instance, component: "grid",
+      range: { type: "cells", rows: ["1"], columns: ["A"] },
+    }] } });
   }
   expect(writes).toEqual(width === 1300 ? ["中国", "", "中国"] : ["中国"]);
   if (width === 1300) {
@@ -1092,10 +1225,12 @@ async function openChatView(app: Awaited<ReturnType<typeof open>>, view: string)
   await app.press(`label:Workspace views >> ${view}`);
 }
 
-async function openReport(delay?: Promise<void>, rejectTable = false, files = false, loseImport = false) {
+async function openReport(delay?: Promise<void>, rejectTable = false, files = false, loseImport = false,
+  feedback?: { granted: boolean; width?: number; mixed?: boolean; secondReport?: boolean; readOnly?: boolean }) {
+  const grant = feedback?.granted, width = feedback?.width ?? 1300;
   let unavailableExport = false;
-  const source = { instance: "one", duplicate: false };
-  const endpoint = "https://aleph.test", subject = "0123456789abcdef0123456789abcdef", width = 1300;
+  const source = { instance: "one", duplicate: false, value: "999" };
+  const endpoint = "https://aleph.test", subject = "0123456789abcdef0123456789abcdef";
   const exports: any[] = [];
   let sheetRevision = 0;
   const reportDeclaration = JSON.parse(JSON.stringify(declaration).replaceAll("sheet", "document"));
@@ -1103,12 +1238,15 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
   const fileDeclaration = JSON.parse(JSON.stringify(declaration).replaceAll("sheet", "files"));
   Object.assign(fileDeclaration.descriptor, { document_kind: "file", accepts: ["file"], permissions: [] });
   const imports: any[] = [], checks: any[] = [];
-  const writes: any[] = [];
-  let doc: any;
+  const writes: any[] = [], sends: any[] = [];
+  let reads = 0;
+  let doc: any, copy: any;
   const app = await open("../../App.tsx", { platform: "macos", width, height: 800,
     storage: { [`aleph.panel.layout.v1:${endpoint}:${subject}`]: JSON.stringify({ version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" } }) },
     host: { handlers: {
-      "aleph.connection": () => ({ state: "connected", endpoint, subject, pairing: false, workspace_v1: true }),
+      "aleph.connection": () => ({ state: "connected", endpoint, subject, pairing: false, workspace_v1: true,
+        ...(grant !== undefined && { live_events: true, workspace_selection_v3: true,
+          workspace_selection_v3_paragraph: grant, workspace_selection_v3_time: !grant }) }),
       "aleph.rpc": async ({ method, params }: { method: string; params: any }) => {
         const ok = (result: unknown) => ({ result });
         switch (method) {
@@ -1116,17 +1254,22 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
           case "agents.list": return ok({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" });
           case "sessions.directory": return ok({ state: "default", revision: 0 });
           case "sessions.list": return ok({ sessions: [{ key: "s", label: "Sheet room", message_count: 1 }], count: 1 });
-          case "chat.history": return ok({ session_key: "s", messages: [{ role: "assistant", content: "Sheet ready", timestamp: "t0" }], total: 1, active_run: null });
+          case "chat.send": sends.push(params); return ok({ session_key: "s", run_id: "feedback" });
+          case "chat.history": return ok({ ...(grant !== undefined && { session_instance: "one" }), session_key: "s", messages: [{ role: "assistant", content: "Sheet ready", timestamp: "t0" }], total: 1, active_run: null });
           case "artifacts.summary": return ok({ session_key: "s", items: [
             { id: "source", filename: "report.md", size: 16 }, { id: "published", filename: "report.html", size: 50 }
           ] });
-          case "workbench.list": return ok({ session_instance: "one", keys: doc ? [key, doc.key] : [key], exports: doc ? Array.from({ length: source.duplicate ? 2 : 1 }, () => ({ artifact_id: "published", key: doc.key, revision: "1" })) : [] });
+          case "workbench.list": return ok({ session_instance: "one", keys: doc ? [key, doc.key, ...(copy ? [copy.key] : [])] : [key], exports: doc ? Array.from({ length: source.duplicate ? 2 : 1 }, () => ({ artifact_id: "published", key: doc.key, revision: "1" })) : [] });
           case "workbench.receipt":
             checks.push(params);
             return ok(imports.find(r => r.request_id === params.request_id && r.key.id === params.key.id) ? { ...params, revision: "1" } : null);
           case "workbench.import":
             imports.push(params);
             doc = { key: params.key, revision: "1", body: { kind: "document", blocks: [{ id: "p", kind: "paragraph", text: "Original" }] } };
+            if (feedback?.mixed) doc.body.blocks.push({ id: "t", kind: "title", text: "private title" },
+              { id: "l", kind: "list", items: ["private item"] }, { id: "blank", kind: "paragraph", text: " " },
+              { id: "e4cd5f11-b336-4575-8951-fe4557fd71de", kind: "paragraph", text: "Second nonempty" });
+            if (feedback?.secondReport) copy = { ...doc, key: { ...doc.key, id: "weekly-copy" } };
             if (loseImport && imports.length === 1) return { error: { code: -32000, message: "Lost response" } };
             return ok({ key: doc.key, revision: doc.revision, request_id: params.request_id });
           case "workbench.export":
@@ -1138,8 +1281,15 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
             doc = { ...params.document, revision: "1" };
             if (delay) doc.body.blocks.push({ kind: "grid", id: "existing", grid: { rows: ["1"], columns: ["A"], cells: {} } });
             return ok({ key: doc.key, revision: doc.revision, request_id: params.request_id });
-          case "workbench.get": return ok(params.key.kind === "sheet" ? presentation(String(++sheetRevision))
-            : { session_instance: source.instance, document: doc, can_edit: true });
+          case "workbench.get": {
+            if (params.key.kind !== "sheet") {
+              reads++;
+              return ok({ session_instance: source.instance, document: params.key.id === copy?.key.id ? copy : doc, can_edit: !feedback?.readOnly });
+            }
+            const sheet = presentation(String(++sheetRevision));
+            sheet.document.body.cells = { r: { c: source.value } };
+            return ok(sheet);
+          }
           case "workbench.apply": {
             writes.push(params.edit);
             if (writes.length === 1) await delay;
@@ -1149,7 +1299,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
                 const i = doc.body.blocks.findIndex((b: any) => b.id === op.block.id);
                 if (i < 0) doc.body.blocks.push(op.block); else doc.body.blocks[i] = op.block;
               } else if (op.op === "copy_grid") {
-                doc.body.blocks.push({ kind: "grid", id: op.block_id, grid: { rows: ["r"], columns: ["c"], cells: {} } });
+                doc.body.blocks.push({ kind: "grid", id: op.block_id, grid: { rows: ["r"], columns: ["c"], cells: { r: { c: source.value } } } });
               } else if (op.op === "edit_grid") doc.body.blocks[2].grid.cells = { "1": { A: op.edits[0].text } };
             }
             doc.revision = String(Number(doc.revision) + 1);
@@ -1165,6 +1315,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
   await app.press("label:Open sessions");
   await app.press("label:Open chat Sheet room");
   await app.waitFor("Sheet ready");
+  if (grant) await app.type("label:Message", "Keep draft");
   if (files) {
     await openChatView(app, "Files");
     await app.waitFor("Import to edit");
@@ -1175,7 +1326,7 @@ async function openReport(delay?: Promise<void>, rejectTable = false, files = fa
   }
   if (loseImport) await app.waitFor("Import failed. Check the file and retry.");
   else await app.waitFor("label:Paragraph");
-  return { app, writes, exports, imports, checks, source, advance: ({ evictExport = false } = {}) => {
+  return { app, writes, exports, imports, checks, source, sends, reads: () => reads, key: doc?.key, advance: ({ evictExport = false } = {}) => {
     unavailableExport = evictExport;
     doc.revision = "2";
   } };
@@ -1825,4 +1976,116 @@ test("workspace opens a Chinese document without permanent categories", async ()
   expect(app.shows("表单与仪表盘")).toBe(false);
   expect(app.shows("label:关闭工作区")).toBe(true);
   expect(app.count("id:workspace-title")).toBe(1);
+});
+
+
+test("report snapshot stays independent when the linked sheet advances", async () => {
+  const { app, source, writes } = await openReport();
+  await app.press("From sheet");
+  await app.press("a");
+  await app.press("Insert independent copy · a v1");
+  await app.waitFor("Saved v2");
+  expect(writes[0].ops[0].op).toBe("copy_grid");
+  expect(writes[0].ops[0].source).toEqual(key);
+  expect(writes[0].ops[0].revision).toBe("1");
+  expect(app.value("label:A 1")).toBe("999");
+  source.value = "1001";
+  await app.press("From sheet");
+  await app.press("a");
+  await app.waitFor("Insert independent copy · a v2");
+  expect(app.value("label:A 1")).toBe("999");
+  await openChatView(app, "Sheets");
+  await app.press("a");
+  await app.waitFor("label:A 1");
+  expect(app.value("label:A 1")).toBe("1001");
+  expect(writes.length).toBe(1);
+});
+
+for (const granted of [true, false]) test(`workspace feedback paragraph grant ${granted}`, async () => {
+  const { app, writes, sends, reads, key } = await openReport(undefined, false, true, false, { granted, mixed: true });
+  const label = "label:Return paragraph 3 to chat";
+  if (granted) await app.waitFor(label);
+  expect([app.shows("label:Return paragraph 1 to chat"), app.shows("label:Return paragraph 2 to chat"), app.shows(label), writes.length, reads()])
+    .toEqual([granted, false, granted, 0, 1]);
+  if (!granted) return;
+  await app.press(label);
+  await app.waitFor("Paragraph 3 · v1");
+  expect([app.value("label:Message"), sends.length, reads()]).toEqual(["Keep draft", 0, 2]);
+  await app.press("Send");
+  await app.waitUntil(() => sends.length === 1);
+  expect(sends[0].message).toEqual({ type: "workspace_feedback", text: "Keep draft", selection: { version: 3, items: [
+    { key, session_instance: "one", revision: "1", component: "paragraph", range: { type: "paragraph", block: "e4cd5f11-b336-4575-8951-fe4557fd71de" } },
+  ] } });
+  expect([reads(), writes.length]).toEqual([3, 0]);
+});
+
+test("workspace feedback keeps distinct paragraph names without numbering", async () => {
+  const { app } = await openReport(undefined, false, true, false, { granted: true, mixed: true, secondReport: true });
+  await app.press("label:Return paragraph 1 to chat");
+  await app.waitFor("label:Remove Paragraph 1 · v1");
+  await openChatView(app, "Documents");
+  await app.press("weekly-copy");
+  await app.waitFor("label:Return paragraph 3 to chat");
+  await app.press("label:Return paragraph 3 to chat");
+  await app.waitFor("label:Remove Paragraph 3 · v1");
+  expect(app.shows("label:Remove Paragraph 1 · v1")).toBe(true);
+});
+
+for (const remove of [1, 2]) test(`workspace feedback duplicate paragraph removes reference ${remove}`, async () => {
+  const { app, sends, reads, key } = await openReport(undefined, false, true, false,
+    { granted: true, mixed: true, secondReport: true, width: remove === 1 ? 540 : 1300 });
+  const attach = "label:Return paragraph 3 to chat";
+  await app.press(attach);
+  await app.waitFor("label:Remove Paragraph 3 · v1");
+  await openChatView(app, "Documents");
+  await app.press("weekly-copy");
+  await app.waitFor(attach);
+  const beforeAttach = reads();
+  await app.press(attach);
+  for (const index of [1, 2]) {
+    await app.waitFor(`Reference ${index} · Paragraph 3 · v1`);
+    expect(app.shows(`label:Remove Reference ${index} · Paragraph 3 · v1`)).toBe(true);
+  }
+  const beforeRemoval = reads();
+  expect(beforeRemoval - beforeAttach).toBe(1);
+  await app.press(`label:Remove Reference ${remove} · Paragraph 3 · v1`);
+  await app.waitFor("label:Remove Paragraph 3 · v1");
+  expect([app.count("Paragraph 3 · v1"), reads()]).toEqual([1, beforeRemoval]);
+  await app.press("Send");
+  await app.waitUntil(() => sends.length === 1);
+  expect(sends[0].message).toEqual({ type: "workspace_feedback", text: "Keep draft", selection: { version: 3, items: [
+    { key: remove === 1 ? { ...key, id: "weekly-copy" } : key, session_instance: "one", revision: "1",
+      component: "paragraph", range: { type: "paragraph", block: "e4cd5f11-b336-4575-8951-fe4557fd71de" } },
+  ] } });
+});
+
+test("workspace feedback hides paragraph while composing on narrow editor", async () => {
+  const { app, writes } = await openReport(undefined, false, true, false, { granted: true, width: 540 });
+  await app.waitFor("Return paragraph to chat");
+  await app.compose("label:Paragraph", "草");
+  expect([app.shows("Return paragraph to chat"), writes.length]).toEqual([false, 0]);
+});
+
+test("workspace feedback hides a dirty paragraph while the save is pending", async () => {
+  let release!: () => void;
+  const saving = new Promise<void>(resolve => { release = resolve; });
+  const { app, writes, reads } = await openReport(saving, false, true, false, { granted: true, width: 540 });
+  await app.waitFor("Return paragraph to chat");
+  await app.type("label:Paragraph", " edit");
+  expect(app.shows("Return paragraph to chat")).toBe(false);
+  const save = app.press("Save report");
+  try {
+    await app.waitUntil(() => writes.length === 1);
+    expect([app.shows("Return paragraph to chat"), reads()]).toEqual([false, 1]);
+  } finally { release(); await save; }
+  await app.waitFor("Return paragraph to chat");
+});
+
+test("workspace feedback removes a read-only paragraph without changing the draft", async () => {
+  const { app, writes, sends, reads } = await openReport(undefined, false, true, false, { granted: true, readOnly: true, mixed: true, width: 540 });
+  await app.press("label:Return paragraph 3 to chat");
+  await app.waitFor("Paragraph 3 · v1");
+  await app.press("label:Remove Paragraph 3 · v1");
+  expect([app.shows("Paragraph 3 · v1"), app.value("label:Message"), reads(), writes.length, sends.length])
+    .toEqual([false, "Keep draft", 2, 0, 0]);
 });

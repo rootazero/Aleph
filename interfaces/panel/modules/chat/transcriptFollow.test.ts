@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { createTranscriptFollow, jumpToPrompt } from "./transcriptFollow";
+import { answerCommitKeys, createEditorVisibility, createTranscriptFollow, jumpToPrompt } from "./transcriptFollow";
 
 test("a removed pinned source leaves the scroll position and follow state alone", () => {
   let offset = 230, interrupted = false;
@@ -125,6 +125,31 @@ test("native snapshot positioning hands off at the bottom before the first scrol
   follow.layout(1500, 300);
   follow.frame(0);
   expect(writes[0] > 1000 && writes[0] < 1200).toBe(true);
+});
+
+test("native end positioning clamped by initial row measurements stays anchored across later measurements", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.resume(2906, true);
+  for (const [index, end] of [2672, 2876, 3080].entries()) {
+    follow.layout(end + 300, 300);
+    follow.observe(scroll(end, end), false);
+    follow.frame(index * 16);
+  }
+  expect(writes).toEqual([]);
+  expect(follow.observedOffset()).toBe(3080);
+  expect(follow.following()).toBe(true);
+});
+
+test("a delayed bottom report for a shorter list cannot acknowledge the current end jump", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.resume(2906, true);
+  follow.layout(3206, 300);
+  follow.observe(scroll(2672, 2672), false);
+  follow.frame(0);
+  expect(writes).toEqual([]);
+  expect(follow.following()).toBe(true);
 });
 
 test("a native correction preserving the gap is not a gesture toward the bottom", () => {
@@ -324,6 +349,37 @@ test("a reflow ahead of a pending scroll does not turn its reply into an upward 
   expect(writes.at(-1)).toBe(269);
 });
 
+function recoveredAnimation() {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.resume(142);
+  follow.layout(569, 300);
+  follow.frame(0);
+  const firstWrite = writes[0];
+  follow.layout(430, 300);
+  follow.observe(scroll(130, 130), false);
+  follow.layout(569, 300);
+  follow.observe(scroll(269, 269), false);
+  return { follow, writes, firstWrite };
+}
+
+test("an upward scroll without a drag signal after clamp recovery stops the pending animation", () => {
+  const { follow, writes, firstWrite } = recoveredAnimation();
+  follow.observe(scroll(220, 269), false);
+  expect(follow.following()).toBe(false);
+  follow.observe(scroll(firstWrite, 269), false);
+  expect(follow.frame(16)).toBe(false);
+  expect(writes).toEqual([firstWrite]);
+});
+
+test("a delayed animation write after a temporary clamp and recovery keeps following", () => {
+  const { follow, writes, firstWrite } = recoveredAnimation();
+  follow.observe(scroll(firstWrite, 269), false);
+  expect(follow.following()).toBe(true);
+  for (let now = 16; now < 1000 && follow.frame(now); now += 16) {}
+  expect(writes.at(-1)).toBe(269);
+});
+
 test("a delayed scroll report cannot replace a newer layout target", () => {
   const writes: number[] = [];
   const follow = createTranscriptFollow(y => writes.push(y));
@@ -364,4 +420,105 @@ test("a tool remeasurement cannot resume following within the tail distance", ()
   expect(follow.following()).toBe(false);
   follow.observe(scroll(290, 330), true);
   expect(follow.following()).toBe(true);
+});
+
+test("Web List retains the same answer cell when tool rows and Markdown both change on commit", () => {
+  const live = ["older", "local", "tool/1", "answer", "tool/2", "tool/3", "text"];
+  const saved = ["older", "user", "tool/1", "tool/2", "tool/3", "intermediate", "answer", "history"];
+  const edits = {};
+  const prior = { keys: live, key: "answer", edits };
+  const next = { keys: saved, key: "answer", edits, source_seq: "24" };
+  const step = answerCommitKeys(prior, next);
+  // Web List v0.11 keeps only the common prefix and suffix of each splice.
+  expect(step.slice(0, 4)).toEqual(live.slice(0, 4));
+  expect(step.slice(3)).toEqual(saved.slice(6));
+  expect(answerCommitKeys(prior, { ...next, edits: {} })).toBe(saved);
+  expect(answerCommitKeys({ ...prior, source_seq: "18" }, next)).toBe(saved);
+  expect(answerCommitKeys(prior, { ...next, key: "another" })).toBe(saved);
+  expect(answerCommitKeys(prior, { keys: [] })).toEqual([]);
+});
+
+test("Web List retains the editor at the same index when both neighbors change", () => {
+  const edits = {};
+  const prior = { keys: ["local", "answer", "text"], key: "answer", edits };
+  const next = { keys: ["user", "answer", "history"], key: "answer", edits, source_seq: "24" };
+  expect(answerCommitKeys(prior, next)).toEqual(["local", "answer", "history"]);
+  const sharedTail = ["user", "answer", "text"];
+  expect(answerCommitKeys(prior, { ...next, keys: sharedTail })).toBe(sharedTail);
+  expect(answerCommitKeys(prior, { ...next, edits: {} })).toBe(next.keys);
+  expect(answerCommitKeys({ ...prior, source_seq: "18" }, next)).toBe(next.keys);
+});
+
+test("editor corrections use the observed offset only while following is interrupted", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(offset => writes.push(offset));
+  follow.resume(300);
+  follow.interrupt();
+  follow.adjustForEditor(-60);
+  follow.adjustForEditor(-400);
+  follow.resume(500);
+  follow.adjustForEditor(100);
+  expect(writes).toEqual([240, 0]);
+});
+
+const editorBox = (y: number, height = 30) => ({ pagePosition: { y }, bounds: { size: { height } } });
+const editorFixture = () => {
+  const writes: number[] = [];
+  const pending: ((box: ReturnType<typeof editorBox>) => void)[] = [];
+  const node = { measure: () => new Promise<ReturnType<typeof editorBox>>(resolve => pending.push(resolve)) };
+  const list = { measure: async () => editorBox(10, 300) };
+  const follow = createTranscriptFollow(offset => writes.push(offset));
+  follow.resume(300);
+  follow.interrupt();
+  const editor = createEditorVisibility(follow);
+  const blur = editor.focus(node);
+  return { editor, follow, node, blur, writes, pending, read: () => editor.measure(list, 20, 50, () => false) };
+};
+
+test("editor ignores an older measurement returned after the current visible layout", async () => {
+  const { read, pending, writes } = editorFixture();
+  const first = read();
+  const second = read();
+  pending[1](editorBox(50));
+  await second;
+  pending[0](editorBox(-30));
+  await first;
+  expect(writes).toEqual([]);
+});
+
+test("editor ignores a delayed measurement after the same node regains focus", async () => {
+  const { editor, node, blur, read, pending, writes } = editorFixture();
+  const first = read();
+  editor.release();
+  editor.focus(node);
+  blur();
+  pending[0](editorBox(-30));
+  await first;
+  expect(writes).toEqual([]);
+  const current = read();
+  pending[1](editorBox(260));
+  await current;
+  expect(writes).toEqual([330]);
+});
+
+test("editor invalidates a read before the next layout frame and on blur", async () => {
+  const { editor, blur, read, pending, writes } = editorFixture();
+  const first = read();
+  editor.invalidate();
+  pending[0](editorBox(-30));
+  await first;
+  const second = read();
+  blur();
+  pending[1](editorBox(260));
+  await second;
+  expect(writes).toEqual([]);
+});
+
+test("editor never applies old geometry to a newly observed scroll offset", async () => {
+  const { follow, read, pending, writes } = editorFixture();
+  const first = read();
+  follow.observe(scroll(400, 600), false);
+  pending[0](editorBox(-30));
+  await first;
+  expect(writes).toEqual([]);
 });

@@ -10,7 +10,7 @@ use crate::exec::masker::{mask_presentation, SecretMasker};
 
 pub(crate) const MAX_TOOL_FRAME_BYTES: usize = 24 * 1024;
 // Leave room for the RPC envelope and the bounded run/call addresses.
-pub(crate) const MAX_PRESENTATION_BYTES: usize = MAX_TOOL_FRAME_BYTES - 1024;
+const MAX_PRESENTATION_BYTES: usize = MAX_TOOL_FRAME_BYTES - 1024;
 
 pub(crate) fn safe_tool_address(address: &str) -> bool {
     !address.is_empty()
@@ -60,23 +60,44 @@ pub(crate) fn project_tool_start(tool_name: &str, params: &Value) -> ChatToolCha
     }
 }
 
+/// Mask first, then prefer the original diff over optional versions at the wire limit.
+pub(super) fn mask_and_bound_presentation(
+    masker: &SecretMasker,
+    presentation: &mut Option<Presentation>,
+) -> bool {
+    let Some(body) = presentation else {
+        return false;
+    };
+    mask_presentation(masker, body);
+    let fits = |body: &Presentation| {
+        serde_json::to_vec(body).is_ok_and(|bytes| bytes.len() <= MAX_PRESENTATION_BYTES)
+    };
+    if fits(body) {
+        return false;
+    }
+    let Presentation::FileChanges { changes } = body;
+    if changes.iter().any(|change| change.versions.is_some()) {
+        for change in changes {
+            change.versions = None;
+        }
+        if fits(body) {
+            return false;
+        }
+    }
+    *presentation = None;
+    true
+}
+
 pub(crate) fn project_tool_finish(
     success: bool,
     duration_ms: u64,
     mut presentation: Option<Presentation>,
 ) -> ChatToolChange {
-    let presentation_omitted = presentation.as_mut().is_some_and(|body| {
-        mask_presentation(&SecretMasker::new(), body);
-        serde_json::to_vec(body).map_or(true, |bytes| bytes.len() > MAX_PRESENTATION_BYTES)
-    });
+    let presentation_omitted = mask_and_bound_presentation(&SecretMasker::new(), &mut presentation);
     ChatToolChange::Finished {
         success,
         duration_ms,
-        presentation: if presentation_omitted {
-            None
-        } else {
-            presentation
-        },
+        presentation,
         presentation_omitted,
     }
 }
@@ -161,6 +182,46 @@ mod tests {
             "changes": [{"path": "src/tool.rs", "kind": "modified", "added": 1, "removed": 0,
                 "hunks": [{"old_start": 1, "new_start": 1, "lines": [{"tag": "add", "text": text}]}]}]
         })).unwrap()
+    }
+
+    #[test]
+    fn live_tool_forwards_versions_only_for_unmasked_changes() {
+        let versions = json!({ "before": "a".repeat(64), "after": "b".repeat(64) });
+        for (line, keep) in [("clean", true), ("AKIAIOSFODNN7EXAMPLE", false)] {
+            let mut presentation = serde_json::to_value(diff(line.into())).unwrap();
+            presentation["changes"][0]["versions"] = versions.clone();
+            let source = json!({
+                "type": "tool_end", "run_id": "run", "tool_id": "call", "seq": 8, "duration_ms": 5,
+                "result": {"success": true, "output": "", "presentation": presentation}
+            });
+            let wire = project_live_tool("stream.tool_end", &source).unwrap();
+            let frame: Value = serde_json::from_str(&wire).unwrap();
+            let change = &frame["params"]["change"]["presentation"]["changes"][0];
+            assert_eq!(change.get("versions"), keep.then_some(&versions));
+            assert_eq!(change["hunks"].as_array().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn optional_versions_do_not_displace_a_diff_at_the_byte_limit() {
+        let overhead = serde_json::to_vec(&diff(String::new())).unwrap().len();
+        let original = diff("x".repeat(MAX_PRESENTATION_BYTES - overhead));
+        let mut wire = serde_json::to_value(&original).unwrap();
+        wire["changes"][0]["versions"] = json!({
+            "before": "a".repeat(64), "after": "b".repeat(64)
+        });
+        let versioned: Presentation = serde_json::from_value(wire).unwrap();
+        assert!(serde_json::to_vec(&versioned).unwrap().len() > MAX_PRESENTATION_BYTES);
+        let ChatToolChange::Finished {
+            presentation,
+            presentation_omitted,
+            ..
+        } = project_tool_finish(true, 1, Some(versioned))
+        else {
+            unreachable!()
+        };
+        assert!(!presentation_omitted);
+        assert_eq!(presentation, Some(original));
     }
 
     #[test]

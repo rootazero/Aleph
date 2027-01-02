@@ -1,13 +1,14 @@
 mod attempt;
 mod capture;
 mod control;
-pub(crate) use control::rpc;
+pub(crate) use control::{get_with_selection, rpc};
 pub use state::Contribution;
 pub(crate) mod egress;
 mod evidence;
 mod experiment;
 mod report;
 pub(crate) mod runtime;
+pub(crate) mod selection;
 pub(crate) use runtime::{contribute, queue_query};
 mod state;
 mod store;

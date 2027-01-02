@@ -84,7 +84,7 @@ pub use config::BusyQueueConfig;
 pub use deliver::{deliver_with_ticket, run_queued_reporter, DeliveryOutcome};
 pub use durable::{QueuedRunPayload, SettleReason};
 pub(crate) use spawn::paired_shell_owners_for_run;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(unix, windows)))]
 pub(crate) use spawn::with_paired_shell_worker_fixture;
 pub use spawn::{
     spawn_panel_draft, spawn_panel_queued_run, spawn_queued_chat_run, spawn_queued_run,
@@ -104,7 +104,7 @@ use crate::sync_primitives::Mutex;
 struct Ticket {
     /// Arrival-order id, unique process-wide.
     id: u64,
-    /// A queued request needs a durable transition before the gate can run it.
+    /// Whether admission requires a durable transition before the gate can run it.
     journaled: bool,
     /// The run this message would become. Lets an explicit stop reach a
     /// message that is still queued — such a run is not in the engine's
@@ -210,6 +210,15 @@ fn lock() -> crate::sync_primitives::MutexGuard<'static, HashMap<String, Lane>> 
     lanes().lock().unwrap_or_else(|e| e.into_inner())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Registration {
+    // Raw FIFO waiters do not reserve a cross-lane run ID.
+    Untracked,
+    // Reserve the run ID but keep the selection and its grant process-local.
+    LiveFeedback,
+    Journaled,
+}
+
 /// Join the back of the session key's FIFO lane.
 ///
 /// Returns `None` when the lane is at `max_per_session` (`REJECT_NEWEST`).
@@ -221,16 +230,27 @@ fn lock() -> crate::sync_primitives::MutexGuard<'static, HashMap<String, Lane>> 
 /// exists to provide.
 #[must_use]
 pub fn register(session_key: &str, max_per_session: usize, run_id: &str) -> Option<TicketGuard> {
-    register_ticket(session_key, max_per_session, run_id, false)
+    register_ticket(
+        session_key,
+        max_per_session,
+        run_id,
+        Registration::Untracked,
+    )
 }
 
 fn register_ticket(
     session_key: &str,
     max_per_session: usize,
     run_id: &str,
-    journaled: bool,
+    registration: Registration,
 ) -> Option<TicketGuard> {
-    register_locked(&mut lock(), session_key, max_per_session, run_id, journaled)
+    register_locked(
+        &mut lock(),
+        session_key,
+        max_per_session,
+        run_id,
+        registration,
+    )
 }
 
 fn register_locked(
@@ -238,10 +258,10 @@ fn register_locked(
     session_key: &str,
     max_per_session: usize,
     run_id: &str,
-    journaled: bool,
+    registration: Registration,
 ) -> Option<TicketGuard> {
-    // The durable journal is keyed by run, even when a lane alias changed.
-    if journaled
+    // Live feedback shares the same run identity across lanes as durable requests.
+    if registration != Registration::Untracked
         && map
             .values()
             .any(|lane| lane.tickets.iter().any(|ticket| ticket.run_id == run_id))
@@ -256,7 +276,13 @@ fn register_locked(
     if lane.tickets.iter().filter(|t| !t.cancelled).count() >= max_per_session {
         return None;
     }
-    Some(push_ticket(lane, session_key, run_id, None, journaled))
+    Some(push_ticket(
+        lane,
+        session_key,
+        run_id,
+        None,
+        registration == Registration::Journaled,
+    ))
 }
 
 fn push_ticket(
@@ -668,27 +694,37 @@ pub fn register_run(
     max_per_session: usize,
     run_id: &str,
 ) -> Option<TicketGuard> {
-    let lane = crate::gateway::btw::execution_session(addressed_to, metadata);
-    register_run_in_lane(&lane.to_key_string(), max_per_session, run_id)
+    register_run_with_policy(
+        addressed_to,
+        metadata,
+        max_per_session,
+        run_id,
+        Registration::Journaled,
+    )
 }
 
-/// Join the FIFO lane a run was already recorded on.
-///
-/// The wait lane's durable records persist the lane they were admitted to, so
-/// a reinjected run re-enters that lane instead of re-deriving it: a later
-/// change to the derivation rule must not move a queued message onto another
-/// session, where it would wait behind strangers and take a slot from them.
-///
-/// The one production caller is the reinjection path, whose lane key is read
-/// back from the record instead of chosen. An arrival path that has a request
-/// in hand still goes through [`register_run`], which derives the lane.
+// Keep execution-lane derivation identical for live feedback and journaled runs.
+fn register_run_with_policy(
+    addressed_to: &crate::routing::session_key::SessionKey,
+    metadata: &HashMap<String, String>,
+    max_per_session: usize,
+    run_id: &str,
+    registration: Registration,
+) -> Option<TicketGuard> {
+    let lane = crate::gateway::btw::execution_session(addressed_to, metadata);
+    register_ticket(&lane.to_key_string(), max_per_session, run_id, registration)
+}
+
+/// Register a journaled run on an already known lane. Live arrivals derive the
+/// lane through [`register_run`] or its private policy variant. Recovery checks
+/// the stored record and registers under the same lock in `claim_waiter`.
 #[must_use]
 pub fn register_run_in_lane(
     lane_key: &str,
     max_per_session: usize,
     run_id: &str,
 ) -> Option<TicketGuard> {
-    register_ticket(lane_key, max_per_session, run_id, true)
+    register_ticket(lane_key, max_per_session, run_id, Registration::Journaled)
 }
 
 /// Signal that `session_key`'s run slot is free, so its front waiter may try.
@@ -1367,7 +1403,7 @@ mod tests {
 
     const CAP: usize = 32;
 
-    /// Production code takes its ticket through [`register_run`], which picks
+    /// Production code takes its ticket through [`register_run`] or its policy variant, which picks
     /// the lane from the request. Reaching for the raw-key [`register`] is how
     /// an arrival path silently keys a run on the wrong session — and the
     /// failure is invisible everywhere else: the engine's gate, the tier and
@@ -1451,7 +1487,7 @@ mod tests {
                         code.contains(&format!("busy_queue::{name}("))
                     }
                 };
-                if calls("register_run") {
+                if calls("register_run") || calls("register_run_with_policy") {
                     derived_callers += 1;
                 } else if calls("register") {
                     offenders.push(format!("{rel}:{}: {}", n + 1, line.trim()));

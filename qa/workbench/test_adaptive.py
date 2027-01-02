@@ -2,6 +2,8 @@ import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 
 from adaptive import ROOT, compare, count_scope, summarize_run
@@ -67,18 +69,295 @@ def complete_evidence(folder, run):
             else:
                 batch = 1 if name == 'update' else 100
                 writes = [str(n) for n in range(revision-batch+1, revision+1)]
-                row.update(notification_source='driver-only', batch=batch, events=batch, revision_bounds=bounds, writes=writes,
+                row.update(notification_source='driver-only', batch=batch, events=batch, bounds=[0, 0, 80, 20],
+                           revision_bounds=[80, 0, 100, 20], writes=writes,
                            notifications=[[start, {'session_key': SHEET['session'], 'kind': 'sheet', 'id': SHEET['id'],
                                                    'revision': n}] for n in writes])
         image = Image.new('RGB', (180, 50), 'white')
         row['observed'] = row.get('expected', 'drag')
         ImageDraw.Draw(image).text((2, 2), row['observed'], fill='black')
+        if 'revision_bounds' in row:
+            ImageDraw.Draw(image).text((82, 2), f'Saved v{revision}', fill='black')
         image.save(path)
         row.update(sha256=digest(path), shot=path.relative_to(folder).as_posix())
     save(folder / 'run.json', run)
 
 
 class AdaptiveTests(unittest.TestCase):
+    def test_open_sessions_visible_routes(self):
+        import os
+        from unittest.mock import Mock
+        from adaptive import WebPanel, mac
+        from workspace_composition import open_sample
+        chrome = os.getenv('ALEPH_BROWSER_LIVE_CHROME_PATH', mac.CHROME if sys.platform == 'darwin' else
+                           'C:/Program Files/Google/Chrome/Application/chrome.exe')
+        if not Path(chrome).is_file():
+            self.skipTest('requires Chrome')
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest('requires Playwright')
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=chrome)
+            panel = WebPanel.__new__(WebPanel)
+            panel.check = Mock()
+            page = panel.page = browser.new_page()
+            page.set_default_timeout(1500)
+            for route in [['sample'], ['Open sessions', 'sample'], ['More', 'More: Sessions', 'sample'],
+                          ['More', 'More: Chat', 'sample'], ['More', 'sample'],
+                          ['Chat tools and pages', 'More: Chat', 'sample'],
+                          ['聊天工具与页面', '更多：聊天', '返回会话列表', 'sample'],
+                          ['More', 'More: Chat', 'Back to sessions']]:
+                with self.subTest(route=route):
+                    zh = route[0] == '聊天工具与页面'
+                    sample = ('打开聊天 ' if zh else 'Open chat ') + '工作空间样本'
+                    page.set_content('<button style="width:0;height:0;border:0;padding:0">More: Chat</button>')
+                    page.evaluate("""([route, sample]) => {
+                        const compete = route[0] === 'Chat tools and pages' || route.length < 3;
+                        window.hits = [];
+                        function show() {
+                            const name = route.shift();
+                            if (!name) { document.body.innerHTML = '<span>固定工作空间内容</span>'; return; }
+                            const button = document.createElement('button');
+                            button.innerText = name === 'sample' ? sample : name;
+                            button.onclick = () => {
+                                hits.push(name);
+                                button.remove();
+                                if (route.length) setTimeout(show, 60);
+                                else show();
+                            };
+                            document.body.append(button);
+                            if (name === 'sample' && compete) {
+                                for (const label of ['Back to sessions', 'More: Chat', 'Open sessions']) {
+                                    const other = document.createElement('button');
+                                    other.innerText = label;
+                                    other.onclick = () => hits.push(label);
+                                    document.body.prepend(other);
+                                }
+                            }
+                        }
+                        show();
+                    }""", [route, sample])
+                    if route[-1] == 'sample':
+                        open_sample(panel, zh)
+                    else:
+                        panel.open_sessions()
+                    self.assertEqual(page.evaluate('hits'), route)
+            for menu in ['More: Chat', 'More: Sessions']:
+                with self.subTest(overlay=menu):
+                    page.set_content('''<style>
+                        #sample, #menu {position:absolute; left:20px; top:50px; width:200px; height:40px}
+                        #menu {z-index:1}
+                        </style>
+                        <button onclick="hits.push('More'); sample.hidden = menu.hidden = false">More</button>
+                        <button id="sample" hidden aria-label="Open chat 工作空间样本"
+                                onclick="hits.push('sample'); result.hidden = false">Sample</button>
+                        <button id="menu" hidden onclick="hits.push(this.textContent); this.remove()"></button>
+                        <span id="result" hidden>固定工作空间内容</span>
+                        <script>window.hits = []</script>''')
+                    page.evaluate('label => menu.textContent = label', menu)
+                    open_sample(panel, False)
+                    self.assertEqual(page.evaluate('hits'), ['More', menu, 'sample'])
+            for nested in (False, True):
+                with self.subTest(nested_scroll=nested):
+                    page.set_content('''<style>
+                        #menu {position:fixed; inset:0; z-index:1}
+                        .nested {height:100px; overflow:auto}
+                        </style>
+                        <button onclick="hits.push('More'); this.remove(); list.hidden = menu.hidden = false">More</button>
+                        <button id="menu" hidden onclick="hits.push('More: Chat');
+                                window.beforeChat = [scrollY, list.scrollTop, inner.scrollTop]; this.remove()">More: Chat</button>
+                        <section id="list" hidden><div style="height:300px"></div><div id="inner">
+                            <div style="height:2000px"></div>
+                            <button aria-label="Open chat 工作空间样本"
+                                    onclick="hits.push('sample'); result.hidden = false">Sample</button>
+                            <span id="result" hidden>固定工作空间内容</span>
+                        </div></section>
+                        <script>window.hits = []</script>''')
+                    if nested:
+                        page.evaluate("list.className = inner.className = 'nested'")
+                    open_sample(panel, False)
+                    self.assertEqual(page.evaluate('hits'), ['More', 'More: Chat', 'sample'])
+                    self.assertEqual(page.evaluate('beforeChat'), [0, 0, 0])
+                    self.assertGreater(page.evaluate('inner.scrollTop' if nested else 'scrollY'), 0)
+                    if nested:
+                        self.assertGreater(page.evaluate('list.scrollTop'), 0)
+            with self.subTest(focus_lost_after_scroll=True):
+                page.evaluate('inner.scrollTop = list.scrollTop = 0; hits = []')
+
+                def check_focus():
+                    if page.evaluate('inner.scrollTop > 0'):
+                        raise RuntimeError('focus lost after scroll')
+
+                panel.check.side_effect = check_focus
+                with self.assertRaisesRegex(RuntimeError, 'focus lost after scroll'):
+                    open_sample(panel, False)
+                self.assertEqual(page.evaluate('hits'), [])
+            browser.close()
+
+    def test_sheet_feedback_scope_tracks_only_the_frozen_callback_and_its_rename(self):
+        from adaptive import HERE, read
+        name = 'interfaces/panel/modules/chat/SheetEditor.tsx'
+        prefix = 'open(key: ResourceKey): void; directory(): void; '
+        marker = prefix + 'feedback?'
+        entry = [name, marker, marker]
+        self.assertIn(entry, read(HERE / 'host_scope.json')['additions'])
+        scope = {'legacy': [], 'new': [], 'catalog': ['catalog.ts'],
+                 'migrated': [['catalog.ts']], 'additions': [entry], 'symbols': {}}
+        with temporary() as tmp:
+            root = Path(tmp)
+            (root / 'catalog.ts').write_text('export type CatalogRead = {};')
+            path = root / name
+            path.parent.mkdir(parents=True)
+            for callback in ('feedback?(feedback: SelectionFeedback): void',
+                             'beginFeedback?(): (feedback: SelectionFeedback) => void'):
+                path.write_text(f'  {prefix}{callback} }};\nother();')
+                self.assertEqual(count_scope(root, scope), {
+                    'files': {'catalog.ts': 1, name: 1}, 'legacy': 1, 'new': 1, 'total': 2})
+            for callback in ('', 'beginFeedbackLater?(): void', 'other?(): void; beginFeedback?()'):
+                path.write_text(f'  {prefix}{callback} }};')
+                with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                    count_scope(root, scope)
+
+    def test_chat_evidence_scope_tracks_only_the_frozen_declaration_and_its_rename(self):
+        from adaptive import HERE, read
+        name = 'interfaces/panel/modules/Chat.tsx'
+        entry = [name, 'const selectedEvidence =', 'const recentTools =']
+        self.assertIn(entry, read(HERE / 'host_scope.json')['additions'])
+        scope = {'legacy': [], 'new': [entry]}
+        with temporary() as tmp:
+            root = Path(tmp)
+            path = root / name
+            path.parent.mkdir(parents=True)
+            end = '  const recentTools = () => [];'
+            old = '  const selectedEvidence = () => {\n    return null;\n  };\n'
+            renamed = '  const resolveEvidence = (ref: EvidenceRef | null) => {\n    return null;\n  };\n'
+            unrelated = 'function unrelated() {\n  const resolveEvidence = () => null;\n}\n'
+            same_signature = f'function unrelated() {{\n{renamed}}}\n'
+            for source in (old, renamed, unrelated + renamed, same_signature + renamed, unrelated + old):
+                path.write_text(f'other();\n{source}{end}')
+                self.assertEqual(count_scope(root, scope), {
+                    'files': {name: 3}, 'legacy': 0, 'new': 3, 'total': 3})
+            for source in (end, 'const resolveEvidence = () => null;', renamed,
+                           unrelated + end, same_signature + end, renamed + renamed + end,
+                           f'function unrelated() {{\n{renamed}{end}\n}}',
+                           renamed.replace('  const', '    const') + end,
+                           renamed.replace('resolveEvidence', 'resolveEvidenceLater') + end,
+                           f'const resolveEvidenceLater = () => null;\n{end}',
+                           f'// const resolveEvidence = () => null;\n{end}',
+                           f'const other = resolveEvidence();\n{end}'):
+                path.write_text(source)
+                with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                    count_scope(root, scope)
+            other = path.with_name('Other.tsx')
+            other.write_text(renamed + end)
+            with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                count_scope(root, {'legacy': [], 'new': [[other.relative_to(root).as_posix(), *entry[1:]]]})
+
+    def test_canvas_feedback_scope_tracks_only_the_frozen_condition_and_its_rename(self):
+        from adaptive import HERE, read
+        name = 'interfaces/panel/modules/chat/CanvasLibrary.tsx'
+        entry = [name, '            <If when={props.feedbackSession', '          </View>']
+        self.assertIn(entry, read(HERE / 'host_scope.json')['additions'])
+        scope = {'legacy': [], 'new': [entry]}
+        with temporary() as tmp:
+            root = Path(tmp)
+            path = root / name
+            path.parent.mkdir(parents=True)
+            original = '            <If when={props.feedbackSession && selectedShape()}>'
+            renamed = '            <If when={session || (props.feedbackSession && selectedShape())}>'
+            end = entry[2]
+            for condition in (original, renamed):
+                path.write_text(f'<View>\n{condition}\n              <Text />\n            </If>\n{end}')
+                self.assertEqual(count_scope(root, scope), {
+                    'files': {name: 3}, 'legacy': 0, 'new': 3, 'total': 3})
+            for source in (end, renamed, f'  {renamed}\n{end}',
+                           f'{renamed.replace("selectedShape()", "other()")}\n{end}'):
+                path.write_text(source)
+                with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                    count_scope(root, scope)
+
+    def test_chat_history_scope_tracks_only_the_frozen_import_and_its_rename(self):
+        from adaptive import HERE, read
+        name = 'interfaces/panel/modules/Chat.tsx'
+        marker = 'import { createHistoryResults'
+        entry = [name, marker, marker]
+        self.assertIn(entry, read(HERE / 'host_scope.json')['additions'])
+        scope = {'legacy': [], 'new': [entry]}
+        original = ('import { createHistoryResults, type HistoryResult, appendFeedback, evidenceRow, '
+                    'sameResource, toolObjects, type EvidenceRef, type ResultActions, type ResultLink, '
+                    'type SelectionFeedback } from "./chat/workspaceReferences";')
+        renamed = original.replace('import { ', 'import { applicationReceipt, ')
+        with temporary() as tmp:
+            root = Path(tmp)
+            path = root / name
+            path.parent.mkdir(parents=True)
+            for declaration in (original, renamed):
+                path.write_text(f'import {{ other }} from "./other";\n{declaration}\ncreateHistoryResults();')
+                self.assertEqual(count_scope(root, scope), {
+                    'files': {name: 1}, 'legacy': 0, 'new': 1, 'total': 1})
+            for source in ('', 'createHistoryResults();', renamed.replace('createHistoryResults', 'other'),
+                           renamed.replace('workspaceReferences', 'other'), '// ' + renamed):
+                path.write_text(source)
+                with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                    count_scope(root, scope)
+            (root / 'Other.tsx').write_text(renamed)
+            with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                count_scope(root, {'legacy': [], 'new': [['Other.tsx', marker, marker]]})
+
+    def test_chat_tray_scope_tracks_only_the_frozen_condition_and_its_rename(self):
+        from adaptive import HERE, read
+        name = 'interfaces/panel/modules/Chat.tsx'
+        marker = '<If when={trayAvailable() && !("selection"'
+        entry = [name, marker, marker]
+        self.assertIn(entry, read(HERE / 'host_scope.json')['additions'])
+        scope = {'legacy': [], 'new': [entry]}
+        original = ('<If when={trayAvailable() && !("selection" in entry()) && '
+                    '(!("capture" in entry()) || !!draftAttachmentImage(entry()))}>')
+        renamed = original.replace('!("selection"', '!("expiredResearch" in entry()) && !("selection"')
+        with temporary() as tmp:
+            root = Path(tmp)
+            path = root / name
+            path.parent.mkdir(parents=True)
+            for condition in (original, renamed):
+                path.write_text(f'<View>\n                    {condition}\n<PanelAction />\n</If>')
+                self.assertEqual(count_scope(root, scope), {
+                    'files': {name: 1}, 'legacy': 0, 'new': 1, 'total': 1})
+            for source in ('<View />', '<If when={trayAvailable()}>',
+                           renamed.replace('selection', 'other'),
+                           renamed.replace('draftAttachmentImage', 'otherImage')):
+                path.write_text(source)
+                with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                    count_scope(root, scope)
+            (root / 'Other.tsx').write_text(renamed)
+            with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                count_scope(root, {'legacy': [], 'new': [['Other.tsx', marker, marker]]})
+
+    def test_draft_attachments_scope_distinguishes_frozen_selection_returns(self):
+        from adaptive import HERE, read
+        name = 'interfaces/panel/modules/chat/draftAttachments.ts'
+        additions = read(HERE / 'host_scope.json')['additions']
+        with temporary() as tmp:
+            root = Path(tmp)
+            path = root / name
+            path.parent.mkdir(parents=True)
+            for value, other in [('0', 'null'), ('null', '0')]:
+                with self.subTest(value=value):
+                    original = f'if ("selection" in entry) return {value};'
+                    renamed = f'if ("selection" in entry || "expiredResearch" in entry) return {value};'
+                    entry = [name, original, original]
+                    self.assertIn(entry, additions)
+                    scope = {'legacy': [], 'new': [entry]}
+                    for condition in (original, renamed):
+                        path.write_text(f'  {condition}\n  return fallback;')
+                        self.assertEqual(count_scope(root, scope), {
+                            'files': {name: 1}, 'legacy': 0, 'new': 1, 'total': 1})
+                    for source in ('', renamed.replace('expiredResearch', 'other'),
+                                   renamed.replace(f'return {value}', f'return {other}')):
+                        path.write_text(source)
+                        with self.assertRaisesRegex(ValueError, '范围符号缺失'):
+                            count_scope(root, scope)
+
     def test_migrated_catalog_and_workspace_reads_remain_in_scope(self):
         from adaptive import HERE, read
         scope = read(HERE / 'host_scope.json')
@@ -126,6 +405,114 @@ class AdaptiveTests(unittest.TestCase):
         self.assertEqual(workspace_state([close, title | {'name': '会话文件'}]), ('files', '会话文件'))
         self.assertEqual(workspace_state([close, title | {'name': 'sample-sheet'},
                                           {'name': 'A 1', 'id': '', 'role': 'Edit'}]), ('recent', 'sample-sheet'))
+
+    def opening_picker(self):
+        from unittest.mock import Mock
+        from adaptive import WebPanel
+
+        panel = WebPanel.__new__(WebPanel)
+        panel.locate = Mock(return_value=[1, 2, 3, 4])
+        panel.activate = Mock(return_value=17)
+        panel.visible = Mock()
+        # Reduced from the Web warm-open snapshots before and after layout.
+        pending = [{'name': 'Open', 'id': 'panel-workspace-pane', 'role': 'Group'},
+                   {'name': 'Close workspace', 'id': 'workspace-close', 'role': 'Button'},
+                   {'name': 'Files', 'id': None, 'role': 'Button'},
+                   {'name': 'Files', 'id': None, 'role': 'Group'},
+                   {'name': 'Sheets', 'id': None, 'role': 'Button'}]
+        title = {'name': 'Open', 'id': 'workspace-title', 'role': 'Button'}
+        search = {'name': 'Search workspace', 'id': None, 'role': 'Edit'}
+        panel.tree = Mock()
+        return panel, pending, title, search
+
+    def test_expand_waits_for_picker_without_restarting_input(self):
+        panel, pending, title, search = self.opening_picker()
+        panel.tree.side_effect = [pending, pending + [title], pending + [title, search]]
+        panel.expand('warm', 1)
+        panel.activate.assert_called_once()
+        panel.visible.assert_called_once_with('warm', 1, 17, [1, 2, 3, 4], 'Searchworkspace',
+                                              input_bounds=[1, 2, 3, 4], first_workspace='picker',
+                                              actions=['open'], picker_available=True)
+
+    def test_expand_rejects_duplicate_pane_with_unnamed_copy_without_retry(self):
+        for name in (None, ''):
+            with self.subTest(name=name):
+                panel, pending, title, search = self.opening_picker()
+                panel.tree.side_effect = [pending + [pending[0] | {'name': name}], pending + [title, search]]
+                with self.assertRaisesRegex(RuntimeError, '不唯一'):
+                    panel.expand('warm', 1)
+                panel.tree.assert_called_once()
+                panel.activate.assert_called_once()
+                panel.visible.assert_not_called()
+
+    def test_expand_accepts_single_unnamed_pane_until_deadline(self):
+        from unittest.mock import patch
+        for name in (None, ''):
+            with self.subTest(name=name), patch('adaptive.now', side_effect=[0, 11969, 11999]):
+                panel, pending, title, search = self.opening_picker()
+                pending[0]['name'] = name
+                panel.tree.side_effect = [pending, pending + [title, search]]
+                panel.expand('warm', 1)
+                panel.activate.assert_called_once()
+                self.assertEqual(panel.visible.call_args.args[2], 17)
+
+    def test_expand_rejects_complete_picker_returned_at_or_after_deadline(self):
+        from unittest.mock import patch
+        for returned in (12000, 12029):
+            with self.subTest(returned=returned), temporary() as tmp, patch(
+                    'adaptive.now', side_effect=[0, 11999, returned]):
+                panel, pending, title, search = self.opening_picker()
+                panel.folder = Path(tmp)
+                complete = pending + [title, search]
+                panel.tree.side_effect = [pending, complete]
+                with self.assertRaisesRegex(RuntimeError, '不完整'):
+                    panel.expand('warm', 1)
+                self.assertEqual(json.loads((panel.folder / 'unmatched.json').read_text()), complete)
+                self.assertEqual(panel.tree.call_count, 2)
+                panel.activate.assert_called_once()
+                panel.visible.assert_not_called()
+
+    def test_expand_preserves_last_incomplete_picker_on_timeout(self):
+        from unittest.mock import patch
+        panel, pending, title, _ = self.opening_picker()
+        panel.tree.side_effect = [pending, pending + [title]]
+        with temporary() as tmp, patch('adaptive.now', side_effect=[0, 1, 12001]):
+            panel.folder = Path(tmp)
+            with self.assertRaisesRegex(RuntimeError, '不完整'):
+                panel.expand('warm', 1)
+            self.assertEqual(json.loads((panel.folder / 'unmatched.json').read_text()), pending + [title])
+        panel.activate.assert_called_once()
+        panel.visible.assert_not_called()
+
+    def test_expand_propagates_host_errors_during_picker_layout(self):
+        for reason in ('lost focus', 'window changed', 'access denied'):
+            panel, pending, title, search = self.opening_picker()
+            panel.tree.side_effect = [pending, RuntimeError(reason), pending + [title, search]]
+            with self.subTest(reason=reason), self.assertRaisesRegex(RuntimeError, reason):
+                panel.expand('warm', 1)
+            self.assertEqual(panel.tree.call_count, 2)
+            panel.activate.assert_called_once()
+
+    def test_expand_rejects_picker_replaced_by_files_during_layout(self):
+        panel, pending, title, search = self.opening_picker()
+        files = [pending[1], title | {'name': 'Conversation files'}]
+        panel.tree.side_effect = [pending, files, pending + [title, search]]
+        with self.assertRaises(RuntimeError):
+            panel.expand('warm', 1)
+        self.assertEqual(panel.tree.call_count, 2)
+        panel.visible.assert_not_called()
+
+    def test_expand_rejects_conflicting_picker_without_retry(self):
+        panel, pending, title, search = self.opening_picker()
+        for extra in ([title | {'name': 'Other'}], [title, title], [pending[1]],
+                      [search | {'name': 'A 1'}], [title | {'name': 'Conversation files'}],
+                      [title, search, search]):
+            panel.tree.reset_mock()
+            panel.tree.side_effect = [pending + extra, pending + [title, search]]
+            with self.subTest(extra=extra), self.assertRaises(RuntimeError):
+                panel.expand('warm', 1)
+            self.assertEqual(panel.tree.call_count, 1)
+        panel.visible.assert_not_called()
 
     def test_picker_activate_waits_for_moving_button_and_clicks_once(self):
         import os
@@ -452,11 +839,56 @@ class AdaptiveTests(unittest.TestCase):
                    'source': 12, 'position': 22, 'target': 22, 'frames': [[30_000_000, 22]]}
         self.assertFalse(summarize_run([row], 1)['passed'])
 
+    def test_required_hosts_cannot_fallback(self):
+        from adaptive import HOSTS, application_passes
+        fallback = dict(executed=False, displayed_revision='9007199254740993', summary_readable=True,
+                        reason='runtime_unavailable', frames_after_close=0, duplicate_writes=0, active_leases=0,
+                        implicit_sends=0, saves=0, skipped=False, simulated=False)
+        actual = dict(fallback, executed=True, reason='', saves=1, curve_changed=True, chart_switched=True,
+                      draft_attached=True, source_cleared=True, account_cleared=True, hidden_paused=True,
+                      hang_terminated=True, recovered=True, history_readable=True, reopened_without_replay=True,
+                      cycles_released=True)
+        for host in HOSTS:
+            self.assertTrue(application_passes(host, actual))
+            self.assertEqual(application_passes(host, fallback), host not in ('windows', 'macos'))
+        self.assertTrue(application_passes('remote', dict(fallback, reason='remote_read_only')))
+        for key in ('frames_after_close', 'duplicate_writes', 'active_leases', 'implicit_sends', 'saves'):
+            self.assertFalse(application_passes('macos', dict(actual, **{key: 2})))
+        for host in ('unknown', None, []):
+            self.assertFalse(application_passes(host, actual))
+        for row in (None, [], {}, dict(passed=True), dict(actual, executed=False), dict(fallback, reason='  '),
+                    dict(actual, reason='unknown'), dict(actual, shot='missing.png')):
+            self.assertFalse(application_passes('web', row))
+        for revision in (1, True, '', '0', '01', '１', '-1', '1.0', '1\n', str(2**64)):
+            self.assertFalse(application_passes('windows', dict(actual, displayed_revision=revision)))
+        for row in (actual, fallback):
+            for key, value in row.items():
+                with self.subTest(key=key, executed=row['executed']):
+                    missing = row.copy()
+                    del missing[key]
+                    self.assertFalse(application_passes('web', missing))
+                    for bad in (None, 1.0, False if type(value) is int else 0, not value, 'unknown'):
+                        self.assertFalse(application_passes('web', dict(row, **{key: bad})))
+
+    def test_stage_three_capture_records_missing_application_adapter(self):
+        from unittest.mock import patch
+        from adaptive import capture
+        with temporary() as tmp, patch('adaptive.sys.platform', 'win32'), redirect_stdout(StringIO()), \
+                patch('adaptive.archive', side_effect=RuntimeError('unexpected build')) as archive:
+            folder = Path(tmp)
+            self.assertNotEqual(capture('HEAD', 'windows', 3, folder), 0)
+            run = json.loads((folder / 'run.json').read_text(encoding='utf-8'))
+            self.assertFalse(run['complete'])
+            self.assertFalse(run['passed'])
+            self.assertIn('应用', ' '.join(run['errors']))
+            archive.assert_not_called()
+
     def test_off_host_capture_cannot_pass_or_report_desktop_drag_for_mobile(self):
         from adaptive import capture
         with temporary() as tmp:
             folder = Path(tmp) / 'mobile evidence'
-            self.assertNotEqual(capture('HEAD', 'mobile', 3, folder), 0)
+            with redirect_stdout(StringIO()):
+                self.assertNotEqual(capture('HEAD', 'mobile', 3, folder), 0)
             run = json.loads((folder / 'run.json').read_text(encoding='utf-8'))
             self.assertFalse(run['passed'])
             self.assertNotIn('drag', run['summary'])
@@ -534,6 +966,25 @@ class AdaptiveTests(unittest.TestCase):
             self.assertEqual(receipt['latency']['warm']['p95_ms'], {'ratio': 2, 'gap_100x': 98})
             self.assertEqual(receipt['lines'], {'legacy': -40, 'new': 5, 'total': -35, 'gap_half_lines': 10})
             self.assertEqual(receipt['burst'][0], {'writes': 100, 'notifications': None, 'driver_notifications': 100, 'reads': 4})
+            originals = [(folder, json.loads((folder / 'run.json').read_text(encoding='utf-8')))
+                         for folder in (before, after)]
+            for stage, application in ((2, None), (3, None), (3, []), (3, {'passed': True}), (True, None), (3.0, None)):
+                with self.subTest(stage=stage, application=application):
+                    for folder, original in originals:
+                        candidate = dict(original, conditions=dict(original['conditions'], stage=stage))
+                        if application is not None:
+                            candidate['application'] = application
+                        save(folder / 'run.json', candidate)
+                    if type(stage) is int and stage == 2:
+                        validated(after)
+                        self.assertEqual(compare(before, after, out), 0)
+                    else:
+                        self.assertNotEqual(compare(before, after, out), 0)
+                        for reviewing in (False, True):
+                            with self.assertRaises(ValueError):
+                                validated(after, reviewing=reviewing)
+            for folder, original in originals:
+                save(folder / 'run.json', original)
             burst = next(r for r in rows if r['scenario'] == 'burst')
             edit = next(r for r in rows if r['scenario'] == 'edit')
             warm = next(r for r in rows if r['scenario'] == 'warm')
@@ -863,7 +1314,7 @@ class AdaptiveTests(unittest.TestCase):
                                      (115, 180, 'failed'), (12, 79, 'passed')]:
             rows = [{'scenario': 'drag', 'start_ms': 0, 'visible_ms': upper, 'source': 10,
                      'frames': [[lower*1000000, 10], [upper*1000000, 90]]}]
-            self.assertEqual(drag_resolution(rows)['product_threshold'], verdict)
+            self.assertEqual(drag_resolution(rows, 'windows')['product_threshold'], verdict)
 
     def test_screencast_summary_cannot_accept_unbound_or_altered_timestamp(self):
         row = {'seq': 1, 'scenario': 'drag', 'correct': True, 'source': 10, 'target': 20,

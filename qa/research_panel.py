@@ -51,9 +51,8 @@ def run(binary, web, output, samples):
     def setup(home, port, _panel, **kwargs):
         config(home, port, web, **kwargs)
 
-    install = partial(dual.gateway.install, tool_turn=model.tool_turn)
-    with patch.object(dual.gateway, 'install', install), patch.object(dual.gateway, 'write_config', setup), \
-            dual.dual.desktop_core(binary, output, model.reply) as (rpc, home, proc, port):
+    with patch.object(dual.gateway, 'write_config', setup), \
+            dual.dual.desktop_core(binary, output, model.reply, tool_turn=model.tool_turn) as (rpc, home, proc, port):
         async def local(method, params):
             return await asyncio.to_thread(rpc, method, params)
 

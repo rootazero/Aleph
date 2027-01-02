@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Moving average</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; color: #172235; background: #f5f7fb; font: 14px/1.4 system-ui, sans-serif }
+  main { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr auto auto; gap: 12px; min-height: 100vh; padding: clamp(14px, 3vw, 24px) }
+  header, footer, .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap }
+  h1 { font-size: 18px; margin: 0 }
+  #badge { background: #ebe7ff; color: #5137ad; padding: 4px 10px; border-radius: 20px }
+  #summary, footer { font-size: 12px; color: #465164 }
+  #mean { display: block; font-size: clamp(20px, 4vw, 30px); font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
+  figure:not([hidden]) { margin: 0; padding: 12px; background: white; border: 1px solid #dbe1eb; border-radius: 12px; display: grid; grid-template-rows: auto 1fr; gap: 10px; min-width: 0 }
+  figcaption { display: flex; gap: 16px; font-size: 13px }
+  figcaption span::before { content: ''; display: inline-block; width: 20px; margin: 0 6px 3px 0; border-top: 3px solid #146ac2 }
+  #average::before { border-top: 3px dashed #6e56cf }
+  .plot { position: relative; min-height: 130px }
+  #chart { position: absolute; inset: 0; width: 100%; height: 100%; background: #fff; border-bottom: 1px solid #dbe1eb }
+  input { width: 100%; margin: 0; height: 32px; accent-color: #6e56cf }
+  button { font: inherit; color: white; background: #5941b7; border: 0; border-radius: 8px; padding: 10px 14px; cursor: pointer }
+  :focus-visible { outline: 3px solid #146ac2; outline-offset: 3px }
+  #error { color: #a32c33; margin: 0 }
+  #error:empty { display: none }
+  #error:not(:empty) ~ * { display: none }
+</style>
+</head>
+<body>
+<main>
+  <header><h1 id="title"></h1><span id="badge"></span></header>
+  <p role="alert" id="error"></p>
+  <div aria-live="polite" aria-atomic="true"><span id="summary"></span><output id="mean" for="period"></output></div>
+  <figure id="plot" hidden>
+    <figcaption><span id="close"></span><span id="average"></span></figcaption>
+    <div class="plot"><canvas id="chart" role="img" width="1200" height="480"></canvas></div>
+  </figure>
+  <div>
+    <div class="row"><label for="period" id="label"></label><output id="count" for="period"></output></div>
+    <input type="range" id="period" min="2" step="1" disabled>
+  </div>
+  <footer><span id="windows"></span><button type="button" id="toggle" aria-controls="chart" disabled></button></footer>
+</main>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const zh = /^zh(?:-|$)/i.test(navigator.language);
+const text = (cn, en) => zh ? cn : en;
+document.documentElement.lang = zh ? 'zh' : 'en';
+document.title = byId('title').textContent = text('简单移动平均', 'Simple moving average');
+byId('badge').textContent = text('模拟', 'Simulation');
+byId('summary').textContent = text('最新均值 · 四舍五入至 8 位小数', 'Latest mean · rounded half up to 8 decimals');
+byId('label').textContent = text('窗口长度（根）', 'Window length (bars)');
+const period = byId('period');
+const toggle = byId('toggle');
+const chart = byId('chart');
+
+function priceUnits(value) {
+  if (typeof value !== 'string' || !/^\d+(?:\.\d{1,8})?$/.test(value)) return null;
+  const [whole, fraction = ''] = value.split('.');
+  const digits = (whole + fraction.padEnd(8, '0')).replace(/^0+/, '') || '0';
+  if (digits.length > 39) return null;
+  const units = BigInt(digits);
+  return units <= (1n << 127n) - 1n ? units : null;
+}
+
+function formatMean(sum, size) {
+  const rounded = (sum + size / 2n) / size;
+  const digits = rounded.toString().padStart(9, '0');
+  return `${digits.slice(0, -8)}.${digits.slice(-8)}`.replace(/\.?0+$/, '');
+}
+
+function draw(prices, sums, deviation) {
+  const offset = prices.length - sums.length;
+  const series = deviation ? sums.map((sum, i) => prices[i + offset] - sum) : sums;
+  let low = deviation ? 0n : prices[0];
+  let high = low;
+  for (const value of deviation ? series : prices) {
+    if (value < low) low = value;
+    if (value > high) high = value;
+  }
+  const ctx = chart.getContext('2d');
+  ctx.clearRect(0, 0, chart.width, chart.height);
+  const length = deviation ? series.length : prices.length;
+  function line(values, start, color, dashed = false, slots = length) {
+    ctx.strokeStyle = ctx.fillStyle = color;
+    ctx.lineWidth = 7;
+    ctx.lineJoin = 'round';
+    ctx.setLineDash(dashed ? [24, 12] : []);
+    ctx.beginPath();
+    values.forEach((value, i) => {
+      const x = slots === 1 ? chart.width / 2 : 16 + (i + start) / (slots - 1) * (chart.width - 32);
+      const ratio = high === low ? 0.5 : Number(value - low) / Number(high - low);
+      const y = chart.height - 16 - ratio * (chart.height - 32);
+      if (values.length === 1) {
+        ctx.arc(x, y, 13, 0, 2 * Math.PI);
+        ctx.fill();
+      } else if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  }
+  if (deviation) {
+    line([0n, 0n], 0, '#6e56cf', true, 2);
+    line(series, 0, '#146ac2');
+  } else {
+    line(prices, 0, '#146ac2');
+    line(series, offset, '#6e56cf', true);
+  }
+}
+
+function start(bars) {
+  const prices = Array.isArray(bars) ? Array.from(bars, bar => priceUnits(bar?.close)) : [];
+  if (prices.length < 2 || prices.includes(null)) {
+    byId('error').textContent = text('需要至少两根有效柱，收盘价须为范围内的非负十进制字符串，最多 8 位小数。',
+      'Provide at least two bars with valid, in-range nonnegative decimal close strings (up to 8 decimal places).');
+    return;
+  }
+  byId('plot').hidden = false;
+  period.max = Math.min(10, prices.length);
+  period.value = Math.min(3, prices.length);
+  period.disabled = toggle.disabled = false;
+  let deviation = false;
+  function render() {
+    const n = Number(period.value);
+    const size = BigInt(n);
+    const sums = [];
+    let sum = 0n;
+    prices.forEach((price, i) => {
+      sum += price;
+      if (i >= n) sum -= prices[i - n];
+      if (i >= n - 1) sums.push(sum);
+    });
+    // Keep both curves in the same integer scale until pixel projection.
+    draw(prices.map(price => price * size), sums, deviation);
+    byId('count').textContent = n;
+    byId('mean').textContent = formatMean(sum, size);
+    byId('windows').textContent = text(`${sums.length} 个完整窗口`, `Full windows: ${sums.length}`);
+    byId('close').textContent = deviation ? text('收盘价 − 均值', 'Close − mean') : text('收盘价', 'Close');
+    byId('average').textContent = deviation ? text('零线', 'Zero') : text(`${n} 根均线`, `${n}-bar SMA`);
+    chart.setAttribute('aria-label', [byId('close'), byId('average'), byId('windows')].map(el => el.textContent).join(', '));
+    toggle.textContent = deviation ? text('显示均线', 'Show overlay') : text('显示偏差', 'Show deviation');
+  }
+  period.addEventListener('input', render);
+  toggle.addEventListener('click', () => {
+    deviation = !deviation;
+    render();
+  });
+  render();
+}
+start(globalThis.snapshot?.bars);
+</script>
+</body>
+</html>

@@ -4,7 +4,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{
     dispatch::DispatchPeer,
-    event_admission::{admit_event, EventVerdict},
+    event_admission::{admit_event, DirectoryAdmission, EventVerdict},
     ConnectionContext,
 };
 
@@ -12,6 +12,8 @@ pub(super) struct Writes<T>(mpsc::Sender<Write<T>>);
 
 enum Pending<T> {
     Ready(T),
+    ChatPresentation(T),
+    DirectoryInvalidation(T, Box<DirectoryAdmission>),
     Plan(String),
 }
 
@@ -20,30 +22,52 @@ pub(super) struct Write<T> {
     pub(super) sent: oneshot::Sender<()>,
 }
 
-impl<T> Write<T> {
-    pub(super) async fn admit(
-        self,
+impl<T> Writes<T> {
+    // A lost peer ends the writer immediately, even if more frames are ready.
+    // A stale event alone is acknowledged and skipped within this FIFO.
+    pub(super) async fn next_frame(
+        replies: &mut mpsc::Receiver<Write<T>>,
         ctx: &ConnectionContext,
         conn_id: &str,
         peer: &DispatchPeer,
-        encode_plan: impl FnOnce(String) -> Option<T>,
+        encode_plan: impl Fn(String) -> Option<T>,
     ) -> Option<(T, oneshot::Sender<()>)> {
-        let frame = match self.frame {
-            Pending::Ready(frame) => frame,
-            Pending::Plan(wire) => {
-                peer.snapshot().await?;
-                let EventVerdict::Send(wire) = admit_event(ctx, conn_id, None, wire).await else {
-                    let _ = self.sent.send(());
-                    return None;
-                };
-                encode_plan(wire)?
-            }
-        };
-        Some((frame, self.sent))
+        while let Some(Write { frame, sent }) = replies.recv().await {
+            let frame = match frame {
+                Pending::Ready(frame) => frame,
+                Pending::ChatPresentation(frame) => {
+                    peer.snapshot().await?;
+                    frame
+                }
+                Pending::DirectoryInvalidation(frame, admission) => {
+                    peer.snapshot().await?;
+                    let admitted = admission.still_admitted(ctx, conn_id).await;
+                    // Device revocation during session I/O still closes the peer.
+                    peer.snapshot().await?;
+                    if !admitted {
+                        let _ = sent.send(());
+                        continue;
+                    }
+                    frame
+                }
+                Pending::Plan(wire) => {
+                    peer.snapshot().await?;
+                    let EventVerdict::Send(wire) = admit_event(ctx, conn_id, None, wire).await
+                    else {
+                        let _ = sent.send(());
+                        continue;
+                    };
+                    let Some(frame) = encode_plan(wire) else {
+                        continue;
+                    };
+                    frame
+                }
+            };
+            return Some((frame, sent));
+        }
+        None
     }
-}
 
-impl<T> Writes<T> {
     pub(super) fn queue(capacity: usize) -> (Self, mpsc::Receiver<Write<T>>) {
         let (tx, rx) = mpsc::channel(capacity);
         (Self(tx), rx)
@@ -51,6 +75,18 @@ impl<T> Writes<T> {
 
     pub(super) fn enqueue(&self, frame: T) -> Option<oneshot::Receiver<()>> {
         self.push(Pending::Ready(frame))
+    }
+
+    pub(super) fn enqueue_chat_presentation(&self, frame: T) -> Option<oneshot::Receiver<()>> {
+        self.push(Pending::ChatPresentation(frame))
+    }
+
+    pub(super) fn enqueue_directory_invalidation(
+        &self,
+        frame: T,
+        admission: Box<DirectoryAdmission>,
+    ) -> Option<oneshot::Receiver<()>> {
+        self.push(Pending::DirectoryInvalidation(frame, admission))
     }
 
     pub(super) fn enqueue_plan(&self, wire: String) -> Option<oneshot::Receiver<()>> {

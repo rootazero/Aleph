@@ -294,7 +294,7 @@ fn worktree_create_recovery() {
                 "-b",
                 reserved.branch.strip_prefix("refs/heads/").unwrap(),
                 "--",
-                &reserved.path,
+                git::worktree_argument(&f.root, &reserved.path),
                 &reserved.base_commit,
             ],
         );
@@ -636,7 +636,7 @@ fn worktree_create_unknown_ownership() {
                 "-b",
                 reserved.branch.strip_prefix("refs/heads/").unwrap(),
                 "--",
-                &reserved.path,
+                git::worktree_argument(&f.root, &reserved.path),
                 &reserved.base_commit,
             ],
         );
@@ -1700,9 +1700,10 @@ fn worktree_changes_matrix_order_file_after_cache_rebuild() {
         fs::write(root.join("a"), "first\n").unwrap();
         fs::write(root.join("b"), "second\n").unwrap();
         git(root, &["add", "a", "b"]);
-        let order = f.root.join("order");
+        let order = format!("{}/order", git(&f.root, &["rev-parse", "--show-toplevel"]));
         fs::write(&order, "a\nb\n").unwrap();
-        git(root, &["config", "diff.orderFile", order.to_str().unwrap()]);
+        git(root, &["config", "diff.orderFile", &order]);
+        assert_eq!(git(root, &["diff", "--cached", "--name-only"]), "a\nb");
         let list = WorktreeChanges {
             id: tree.id.clone(),
             revision: tree.revision,
@@ -2732,6 +2733,39 @@ mod lifecycle_guards {
             }
         });
     }
+    fn configure_ignore(path: &Path, name: &str) {
+        let common = git(
+            path,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        );
+        let file = format!("{common}/test-ignore");
+        fs::write(&file, format!("{name}\n")).unwrap();
+        git(path, &["config", "core.excludesFile", &file]);
+        let rule = git(path, &["check-ignore", "-v", "--", name]);
+        let (source, matched) = rule.rsplit_once(":1:").unwrap();
+        assert!(
+            source.trim_end_matches('"').ends_with("/test-ignore"),
+            "{rule}"
+        );
+        assert_eq!(matched, format!("{name}\t{name}"));
+    }
+
+    async fn apply_during_scan<T: std::fmt::Debug>(
+        barrier: &tokio::sync::Barrier,
+        apply: impl std::future::Future<Output = T>,
+        change: impl FnOnce(),
+    ) -> T {
+        tokio::pin!(apply);
+        tokio::select! {
+            result = &mut apply => panic!("apply returned before scan: {result:?}"),
+            _ = barrier.wait() => {}
+        }
+        change();
+        // Once released, apply may finish before the second wait is polled again.
+        let (result, _) = tokio::join!(apply, barrier.wait());
+        result
+    }
+
     struct ScanPause(tokio::sync::Barrier);
     impl lifecycle::LifecycleResources for ScanPause {
         async fn stop(&self, _: &WorktreeSnapshot) -> Result<(), WorktreeError> {
@@ -2759,28 +2793,20 @@ mod lifecycle_guards {
             let tree = service.store.worktree(&tree.id).unwrap();
             let path = Path::new(&tree.path);
             let ignored = path.join("only-copy");
-            fs::write(f.root.join(".git/test-ignore"), "only-copy\n").unwrap();
-            git(
-                path,
-                &[
-                    "config",
-                    "core.excludesFile",
-                    f.root.join(".git/test-ignore").to_str().unwrap(),
-                ],
-            );
+            configure_ignore(path, "only-copy");
             let ticket = life
                 .review("alice", Remove, &request(&tree, "proposal"))
                 .await
                 .unwrap();
             let confirm = request(&tree, "confirm");
-            let (result, ()) = tokio::join!(
+            let result = apply_during_scan(
+                &pause.0,
                 life.apply("alice", Remove, &confirm, Some(&ticket.ticket)),
-                async {
-                    pause.0.wait().await;
+                || {
                     fs::write(&ignored, "unique").unwrap();
-                    pause.0.wait().await;
-                }
-            );
+                },
+            )
+            .await;
             assert_eq!(result, Err(WorktreeError::Conflict));
             assert!(path.is_dir());
             assert_eq!(fs::read(&ignored).unwrap(), b"unique");
@@ -2820,14 +2846,14 @@ mod lifecycle_guards {
                     .await
                     .unwrap();
                 let confirm = request(&tree, "confirm");
-                let (result, ()) = tokio::join!(
+                let result = apply_during_scan(
+                    &pause.0,
                     life.apply("alice", Remove, &confirm, Some(&ticket.ticket)),
-                    async {
-                        pause.0.wait().await;
+                    || {
                         assert!(peer.store.remove_member(&f.project.0, revoked).unwrap());
-                        pause.0.wait().await;
-                    }
-                );
+                    },
+                )
+                .await;
                 assert_eq!(result, Err(WorktreeError::Conflict), "revoked {revoked}");
                 assert!(Path::new(&tree.path).is_dir());
                 assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), ticket.target_commit);
@@ -3171,6 +3197,9 @@ mod lifecycle_guards {
                 unreachable!();
             }
             let f = Fixture::new("");
+            // Windows cannot rename a checkout containing an open lifecycle lock.
+            #[cfg(windows)]
+            git(&f.root, &["init", "--separate-git-dir", "../meta"]);
             f.commit();
             let service = f.service();
             let tree = service.create("alice", f.input("create")).await.unwrap();
@@ -3293,7 +3322,7 @@ mod lifecycle_guards {
                 f.commit();
                 // A second Fixture would replace the process-wide roster before create.
                 let other = f.root.with_file_name("replacement");
-                git(&f.root, &["clone", ".", other.to_str().unwrap()]);
+                git(&f.root, &["clone", ".", "../replacement"]);
                 let users = users();
                 let service = f.service();
                 let binder = f.service();
@@ -3312,17 +3341,17 @@ mod lifecycle_guards {
                     .await
                     .unwrap();
                 let confirmation = request(&tree, "confirm");
-                let (result, ()) = tokio::join!(
+                let result = apply_during_scan(
+                    &pause.0,
                     life.apply("alice", action, &confirmation, Some(&ticket.ticket)),
-                    async {
-                        pause.0.wait().await;
+                    || {
                         binder
                             .store
                             .bind_workspace(&f.project.0, Some(&other))
                             .unwrap();
-                        pause.0.wait().await;
-                    }
-                );
+                    },
+                )
+                .await;
                 assert!(result.is_err());
                 assert!(Path::new(&tree.path).exists());
                 assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), ticket.target_commit);
@@ -3455,15 +3484,7 @@ mod lifecycle_guards {
                 .await
                 .is_err());
             let archived = service.store.worktree(&tree.id).unwrap();
-            git(
-                path,
-                &[
-                    "config",
-                    "core.excludesFile",
-                    f.root.join(".git/test-ignore").to_str().unwrap(),
-                ],
-            );
-            fs::write(f.root.join(".git/test-ignore"), "sensitive-name\n").unwrap();
+            configure_ignore(path, "sensitive-name");
             fs::write(path.join("sensitive-name"), "secret").unwrap();
             let removal = life
                 .review("bob", Remove, &request(&archived, "remove"))

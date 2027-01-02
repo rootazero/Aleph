@@ -38,7 +38,7 @@ async function run({ticket, port, width, out, study, samples}) {
     }
     await home.waitFor();
     await page.evaluate(() => { location.hash = '/chat'; });
-    if (narrow) await aria('Back to sessions').click();
+    if (narrow) await aria(tr('Back to sessions', '返回会话列表')).click();
     await exact('fixture answer').click();
     if (narrow) await aria('展开工作区').click();
     else await aria('Open workspace').click();

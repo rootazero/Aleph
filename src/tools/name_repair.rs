@@ -238,6 +238,23 @@ pub fn suggest_candidates(emitted: &str, offered: &[&str], max: usize) -> Vec<St
         .collect()
 }
 
+/// Keep repairs batch-local. An exact second lookup must not undo a repair
+/// already recorded when promoting a plain-text call.
+pub(crate) fn repair_for_dispatch(
+    id: &str,
+    name: &mut String,
+    offered: &[&str],
+    repaired: &mut std::collections::HashSet<String>,
+) {
+    if let Some(repair) = repair_tool_name(name, offered)
+        .filter(|repair| repair.tier != RepairTier::Exact && repair.name != *name)
+    {
+        tracing::debug!(original = %name, repaired = %repair.name, tier = ?repair.tier, "tool name auto-repaired");
+        repaired.insert(id.to_owned());
+        *name = repair.name;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

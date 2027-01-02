@@ -1138,6 +1138,32 @@
     "chat.panel.agent_running": {},
     "chat.panel.agent_timed_out": {},
     "chat.panel.ai_connected": {},
+    "chat.panel.answer_back": {},
+    "chat.panel.answer_continue": {},
+    "chat.panel.answer_factor": {},
+    "chat.panel.answer_missing": {},
+    "chat.panel.answer_next": {},
+    "chat.panel.answer_no_sheet": {},
+    "chat.panel.answer_offline": {},
+    "chat.panel.answer_offline_partial": {},
+    "chat.panel.answer_open_latest": {},
+    "chat.panel.answer_previous": {},
+    "chat.panel.answer_rows": {
+      "end": "string",
+      "start": "string",
+      "total": "string"
+    },
+    "chat.panel.answer_save_new": {},
+    "chat.panel.answer_saved_factor": {
+      "factor": "string"
+    },
+    "chat.panel.answer_sheet_title": {
+      "id": "string"
+    },
+    "chat.panel.answer_trial": {
+      "current": "string",
+      "original": "string"
+    },
     "chat.panel.appearance_appearance_commands_are_unavailable": {},
     "chat.panel.attach_files": {},
     "chat.panel.attachment_limit": {},
@@ -1321,11 +1347,15 @@
     "chat.panel.catalog_no_fields": {},
     "chat.panel.catalog_not_sent": {},
     "chat.panel.catalog_open": {},
+    "chat.panel.catalog_open_source": {},
+    "chat.panel.catalog_paragraph_limit": {},
     "chat.panel.catalog_query": {},
     "chat.panel.catalog_receipt": {},
     "chat.panel.catalog_refresh": {},
     "chat.panel.catalog_reload": {},
+    "chat.panel.catalog_replaced": {},
     "chat.panel.catalog_retry": {},
+    "chat.panel.catalog_return": {},
     "chat.panel.catalog_review": {
       "label": "string"
     },
@@ -1333,10 +1363,13 @@
     "chat.panel.catalog_save": {},
     "chat.panel.catalog_save_to": {},
     "chat.panel.catalog_save_unknown": {},
+    "chat.panel.catalog_select_range": {},
     "chat.panel.catalog_send_to": {},
     "chat.panel.catalog_send_unknown": {},
     "chat.panel.catalog_sending": {},
     "chat.panel.catalog_sent": {},
+    "chat.panel.catalog_source_changed": {},
+    "chat.panel.catalog_source_unavailable": {},
     "chat.panel.catalog_start": {},
     "chat.panel.catalog_symbol": {
       "symbol": "string"
@@ -1350,6 +1383,9 @@
     "chat.panel.catalog_version": {
       "id": "string",
       "revision": "string"
+    },
+    "chat.panel.chart_history_selection": {
+      "ranges": "string"
     },
     "chat.panel.chat_commands_choose_a_desktop_theme": {},
     "chat.panel.chat_commands_configure_font_or_theme": {},
@@ -1588,6 +1624,29 @@
     "chat.panel.edit_draft": {},
     "chat.panel.element_screenshot": {},
     "chat.panel.empty": {},
+    "chat.panel.evidence_after": {
+      "line": "string"
+    },
+    "chat.panel.evidence_before": {
+      "line": "string"
+    },
+    "chat.panel.evidence_changed": {},
+    "chat.panel.evidence_create_updated": {},
+    "chat.panel.evidence_exited": {
+      "code": "string"
+    },
+    "chat.panel.evidence_extend": {},
+    "chat.panel.evidence_failed": {},
+    "chat.panel.evidence_missing": {},
+    "chat.panel.evidence_missing_exit": {},
+    "chat.panel.evidence_not_run": {},
+    "chat.panel.evidence_separate": {},
+    "chat.panel.evidence_signal": {
+      "signal": "string"
+    },
+    "chat.panel.evidence_timeout": {},
+    "chat.panel.evidence_truncated": {},
+    "chat.panel.evidence_unsupported": {},
     "chat.panel.explored_calls": {
       "count": "integer"
     },
@@ -1600,6 +1659,10 @@
     "chat.panel.fallbacklabels_invalid_output": {},
     "chat.panel.fallbacklabels_timeout": {},
     "chat.panel.fallbacklabels_unavailable": {},
+    "chat.panel.feedback_paragraph": {
+      "number": "string"
+    },
+    "chat.panel.feedback_simulation": {},
     "chat.panel.files": {},
     "chat.panel.find_conversation": {},
     "chat.panel.fixed_mode": {
@@ -1691,6 +1754,10 @@
     "chat.panel.no_tasks": {},
     "chat.panel.notes_exec_tier": {},
     "chat.panel.notes_mode": {},
+    "chat.panel.numbered_reference": {
+      "index": "string",
+      "name": "string"
+    },
     "chat.panel.office_editor_cannot_read_sheet": {},
     "chat.panel.office_editor_correct_or_remove_the_rejected_edit": {},
     "chat.panel.office_editor_from_sheet": {},
@@ -1705,6 +1772,9 @@
     "chat.panel.open_failed": {},
     "chat.panel.open_file_tray": {},
     "chat.panel.open_files": {},
+    "chat.panel.paragraph_history_selection": {
+      "ranges": "string"
+    },
     "chat.panel.pending": {},
     "chat.panel.pin": {},
     "chat.panel.pin_failed": {},
@@ -1774,6 +1844,9 @@
     },
     "chat.panel.replay_busy": {},
     "chat.panel.replying": {},
+    "chat.panel.research_history_selection": {
+      "ranges": "string"
+    },
     "chat.panel.research_pane_add_question": {},
     "chat.panel.research_pane_add_source": {},
     "chat.panel.research_pane_affects": {},
@@ -1840,6 +1913,7 @@
     "chat.panel.research_pane_research_unavailable": {},
     "chat.panel.research_pane_restore_source": {},
     "chat.panel.research_pane_resume_research": {},
+    "chat.panel.research_pane_return_evidence": {},
     "chat.panel.research_pane_revision": {},
     "chat.panel.research_pane_running": {},
     "chat.panel.research_pane_save_query": {},
@@ -1851,6 +1925,10 @@
     "chat.panel.research_pane_sources": {},
     "chat.panel.research_pane_stop_research": {},
     "chat.panel.research_pane_stopped": {},
+    "chat.panel.research_selection": {
+      "ordinal": "string",
+      "revision": "string"
+    },
     "chat.panel.reset_font": {},
     "chat.panel.reset_theme": {},
     "chat.panel.restore_failed_draft": {},
@@ -1860,7 +1938,142 @@
     "chat.panel.retry_history": {},
     "chat.panel.retry_older": {},
     "chat.panel.retry_prompt": {},
+    "chat.panel.return_numbered_paragraph": {
+      "number": "string"
+    },
+    "chat.panel.return_paragraph": {},
     "chat.panel.return_to_saved_draft": {},
+    "chat.panel.review_add_annotation": {},
+    "chat.panel.review_adopt": {},
+    "chat.panel.review_annotate": {
+      "id": "string"
+    },
+    "chat.panel.review_annotation": {},
+    "chat.panel.review_appearance": {
+      "origin": "string"
+    },
+    "chat.panel.review_apply_unknown": {},
+    "chat.panel.review_back": {},
+    "chat.panel.review_behavior": {
+      "origin": "string"
+    },
+    "chat.panel.review_cancel_composition": {},
+    "chat.panel.review_cancel_rule": {},
+    "chat.panel.review_canvas": {
+      "id": "string",
+      "revision": "string"
+    },
+    "chat.panel.review_choose": {},
+    "chat.panel.review_choose_input": {
+      "id": "string"
+    },
+    "chat.panel.review_choose_result": {
+      "id": "string"
+    },
+    "chat.panel.review_combined": {},
+    "chat.panel.review_combined_readonly": {},
+    "chat.panel.review_compare": {},
+    "chat.panel.review_compose": {},
+    "chat.panel.review_compose_help": {},
+    "chat.panel.review_configure": {},
+    "chat.panel.review_conflict": {},
+    "chat.panel.review_create": {},
+    "chat.panel.review_directory": {},
+    "chat.panel.review_discard": {},
+    "chat.panel.review_do_adopt": {},
+    "chat.panel.review_do_discard": {},
+    "chat.panel.review_do_keep": {},
+    "chat.panel.review_draft": {
+      "number": "string",
+      "revision": "string",
+      "title": "string"
+    },
+    "chat.panel.review_element": {
+      "id": "string"
+    },
+    "chat.panel.review_empty": {},
+    "chat.panel.review_error": {},
+    "chat.panel.review_filter": {},
+    "chat.panel.review_filter_action": {},
+    "chat.panel.review_hide": {},
+    "chat.panel.review_history": {},
+    "chat.panel.review_input": {
+      "id": "string"
+    },
+    "chat.panel.review_keep": {},
+    "chat.panel.review_latest": {},
+    "chat.panel.review_loading": {},
+    "chat.panel.review_next_elements": {},
+    "chat.panel.review_next_shapes": {},
+    "chat.panel.review_notes": {},
+    "chat.panel.review_open": {
+      "number": "string",
+      "revision": "string"
+    },
+    "chat.panel.review_option": {
+      "number": "string"
+    },
+    "chat.panel.review_option_version": {
+      "revision": "string",
+      "title": "string"
+    },
+    "chat.panel.review_pending": {},
+    "chat.panel.review_position": {
+      "origin": "string"
+    },
+    "chat.panel.review_preview": {},
+    "chat.panel.review_previous_elements": {},
+    "chat.panel.review_previous_shapes": {},
+    "chat.panel.review_read": {},
+    "chat.panel.review_remove_rule": {},
+    "chat.panel.review_result": {
+      "id": "string"
+    },
+    "chat.panel.review_results": {
+      "total": "string"
+    },
+    "chat.panel.review_retry": {},
+    "chat.panel.review_rule_help": {},
+    "chat.panel.review_rule_hidden": {},
+    "chat.panel.review_rule_unavailable": {},
+    "chat.panel.review_save_composition": {},
+    "chat.panel.review_save_rule": {},
+    "chat.panel.review_selected_draft": {
+      "number": "string",
+      "order": "string",
+      "revision": "string",
+      "title": "string"
+    },
+    "chat.panel.review_selected_input": {
+      "id": "string"
+    },
+    "chat.panel.review_selected_result": {
+      "id": "string"
+    },
+    "chat.panel.review_shape_position": {
+      "id": "string",
+      "x": "string",
+      "y": "string"
+    },
+    "chat.panel.review_shape_text": {
+      "id": "string",
+      "text": "string"
+    },
+    "chat.panel.review_shapes": {},
+    "chat.panel.review_show": {},
+    "chat.panel.review_toggle": {},
+    "chat.panel.review_unknown": {},
+    "chat.panel.review_use_appearance": {
+      "id": "string"
+    },
+    "chat.panel.review_use_behavior": {},
+    "chat.panel.review_use_layout": {
+      "id": "string"
+    },
+    "chat.panel.review_version": {},
+    "chat.panel.review_viewing": {
+      "revision": "string"
+    },
     "chat.panel.run_add_1_round_and_1_dispatch": {},
     "chat.panel.run_answer": {},
     "chat.panel.run_answer_declined_check_the_question_and_try": {},
@@ -1996,6 +2209,10 @@
     "chat.panel.sheet_editor_unsaved": {},
     "chat.panel.sheet_editor_version_changed_refresh_before_exporting": {},
     "chat.panel.sheet_editor_weekly_report": {},
+    "chat.panel.sheet_history_selection": {
+      "cells": "string",
+      "ranges": "string"
+    },
     "chat.panel.sheet_version": {
       "revision": "string",
       "status": "string"
@@ -2122,6 +2339,7 @@
     "chat.panel.trade_clipboard": {
       "error": "string"
     },
+    "chat.panel.trade_closes": {},
     "chat.panel.trade_confirm": {},
     "chat.panel.trade_conflict": {},
     "chat.panel.trade_crosshair": {},
@@ -2156,6 +2374,11 @@
     "chat.panel.trade_limit_value": {
       "limit": "string"
     },
+    "chat.panel.trade_loss": {
+      "count": "string",
+      "loss": "string"
+    },
+    "chat.panel.trade_loss_basis": {},
     "chat.panel.trade_market": {},
     "chat.panel.trade_market_toggle": {},
     "chat.panel.trade_market_value": {
@@ -2172,6 +2395,7 @@
     "chat.panel.trade_pending": {
       "id": "string"
     },
+    "chat.panel.trade_pick_range": {},
     "chat.panel.trade_play": {},
     "chat.panel.trade_playback_failure": {
       "error": "string"
@@ -2183,6 +2407,7 @@
       "total": "string"
     },
     "chat.panel.trade_positions": {},
+    "chat.panel.trade_positive": {},
     "chat.panel.trade_precision": {},
     "chat.panel.trade_prefill": {},
     "chat.panel.trade_progress": {
@@ -2191,26 +2416,41 @@
       "time": "string"
     },
     "chat.panel.trade_quantity": {},
+    "chat.panel.trade_range": {},
     "chat.panel.trade_read_only": {},
     "chat.panel.trade_receipt_pending": {},
     "chat.panel.trade_records": {},
     "chat.panel.trade_retry": {},
     "chat.panel.trade_review": {},
+    "chat.panel.trade_risk_failed": {},
     "chat.panel.trade_sell": {},
     "chat.panel.trade_sell_toggle": {},
     "chat.panel.trade_series": {},
+    "chat.panel.trade_sim_quantity": {},
     "chat.panel.trade_source": {},
     "chat.panel.trade_step": {},
     "chat.panel.trade_title": {},
+    "chat.panel.trade_trim_end": {},
+    "chat.panel.trade_trim_start": {},
     "chat.panel.trade_version": {
       "cursor": "string",
       "source": "string",
       "version": "string"
     },
+    "chat.panel.trade_visible": {},
     "chat.panel.trade_waiting": {},
     "chat.panel.trade_zoom_in": {},
     "chat.panel.trade_zoom_out": {},
     "chat.panel.tray": {},
+    "chat.panel.trend_blank": {},
+    "chat.panel.trend_empty": {},
+    "chat.panel.trend_hint": {},
+    "chat.panel.trend_invalid": {},
+    "chat.panel.trend_limit": {},
+    "chat.panel.trend_number": {},
+    "chat.panel.trend_pending": {},
+    "chat.panel.trend_range": {},
+    "chat.panel.trend_update": {},
     "chat.panel.turn_preview_limit": {},
     "chat.panel.unconfirmed_turns": {},
     "chat.panel.use_default_mode": {},
@@ -3860,6 +4100,7 @@
     "notifications.resume_study": {},
     "notifications.resume_unanswered_crash": {},
     "notifications.resume_unanswered_old": {},
+    "notifications.resume_workspace_feedback": {},
     "notifications.router_help": {},
     "notifications.run_stopped": {},
     "notifications.stop_failed": {},
@@ -6308,7 +6549,37 @@
     "web.settings_section": {},
     "web.turn_id": {},
     "web.user_disconnect": {},
+    "workbench.application.empty": {},
+    "workbench.application.error": {},
+    "workbench.application.history": {},
+    "workbench.application.missing": {},
+    "workbench.application.more": {},
+    "workbench.application.name": {
+      "id": "string"
+    },
+    "workbench.application.no_history": {},
+    "workbench.application.older": {},
+    "workbench.application.open": {
+      "id": "string"
+    },
+    "workbench.application.readonly": {},
+    "workbench.application.remote": {},
+    "workbench.application.result": {
+      "revision": "string"
+    },
+    "workbench.application.title": {},
+    "workbench.application.unavailable": {},
+    "workbench.application.version": {
+      "revision": "string"
+    },
+    "workbench.application.view": {
+      "revision": "string"
+    },
     "workbench.panel.activity": {},
+    "workbench.panel.application_tab": {
+      "id": "string",
+      "revision": "string"
+    },
     "workbench.panel.approvals": {},
     "workbench.panel.attach": {},
     "workbench.panel.attach_a_screenshot_of_the_current_page_to_this_conversation": {},
@@ -6316,6 +6587,7 @@
       "filename": "string"
     },
     "workbench.panel.back": {},
+    "workbench.panel.back_to_applications": {},
     "workbench.panel.back_to_chat": {},
     "workbench.panel.back_to_conversation": {},
     "workbench.panel.back_to_files": {},
@@ -6446,6 +6718,8 @@
       "original": "string"
     },
     "workbench.panel.retry": {},
+    "workbench.panel.review_code": {},
+    "workbench.panel.review_notes": {},
     "workbench.panel.save": {},
     "workbench.panel.save_as": {},
     "workbench.panel.save_as_filename": {
@@ -6456,7 +6730,9 @@
       "filename": "string"
     },
     "workbench.panel.search_workspace": {},
+    "workbench.panel.selection_separate": {},
     "workbench.panel.selection_unavailable": {},
+    "workbench.panel.selection_unsupported": {},
     "workbench.panel.sheet_reference": {
       "cell": "string",
       "id": "string",

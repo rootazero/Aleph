@@ -72,6 +72,14 @@ pub fn promote_plain_text_tool_calls(
     text: &str,
     allowed_names: &HashSet<&str>,
 ) -> Option<Promotion> {
+    promote_with_repairs(text, allowed_names).map(|(promotion, _)| promotion)
+}
+
+/// Preserve the original spelling decision until the harness assigns call IDs.
+pub(crate) fn promote_with_repairs(
+    text: &str,
+    allowed_names: &HashSet<&str>,
+) -> Option<(Promotion, Vec<usize>)> {
     if text.is_empty() {
         return None;
     }
@@ -93,18 +101,25 @@ pub fn promote_plain_text_tool_calls(
 
     // Resolve every name up front. Any miss aborts the whole promotion.
     let mut calls = Vec::with_capacity(matches.len());
+    let mut repaired = Vec::new();
     for m in matches {
-        let resolved = resolve_name(&m.call.name, &offered)?;
+        let resolved = resolve_name(m.call.name.trim(), &offered)?;
+        if resolved != m.call.name {
+            repaired.push(calls.len());
+        }
         calls.push(PromotedToolCall {
             name: resolved,
             arguments: m.call.arguments,
         });
     }
 
-    Some(Promotion {
-        calls,
-        residual_text,
-    })
+    Some((
+        Promotion {
+            calls,
+            residual_text,
+        },
+        repaired,
+    ))
 }
 
 /// Resolve a model-emitted tool name to an offered one. Delegates to the unified
@@ -306,7 +321,7 @@ pub(crate) fn visible_tool_text(text: &str) -> std::borrow::Cow<'_, str> {
             // Its apparent prose suffix is untrusted too.
             let suffix = &payload[end + close.len()..];
             let next_open = next_markup(suffix).map_or(suffix.len(), |(at, _)| at);
-            if crate::tools::protected_input::is_protected(&call.name, &call.arguments)
+            if crate::tools::protected_input::is_protected(call.name.trim(), &call.arguments)
                 || call.arguments.get("record").is_some()
                 || call.arguments.get("stdin_profile").is_some()
                 || find_ci(&suffix[..next_open], FUNCTION_CLOSE, 0).is_some()
@@ -356,9 +371,8 @@ fn parse_json_tool_call(body: &str) -> Option<PromotedToolCall> {
         .get("name")
         .or_else(|| obj.get("tool"))
         .and_then(Value::as_str)?
-        .trim()
         .to_string();
-    if name.is_empty() {
+    if name.trim().is_empty() {
         return None;
     }
     let arguments = obj
@@ -411,8 +425,7 @@ fn extract_function_xml(text: &str) -> Option<Vec<Match>> {
 
 fn parse_function(payload: &str) -> Option<PromotedToolCall> {
     let (name, mut inner) = payload.split_once('>')?;
-    let name = name.trim();
-    if name.is_empty() || name.contains('<') {
+    if name.trim().is_empty() || name.contains('<') {
         return None;
     }
     let mut arguments = Map::new();

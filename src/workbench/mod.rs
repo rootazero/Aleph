@@ -1,5 +1,8 @@
 //! Core-owned workbench documents. Callers supply the current authorized scope.
+pub mod application;
 pub mod catalog;
+mod catalog_access;
+pub mod composition;
 pub(crate) mod formats;
 mod formula;
 mod office;
@@ -10,8 +13,11 @@ mod tests;
 pub mod trade;
 
 use aleph_protocol::workbench::{ExportReceipt, OfficeFormat, Receipt, Revision};
+pub(crate) use catalog_access::CatalogAccess;
 use std::collections::HashSet;
+pub(crate) use store::application::{ApplicationChange, ApplicationView, SummaryQuery};
 pub use store::Store;
+pub(crate) use store::{answer, evidence, SourceAccess};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Action {
@@ -28,16 +34,25 @@ pub struct Access {
     pub(crate) actions: HashSet<Action>,
 }
 
+#[derive(Debug, serde::Serialize)]
+#[serde(transparent)]
+pub struct Written {
+    pub(crate) receipt: Receipt,
+    #[serde(skip)]
+    pub(crate) catalog_version: Option<u32>,
+}
+
 #[derive(Debug)]
 pub enum Commit {
-    Written(Receipt),
+    Written(Written),
     Replay(Receipt),
 }
 
 impl Commit {
     pub(crate) fn receipt(self) -> Receipt {
         match self {
-            Self::Written(r) | Self::Replay(r) => r,
+            Self::Written(written) => written.receipt,
+            Self::Replay(r) => r,
         }
     }
 }
@@ -70,13 +85,15 @@ pub enum WorkbenchError {
     Encoding(#[from] serde_json::Error),
 }
 
-use aleph_protocol::workbench::{Document, Edit, ResourceKey};
+use aleph_protocol::workbench::{application::AppBundle, Document, Edit, ResourceKey};
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     List {
         session: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_catalog: bool,
     },
     Get {
         key: ResourceKey,
@@ -100,6 +117,16 @@ pub enum Command {
     Apply {
         edit: Edit,
     },
+    PublishApplication {
+        #[serde(
+            deserialize_with = "aleph_protocol::workbench::application::deserialize_application_key"
+        )]
+        #[schemars(schema_with = "aleph_protocol::workbench::application::application_key_schema")]
+        key: ResourceKey,
+        base_revision: Revision,
+        request_id: String,
+        bundle: AppBundle,
+    },
     Receipt {
         key: ResourceKey,
         request_id: String,
@@ -109,9 +136,10 @@ pub enum Command {
 impl Command {
     pub(crate) fn session(&self) -> &str {
         match self {
-            Self::List { session } => session,
+            Self::List { session, .. } => session,
             Self::Import { key, .. }
             | Self::Export { key, .. }
+            | Self::PublishApplication { key, .. }
             | Self::Get { key }
             | Self::Receipt { key, .. } => &key.session,
             Self::Create { document, .. } => &document.key.session,
@@ -126,11 +154,11 @@ pub(crate) enum Reply {
     Keys(Vec<ResourceKey>),
     Document(Document),
     Receipt(Option<Receipt>),
-    Written(Receipt),
+    Written(Written),
     Exported(ExportReceipt),
 }
 impl Reply {
-    pub(crate) fn changed(&self) -> Option<&Receipt> {
+    pub(crate) fn changed(&self) -> Option<&Written> {
         if let Self::Written(r) = self {
             Some(r)
         } else {
@@ -176,7 +204,8 @@ impl<G, F: Fn() -> Result<G, WorkbenchError>> DocumentCall<'_, F> {
         } = self;
         store.retry_deletion(&access.session, instance)?;
         let commit = match command {
-            Command::List { session } if session == access.session => {
+            Command::PublishApplication { .. } => return Err(WorkbenchError::Denied),
+            Command::List { session, .. } if session == access.session => {
                 let _authority = current()?;
                 return store.list(&access).map(Reply::Keys);
             }

@@ -69,3 +69,26 @@ fn count_tool_calls(events: &[SessionEventRecord]) -> usize {
         .filter(|r| matches!(r.event, SessionEvent::ToolCallRequested { .. }))
         .count()
 }
+
+impl AgentHarness {
+    pub(crate) async fn act(
+        &self,
+        session_id: &SessionId,
+        turn_id: crate::session::events::TurnId,
+        tool_calls: Vec<crate::providers::adapter::NativeToolCall>,
+        callback: &mut dyn HarnessCallback,
+        iteration: usize,
+        run_cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<usize, HarnessError> {
+        self.act_with_repairs(
+            session_id,
+            turn_id,
+            tool_calls,
+            Default::default(),
+            callback,
+            iteration,
+            run_cancel,
+        )
+        .await
+    }
+}

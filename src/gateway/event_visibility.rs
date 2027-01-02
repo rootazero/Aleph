@@ -583,7 +583,8 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         // whole answer: its `running` array is narrowed per connection by
         // [`EventVisibilityIndex::project_for`]. Gating the topic instead would
         // extinguish every member's OWN red dot; see the module doc.
-        crate::gateway::event_emitter::workbench::TOPIC
+        aleph_protocol::workbench::answer::CHAT_ANSWER_TOPIC
+        | crate::gateway::event_emitter::workbench::TOPIC
         | crate::gateway::event_emitter::research::TOPIC
         | aleph_protocol::plan::PLAN_CHANGED_TOPIC => match str_field(data,"session_key") {
             Some(k) if SessionKey::from_key_string(&k).is_some_and(|key|key.to_key_string()==k) => SessionIdentity::BySessionKey(k),
@@ -1208,6 +1209,7 @@ impl EventVisibilityIndex {
                     return false;
                 };
                 if topic == crate::gateway::event_emitter::research::TOPIC
+                    || topic == aleph_protocol::workbench::answer::CHAT_ANSWER_TOPIC
                     || topic == crate::gateway::event_emitter::workbench::TOPIC
                 {
                     let Some(key) = SessionKey::from_key_string(&session_key) else {
@@ -1217,7 +1219,9 @@ impl EventVisibilityIndex {
                         && !caller.trim().is_empty()
                         && !key.is_tool_operation()
                         && matches!(store.get_metadata(&key).await, Ok(Some(meta))
-                            if crate::gateway::visibility::effective_owner(&meta) == caller
+                            if (topic != aleph_protocol::workbench::answer::CHAT_ANSWER_TOPIC
+                                    || (meta.key == session_key && !matches!(meta.state, Some(crate::gateway::session_manager::SessionState::Stopped))))
+                                && crate::gateway::visibility::effective_owner(&meta) == caller
                                 && crate::gateway::visibility::session_visible_to(&meta, caller));
                 }
                 if topic == aleph_protocol::plan::PLAN_CHANGED_TOPIC {

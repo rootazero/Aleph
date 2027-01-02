@@ -2,7 +2,6 @@
 import argparse
 import asyncio
 import json
-from functools import partial
 from pathlib import Path
 
 import research_dual as research
@@ -80,9 +79,8 @@ def run(server, out):
                 return ''
         return 'fixture answer'
 
-    install = partial(research.gateway.install, tool_turn=model.tool_turn)
-    with patch.object(research.gateway, 'install', install), patch.dict(dual.ROUTES, routes), \
-            dual.desktop_core(server, out, reply) as (rpc, *_):
+    with patch.dict(dual.ROUTES, routes), \
+            dual.desktop_core(server, out, reply, tool_turn=model.tool_turn) as (rpc, *_):
         asyncio.run(replay(rpc))
     assert contexts == [(turn[0], chain[i - 1][0] if i else None)
                         for chain in CHAINS for i, turn in enumerate(chain)], contexts

@@ -543,6 +543,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-nsh-platform"
+version = "0.1.0"
+dependencies = [
+ "nsh-platform-linux",
+ "nsh-platform-windows",
+]
+
+[[package]]
 name = "aleph-nsh-shell"
 version = "0.1.0"
 dependencies = [
@@ -550,6 +558,7 @@ dependencies = [
  "aleph-desktop",
  "aleph-desktop-host",
  "aleph-i18n",
+ "aleph-nsh-platform",
  "aleph-panel-ui",
  "aleph-protocol",
  "base64 0.23.1",
@@ -561,9 +570,7 @@ dependencies = [
  "nsh-base",
  "nsh-core",
  "nsh-engine",
- "nsh-platform-linux",
  "nsh-platform-macos",
- "nsh-platform-windows",
  "nsh-updater",
  "objc2",
  "objc2-avf-audio",

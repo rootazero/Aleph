@@ -19,7 +19,9 @@ from auto_mode_gateway import desktop_profile, desktop_rpc, native_endpoint, sta
 from gateway_network_access import SET, assert_state, edit, fixture_env, status, tcp_listeners
 from gateway_network_live import wait_state
 from model_usage_gateway import Refused, paired_web_rpc, paired_web_session
+from workbench import research_feedback
 from workbench.acceptance import complete_matrix, resource_matrix
+from workbench.applications import PublicationCheck
 from workbench.production_clients import BASELINE, PRE_SHEET, build_client, expected_views, verify_clients
 from websockets.exceptions import ConnectionClosed
 
@@ -47,14 +49,19 @@ def toggle(binary, home, pid, port, ipc, enabled):
     return record['pid']
 
 
-def history(call, key, markers):
+def history(call, key, markers, *, check=None):
+    wait = .25 if check else .1
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         view = call('chat.history', {'session_key': key})
+        if check:
+            check(view)
         messages = [m['content'] for m in view['messages'] if m['role'] == 'user']
         if not view['active_run'] and not view['pending'] and messages == markers:
             return
-        time.sleep(.1)
+        time.sleep(wait)
+        if check:
+            wait = min(2, wait * 2)
     raise AssertionError('Unexpected shared session history')
 
 
@@ -1121,6 +1128,50 @@ def verify_trade_mode(calls, run, connect, session):
     run['assertions'].extend(['trade_catalog', 'trade_reopen_reset', 'no_implicit_resource', 'no_order_or_playback'])
 
 
+def verify_research_feedback(binary, output, receipt):
+    captured = []
+
+    def answer(body):
+        captured.append(json.dumps(body, ensure_ascii=False))
+        return 'Plain Markdown **fixture**'
+
+    features = ['live_events', 'chat_transcript', 'workspace_v1', 'workspace_trade_v1',
+                'workspace_sheet_v1', 'workspace_catalog_v1', 'workspace_catalog_v2']
+    selection = 'workspace_selection_v4'
+    with (tempfile.TemporaryDirectory(dir=output) as logs,
+          desktop_profile(Path(logs), answer, web=True, tool_turn=lambda messages, tools: None) as (home, port),
+          tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime):
+        config = home / 'config.toml'
+        config.write_text(config.read_text().replace('network_enabled = true', 'network_enabled = false') +
+                          '\n[tools]\ncore = ["workspace_document"]\n')
+        env = fixture_env(home)
+        with start_desktop(binary, home, Path(logs), name='research-feedback', tmpdir=runtime) as (control, process):
+            endpoint = native_endpoint(binary, home, process)
+            toggle(binary, home, process.pid, port, control, True)
+            for origin in ('ipc', 'web'):
+                if origin == 'web':
+                    # Keep the two directions in separate rate-limit windows.
+                    time.sleep(research_feedback.WINDOW_GAP)
+                step = dict(origin=origin)
+                receipt['runs'].append(step)
+                with ExitStack() as stack:
+                    hosts = []
+                    for i in range(4):
+                        modern = i < 2
+                        opts = dict(features=features + ([selection] if modern else []))
+                        client = (desktop_rpc(endpoint, **opts) if i % 2 == 0 else
+                                  paired_web_rpc(binary, home.parent, env, home, port, 'u-owner', **opts))
+                        host = stack.enter_context(client)
+                        hosts.append(host)
+                        got = set(host.hello['features'])
+                        assert set(features) <= got and (selection in got) == modern
+                        assert host.hello['connection_id'] and host.hello['subject']
+                    assert len({host.hello['connection_id'] for host in hosts}) == 4
+                    assert len({host.hello['subject'] for host in hosts}) == 1
+                    research_feedback.exercise(history, home, hosts, step, captured)
+        assert process.returncode == 0
+
+
 def verify_research(binary, output, receipt):
     import asyncio
     import research_dual as research
@@ -1571,13 +1622,19 @@ class ToolRace:
         if self.marker not in str(messages):
             return
         if self.ready.is_set():
-            for message in messages:
-                for part in message.get('content', []):
-                    if isinstance(part, dict) and part.get('type') == 'tool_result':
-                        self.result = part
+            self.collect_results(messages)
             return
         self.tools = sorted(tools)
         self.ready.set()
+        return self.tool_call()
+
+    def collect_results(self, messages):
+        for message in messages:
+            for part in message.get('content', []):
+                if isinstance(part, dict) and part.get('type') == 'tool_result':
+                    self.result = part
+
+    def tool_call(self):
         return 'sheet_' + self.marker, 'workspace_document', {'action': 'apply', 'edit': self.edit}
 
 
@@ -1905,6 +1962,132 @@ def resources(binary, output, receipt):
                 run['cleanup_retried'] = True
                 toggle(binary, home, process.pid, port, control, False)
                 run['deleted'] = True
+
+
+class PublicationTurn(ToolRace):
+    @property
+    def call_id(self):
+        return 'qa_' + self.marker
+
+    def tool_call(self):
+        return self.call_id, 'workspace_document', self.edit
+
+    def collect_results(self, messages):
+        matches = [part for message in messages for part in message.get('content', [])
+                   if isinstance(part, dict) and part.get('type') == 'tool_result'
+                   and part.get('tool_use_id') == self.call_id]
+        self.result = matches[0] if len(matches) == 1 else None
+
+
+def drain_applications(hosts, events, check, run_id, call_id):
+    # Both transports dispatch buffered events while awaiting a reply. Each RPC has a deadline.
+    for _ in range(2):
+        time.sleep(.25)
+        for host in hosts:
+            check.public(host('chat.history', dict(session_key=check.key['session'])))
+    for i, frames in enumerate(events):
+        check.events(frames, run_id, i < 2, call_id)
+
+
+def applications(binary, output, receipt):
+    run = dict(scope='publication and read-only fallback only', peers=[], steps=[])
+    receipt['runs'].append(run)
+    current = None
+
+    def tool_turn(messages, tools):
+        if current:
+            return current(messages, tools)
+
+    features = ['workspace_v1', 'workspace_catalog_v1', 'workspace_catalog_v2', 'live_events', 'chat_transcript']
+    app = 'workspace_apps_v1'
+    hosts = []
+    events = [[] for _ in range(4)]
+    with (tempfile.TemporaryDirectory(dir=output) as logs,
+          desktop_profile(Path(logs), lambda _: 'Application check complete', web=True,
+                          tool_turn=tool_turn) as (home, port),
+          tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime):
+        config = home / 'config.toml'
+        config.write_text(config.read_text().replace('network_enabled = true', 'network_enabled = false') +
+                          '\n[tools]\ncore = ["workspace_document"]\n')
+        env = fixture_env(home)
+        with (start_desktop(binary, home, Path(logs), name='applications', tmpdir=runtime) as (control, process),
+              ExitStack() as stack):
+            endpoint = native_endpoint(binary, home, process)
+            pid = toggle(binary, home, process.pid, port, control, True)
+            for i, frames in enumerate(events):
+                modern = i < 2
+                side = ('desktop_ipc', 'gateway:network')[i % 2]
+                opts = dict(features=features + ([app] if modern else []), observe_event=frames.append)
+                client = (desktop_rpc(endpoint, **opts) if i % 2 == 0 else
+                          paired_web_rpc(binary, home.parent, env, home, port, 'u-owner', **opts))
+                host = stack.enter_context(client)
+                hosts.append(host)
+                hello = host.hello
+                assert hello['connection_id'] and hello['subject']
+                assert set(features) <= set(hello['features']) and (app in hello['features']) == modern
+                run['peers'].append(dict(channel=side, server_id=pid, connection_id=hello['connection_id'],
+                                         subject=hello['subject'], negotiated=modern))
+            assert len({peer['connection_id'] for peer in run['peers']}) == 4
+            assert len({peer['subject'] for peer in run['peers']}) == 1
+            prompts = [str(uuid4())]
+            room = hosts[0]('chat.send', dict(message=prompts[0], mode='work'))['session_key']
+            key = dict(session=room, kind='application', id='strategy')
+            history(hosts[1], room, prompts)
+            listing = dict(session=room, presentation='editor')
+            pages = [host('workbench.list', listing) for host in hosts]
+            instance = pages[0]['session_instance']
+            assert instance
+            check = PublicationCheck(key, instance)
+            for page in pages:
+                check.directory(page)
+            [path] = home.rglob('workbench.db')
+            assert path.resolve().is_relative_to(home.resolve())
+            db = stack.enter_context(closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)))
+
+            def publish(index, command, outcome):
+                nonlocal current
+                step = dict(peer=index, expected=outcome, passed=False)
+                run['steps'].append(step)
+                current = PublicationTurn(command)
+                prompts.append(current.marker)
+                sent = hosts[index]('chat.send', dict(message=current.marker, session_key=room, mode='work'))
+                assert sent['session_key'] == room and sent['run_id']
+                history(hosts[1 - index % 2], room, prompts, check=check.public)
+                assert current.ready.is_set() and 'workspace_document' in current.tools and current.result
+                check.result(command, current.result, outcome)
+                call_id = current.call_id
+                current = None
+                if outcome == 'write':
+                    check.writes.append(command)
+                check.database(db)
+                replay = hosts[0]('trace.get', dict(task_id=sent['run_id']))
+                check.public(replay)
+                check.trace([row['event'] for row in replay['traces']], call_id)
+                for i, host in enumerate(hosts):
+                    check.directory(host('workbench.list', listing))
+                    if i < 2:
+                        summary = host('workbench.application', dict(action='versions', session=room,
+                                                                     instance=instance, key=key))
+                        check.summary(summary, ('runtime_unavailable', 'remote_read_only')[i])
+                        check.public(host('trace.by_runs', dict(session_key=room, run_ids=[sent['run_id']],
+                                                                thoughts_only=True)))
+                    view = host('chat.history', dict(session_key=room))
+                    check.public(view)
+                    assert [m['content'] for m in view['messages'] if m['role'] == 'user'] == prompts
+                    check.events(events[i], sent['run_id'], i < 2, call_id)
+                if outcome == 'conflict':
+                    drain_applications(hosts, events, check, sent['run_id'], call_id)
+                step.update(passed=True, versions=len(check.writes))
+
+            first = check.command(0)
+            publish(0, first, 'write')
+            publish(1, first, 'replay')
+            publish(2, check.command(1), 'denied')
+            time.sleep(62)  # Keep both batches within the default request budget.
+            publish(3, check.command(1), 'denied')
+            publish(1, check.command(1), 'write')
+            publish(0, check.command(0), 'conflict')
+        assert process.returncode == 0
 
 
 def catalog(binary, output, receipt):
@@ -2432,7 +2615,7 @@ def ledger(binary, output, receipt):
 
 
 ALL_CASES = ('baseline', 'negotiation', 'legacy', 'resources', 'editing', 'design', 'sheet',
-             'report', 'export', 'ledger', 'trade-mode', 'trade', 'catalog')
+             'report', 'export', 'ledger', 'trade-mode', 'trade', 'catalog', 'applications', 'research-feedback')
 
 
 def verify_panel_operations(case, output, receipt):
@@ -2499,6 +2682,10 @@ def run_case(case, binary, output, commit):
                 raise ExceptionGroup('Workbench cases failed', failures)
             if not receipt['complete']:
                 raise AssertionError('Resource acceptance incomplete; see matrix in result.json')
+        elif case == 'research-feedback':
+            verify_research_feedback(binary, output, receipt)
+        elif case == 'applications':
+            applications(binary, output, receipt)
         elif case == 'catalog':
             catalog(binary, output, receipt)
         elif case == 'ledger':
@@ -2523,6 +2710,10 @@ def run_case(case, binary, output, commit):
         receipt['passed'] = True
         return receipt
     except Exception as error:
+        if case == 'research-feedback':
+            summary = research_feedback.failure_summary(error, receipt)
+            receipt.update(summary)
+            raise RuntimeError(summary) from None
         receipt['error'] = type(error).__name__
         raise
     finally:

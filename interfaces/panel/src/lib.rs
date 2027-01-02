@@ -29,6 +29,7 @@ use shared_ui_logic::prefs::{self, Binding, PanelPrefs, PrefsRepair};
 use shared_ui_logic::transcript::chat_panel::ChatState;
 
 mod canvas;
+mod design_review;
 mod module_source;
 mod pairing_qr;
 mod terminal;
@@ -46,6 +47,7 @@ fn native(registry: &mut Registry) {
     registry.class::<MarkdownChunks>();
     registry.class::<BrowserCaptureVad>();
     registry.class::<CanvasModel>();
+    registry.class::<design_review::DesignReviewModel>();
     registry.class::<TerminalModel>();
     registry.class::<ViewerModel>();
     registry.class::<AlertModel>();
@@ -194,6 +196,11 @@ impl ChatModel {
         self.state.accept(event)
     }
 
+    /// Drops unconfirmed answer controls when history could not be reconciled.
+    pub fn discard_sealed_answers(&mut self) -> JsonValue {
+        self.state.discard_sealed_answers()
+    }
+
     /// Marks the live suffix incomplete when the host reports an interruption.
     pub fn interrupt(&mut self) -> JsonValue {
         self.state.interrupt()
@@ -202,6 +209,16 @@ impl ChatModel {
     /// Allows composing after an interrupted run without claiming it completed.
     pub fn resume_composing(&mut self) -> JsonValue {
         self.state.resume_composing()
+    }
+
+    /// Binds cached evidence to the catalog grant before merging a history page.
+    pub fn bind_review_grant(&mut self, grant: String) {
+        self.state.bind_review_grant(grant);
+    }
+
+    /// Binds cached selection notes to the shell grant before merging a history page.
+    pub fn bind_feedback_grant(&mut self, grant: String) {
+        self.state.bind_feedback_grant(grant);
     }
 
     /// Returns the visible snapshot after reconciling committed history.
@@ -281,49 +298,74 @@ impl ChatModel {
 
     /// Paintable rows for the layout selected by the host.
     pub fn diff_view(&self, key: String, expanded: bool, split: bool) -> JsonValue {
-        use shared_ui_logic::transcript::{diff_rows, split_diff_rows, stats_label, DiffView};
-        let changes: Vec<_> = self
-            .state
-            .diff_body(&key)
-            .unwrap_or_default()
-            .iter()
-            .map(|change| {
-                let label = stats_label(change);
-                let (lines, pairs, hidden, hidden_hunks) = if split {
-                    match split_diff_rows(change, expanded) {
-                        DiffView::Unavailable(_) => (json!([]), json!([]), 0, 0),
-                        DiffView::Rows(body) => (
-                            json!([]),
-                            json!(body.rows),
-                            body.hidden_rows,
-                            body.hidden_hunks,
-                        ),
-                    }
-                } else {
-                    match diff_rows(change, expanded) {
-                        DiffView::Unavailable(_) => (json!([]), json!([]), 0, 0),
-                        DiffView::Rows(body) => (
-                            json!(body.rows),
-                            json!([]),
-                            body.hidden_rows,
-                            body.hidden_hunks,
-                        ),
-                    }
-                };
-                let (label, unavailable) = match change.unavailable {
-                    Some(_) if label.starts_with('+') => (
-                        label,
-                        Some("Diff unavailable: too large to show".to_owned()),
-                    ),
-                    Some(_) => (String::new(), Some(label)),
-                    None => (label, None),
-                };
-                json!({"path": change.path, "label": label, "unavailable": unavailable,
-                "lines": lines, "pairs": pairs, "hidden": hidden, "hiddenHunks": hidden_hunks})
-            })
-            .collect();
-        json!(changes)
+        project_diff(self.state.diff_body(&key).unwrap_or_default(), expanded, split)
     }
+
+    /// Render an authorized workbench snapshot independently of the active transcript.
+    pub fn evidence_diff(input: JsonValue, expanded: bool, split: bool) -> JsonValue {
+        let Ok(changes) = serde_json::from_value::<Vec<aleph_protocol::FileChange>>(input) else {
+            return json!([]);
+        };
+        let mut paths = std::collections::HashSet::new();
+        if changes.iter().any(|change| {
+            change.kind != aleph_protocol::FileChangeKind::Modified
+                || change.path.trim().is_empty()
+                || !paths.insert(&change.path)
+                || change.unavailable.is_some()
+                || change.hunk_line_count() == 0
+                || change.versions.is_none()
+        }) {
+            return json!([]);
+        }
+        project_diff(&changes, expanded, split)
+    }
+
+    /// Decode the history protocol before presenting diagnostics or process status.
+    pub fn evidence_check(input: JsonValue) -> JsonValue {
+        json!(serde_json::from_value::<aleph_protocol::session_thread::HistoryCodeCheck>(input).ok())
+    }
+}
+
+fn project_diff(input: &[aleph_protocol::FileChange], expanded: bool, split: bool) -> JsonValue {
+    use shared_ui_logic::transcript::{diff_rows, split_diff_rows, stats_label, DiffView};
+    let changes: Vec<_> = input
+        .iter()
+        .map(|change| {
+            let label = stats_label(change);
+            let (lines, pairs, hidden, hidden_hunks) = if split {
+                match split_diff_rows(change, expanded) {
+                    DiffView::Unavailable(_) => (json!([]), json!([]), 0, 0),
+                    DiffView::Rows(body) => (
+                        json!([]),
+                        json!(body.rows),
+                        body.hidden_rows,
+                        body.hidden_hunks,
+                    ),
+                }
+            } else {
+                match diff_rows(change, expanded) {
+                    DiffView::Unavailable(_) => (json!([]), json!([]), 0, 0),
+                    DiffView::Rows(body) => (
+                        json!(body.rows),
+                        json!([]),
+                        body.hidden_rows,
+                        body.hidden_hunks,
+                    ),
+                }
+            };
+            let (label, unavailable) = match change.unavailable {
+                Some(_) if label.starts_with('+') => (
+                    label,
+                    Some("Diff unavailable: too large to show".to_owned()),
+                ),
+                Some(_) => (String::new(), Some(label)),
+                None => (label, None),
+            };
+            json!({"path": change.path, "label": label, "unavailable": unavailable,
+            "lines": lines, "pairs": pairs, "hidden": hidden, "hiddenHunks": hidden_hunks})
+        })
+        .collect();
+    json!(changes)
 }
 /// One instance per browser capture. The page owns PCM; only the sample
 /// clock, RMS and final half-open range cross the NSH module boundary.
@@ -1452,6 +1494,50 @@ impl NebulaModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_model_binds_flat_answer_frames_and_keeps_text_patches_small() {
+        let mut model = ChatModel::new();
+        model.reset("s".into());
+        model.replace_history(
+            json!({"session_key":"s","session_instance":"one","messages":[],"active_run":"r"}),
+            JsonValue::Null,
+        );
+        let event = json!({"topic":"stream.chat_answer","data":{
+            "type":"chat_answer","session_key":"s","session_instance":"one","run_id":"r",
+            "revision":"1","block":{"catalog_version":2,"id":"estimate","fallback":"total",
+                "complete":true,"layout":[{"id":"count"}],"inputs":{},"series":[],
+                "components":[{"type":"input","id":"count","label":"Quantity"}]}}});
+        let admission =
+            json!({"topic":"stream.run_accepted","data":{"run_id":"r","session_key":"s"}});
+        let mut replay = ChatModel::new();
+        replay.reset("s".into());
+        replay.replace_history(
+            json!({"session_key":"s","session_instance":"one","messages":[
+                {"role":"assistant","content":"total","run_id":"r","source_seq":42}]}),
+            JsonValue::Null,
+        );
+        replay.accept(admission);
+        assert_eq!(replay.accept(event.clone())["upsert"], json!([]));
+        model.replace_history(
+            json!({"session_key":"s","session_instance":"one","messages":[],"live_status_stale":true}),
+            JsonValue::Null,
+        );
+        model.replace_history(
+            json!({"session_key":"s","session_instance":"one","messages":[],"active_run":"r"}),
+            JsonValue::Null,
+        );
+        let patch = model.accept(event.clone());
+        let row = &patch["upsert"][0];
+        assert_eq!(row["kind"], "answer");
+        assert_eq!(row["answer"]["block"], event["data"]["block"]);
+        assert_eq!(patch["appendOrder"], json!([row["key"]]));
+        assert_eq!(model.accept(event)["upsert"], json!([]));
+        let text = model.accept(json!({"topic":"stream.response_chunk",
+            "data":{"run_id":"r","seq":1,"content":"total"}}));
+        assert_eq!(text["upsert"][0]["kind"], "text");
+        assert!(!text.to_string().contains("estimate"));
+    }
 
     #[test]
     fn pr_delegation_requires_explicit_published_capability_on_valid_snapshot() {

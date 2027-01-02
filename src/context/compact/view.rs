@@ -151,6 +151,7 @@ impl HydratedSnapshot {
                     policy,
                 )
             };
+            output.metadata.code_check = None;
             output.value = match body {
                 None => {
                     output.metadata.images.clear();

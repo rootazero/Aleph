@@ -12,6 +12,17 @@
 //! - `chat.rewind` - Drop the conversation from a given event seq onward
 //!   (server half of edit-and-resend; the client then calls `chat.send`)
 
+mod answers;
+mod code_evidence;
+pub mod feedback;
+mod history_feedback;
+#[cfg(test)]
+mod tool_history_tests;
+pub(super) use answers::stamped_answer;
+#[cfg(test)]
+pub(super) use history_feedback::MAX_HISTORY_FEEDBACK_BYTES;
+pub(super) use history_feedback::{budgeted_feedback, HistoryCandidate};
+
 use std::collections::{HashMap, HashSet};
 
 #[cfg(feature = "handoff-bench")]
@@ -23,6 +34,7 @@ use aleph_protocol::session_thread::{
     ChatHistoryScrollbackRequest, ChatHistoryScrollbackResponse, HistoryToolCall,
     HistoryToolStatus, ScrollbackStatus,
 };
+use aleph_protocol::workbench::catalog::{SourceKey, SourceKind};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -208,6 +220,10 @@ pub struct EstimateParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_feedback: Option<aleph_protocol::workbench::selection::Selection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<aleph_protocol::workbench::answer::PresentedAnswer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_agent_id: Option<String>,
     /// Stable projection row ID, emitted only on an opt-in history read.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -354,110 +370,256 @@ fn history_outcome_without_reply(
 
 type HistoryCallKey<'a> = (TurnId, &'a str);
 
-struct HistoryCall<'a> {
-    run_id: &'a str,
-    name: &'a str,
-    result: Option<&'a ToolOutput>,
+// Approval ordering constrains history identity only, independently of recovery.
+#[derive(Default, Clone, Copy, PartialEq)]
+enum HistoryApproval {
+    #[default]
+    Untracked,
+    Dispatch {
+        hook_seen: bool,
+    },
+    WaitingForDispatch {
+        hook_seen: bool,
+    },
+    Executing,
+    WaitingForSandbox,
+    Settled,
+    Invalid,
 }
 
-/// Index the active log once. A delivery can appear in a different run from
-/// its request after repair, so only the request establishes the display run.
-fn history_tool_calls(
-    snapshot: &crate::session::store::RecoveryEvents,
-    page_rows: &HashSet<EventSeq>,
-) -> HashMap<EventSeq, HistoryToolCall> {
-    use super::chat_presentation::{safe_tool_address, MAX_PRESENTATION_BYTES};
-    use crate::exec::masker::{mask_presentation, SecretMasker};
-    use crate::session::tool_execution::{
-        self, ToolExecutionEvidence, ToolExecutionSettlement, ToolExecutionState,
-    };
+impl HistoryApproval {
+    fn observe(&mut self, event: &SessionEvent) {
+        use crate::session::events::{ApprovalSource, ParkReason};
+        use HistoryApproval::*;
+        use SessionEvent::*;
 
-    let events = &snapshot.events;
-    let observed_through = events.last().map_or(0, |record| record.seq);
-    let masker = SecretMasker::new();
+        *self = match (*self, event) {
+            (Untracked, ToolExecutionTracked { .. }) => Dispatch { hook_seen: false },
+            // Dispatch can recheck gates after a rewrite, but runs BeforeToolCall once.
+            (
+                Dispatch { hook_seen: false },
+                ToolCallParked {
+                    reason: ParkReason::PreHook,
+                    ..
+                },
+            ) => WaitingForDispatch { hook_seen: true },
+            (
+                Dispatch { hook_seen },
+                ToolCallParked {
+                    reason: ParkReason::Approval,
+                    ..
+                },
+            ) => WaitingForDispatch { hook_seen },
+            (
+                WaitingForDispatch { hook_seen },
+                ToolCallApproved {
+                    by: ApprovalSource::User,
+                    ..
+                },
+            ) => Dispatch { hook_seen },
+            (
+                Dispatch { .. },
+                ToolCallApproved {
+                    by: ApprovalSource::Trusted,
+                    ..
+                },
+            ) => *self,
+            (Dispatch { .. }, ToolExecutionAdmitted { .. }) => Executing,
+            // Each sandbox elevation inside execute requires its own human answer.
+            (
+                Executing,
+                ToolCallParked {
+                    reason: ParkReason::Approval,
+                    ..
+                },
+            ) => WaitingForSandbox,
+            (
+                WaitingForSandbox,
+                ToolCallApproved {
+                    by: ApprovalSource::User,
+                    ..
+                },
+            ) => Executing,
+            // Execution evidence checks whether repeated receipts agree.
+            (Executing | Settled, ToolExecutionSettled { .. }) => Settled,
+            (
+                _,
+                ToolCallParked { .. }
+                | ToolCallApproved { .. }
+                | ToolCallDenied { .. }
+                | ToolExecutionAdmitted { .. }
+                | ToolExecutionSettled { .. },
+            ) => Invalid,
+            _ => *self,
+        };
+    }
+}
+
+#[derive(Default)]
+struct HistoryCall<'a> {
+    request: Option<(&'a str, &'a str)>,
+    result: Option<(EventSeq, &'a ToolOutput)>,
+    evidence: crate::session::tool_execution::ToolExecutionEvidence<'a>,
+    approval: HistoryApproval,
+    child: bool,
+    unique_delivery: bool,
+}
+
+pub(super) struct HistoryToolSource<'a> {
+    pub(super) request_row_id: Option<String>,
+    pub(super) run_id: &'a str,
+    pub(super) call_id: &'a str,
+    pub(super) name: &'a str,
+    pub(super) result: Option<(EventSeq, &'a ToolOutput)>,
+    pub(super) state: crate::session::tool_execution::ToolExecutionState,
+    delivery_missing: bool,
+}
+
+pub(super) enum HistoryCodeEvidence {
+    Changes(aleph_protocol::Presentation),
+    Check(aleph_protocol::session_thread::HistoryCodeCheck),
+    PresentationOmitted,
+}
+
+/// Resolve both rows against the entire active log, even for a one-row page.
+/// Only the request establishes the run, since repair can deliver in another run.
+pub(super) fn history_tool_sources<'a>(
+    canonical: &'a str,
+    snapshot: &'a crate::session::store::RecoveryEvents,
+    page_rows: &HashSet<EventSeq>,
+) -> impl Iterator<Item = (EventSeq, HistoryToolSource<'a>)> + 'a {
+    use super::chat_presentation::safe_tool_address;
+    use crate::session::tool_execution::{self, ToolExecutionSettlement, ToolExecutionState};
 
     let mut run = None;
     let mut calls = HashMap::<HistoryCallKey<'_>, HistoryCall<'_>>::new();
-    let mut evidence = HashMap::<HistoryCallKey<'_>, ToolExecutionEvidence<'_>>::new();
-    let mut children = HashSet::new();
+    let mut addresses = HashMap::new();
     let mut sources = HashMap::new();
-    for record in events {
-        if let Some(key) = tool_execution::call_key(&record.event) {
-            evidence
-                .entry(key)
-                .or_default()
-                .observe(record.seq, &record.event);
+    let mut previous = 0;
+    let mut ordered = true;
+    for record in &snapshot.events {
+        ordered &= record.seq > previous;
+        previous = record.seq;
+        match &record.event {
+            SessionEvent::RunStarted { run_id, .. } => run = Some(run_id.as_str()),
+            SessionEvent::RunFinished { run_id, .. } if run == Some(run_id.as_str()) => run = None,
+            _ => {}
         }
-        if let SessionEvent::ToolExecutionTracked {
-            key,
-            parent: Some(_),
-            ..
-        } = &record.event
-        {
-            children.insert((key.turn_id, key.call_id.as_str()));
-        }
-        let key = match &record.event {
-            SessionEvent::RunStarted { run_id, .. } => {
-                run = Some(run_id.as_str());
-                continue;
-            }
-            SessionEvent::RunFinished { run_id, .. } => {
-                if run == Some(run_id.as_str()) {
-                    run = None;
+        let Some(key) = tool_execution::call_key(&record.event) else {
+            continue;
+        };
+        let call = calls.entry(key).or_default();
+        call.approval.observe(&record.event);
+        let evidence = &mut call.evidence;
+        // Check the settlement before observing delivery. A later settlement cannot
+        // repair the ordering, and a second delivery invalidates both candidates.
+        match &record.event {
+            SessionEvent::ToolResult { output, .. } => {
+                call.unique_delivery = !evidence.delivered()
+                    && matches!(
+                        evidence.recovery_state(false),
+                        ToolExecutionState::Settled(ToolExecutionSettlement::Succeeded)
+                    );
+                if call.request.is_some() {
+                    call.result = Some((record.seq, output));
                 }
-                continue;
-            }
-            SessionEvent::ToolCallRequested {
-                turn_id,
-                call_id,
-                name,
-                ..
-            } => {
-                let Some(run_id) = run else { continue };
-                let key = (*turn_id, call_id.as_str());
-                calls.entry(key).or_insert(HistoryCall {
-                    run_id,
-                    name,
-                    result: None,
-                });
-                key
-            }
-            SessionEvent::ToolResult {
-                turn_id,
-                call_id,
-                output,
-                ..
-            } => {
-                let key = (*turn_id, call_id.as_str());
-                if let Some(call) = calls.get_mut(&key) {
-                    call.result = Some(output);
-                }
-                key
             }
             SessionEvent::ToolError {
-                turn_id, call_id, ..
-            } => (*turn_id, call_id.as_str()),
+                delivery_unavailable,
+                ..
+            } => {
+                call.unique_delivery = !delivery_unavailable
+                    && !evidence.delivered()
+                    && matches!(
+                        evidence.recovery_state(false),
+                        ToolExecutionState::Settled(
+                            ToolExecutionSettlement::Failed
+                                | ToolExecutionSettlement::ReadOnlyFailed
+                        )
+                    );
+            }
+            _ => {}
+        }
+        evidence.observe(record.seq, &record.event);
+        match &record.event {
+            SessionEvent::ToolExecutionTracked {
+                parent: Some(_), ..
+            } => {
+                call.child = true;
+                continue;
+            }
+            SessionEvent::ToolCallRequested { name, .. } => {
+                let Some(run_id) = run else { continue };
+                // Preserve the first display snapshot, but never use it as proof of uniqueness.
+                call.request.get_or_insert((run_id, name));
+                addresses
+                    .entry((run_id, key.1))
+                    .and_modify(|unique| *unique = false)
+                    .or_insert(true);
+            }
+            SessionEvent::ToolResult { .. } | SessionEvent::ToolError { .. } => {}
             _ => continue,
-        };
+        }
         if page_rows.contains(&record.seq) {
             sources.insert(record.seq, key);
         }
     }
 
-    sources
-        .into_iter()
-        .filter_map(|(seq, key)| {
-            let call = calls.get(&key)?;
-            let call_id = key.1;
-            if children.contains(&key)
-                || !safe_tool_address(call.run_id)
-                || !safe_tool_address(call_id)
-            {
-                return None;
-            }
-            let evidence = evidence.get(&key)?;
-            let state =
-                evidence.recovery_state(snapshot.retired_tool_executions.contains(key.0, key.1));
+    sources.into_iter().filter_map(move |(seq, key)| {
+        let call = calls.get(&key)?;
+        let (run_id, name) = call.request?;
+        let call_id = key.1;
+        if call.child || !safe_tool_address(run_id) || !safe_tool_address(call_id) {
+            return None;
+        }
+        let evidence = &call.evidence;
+        let state =
+            evidence.recovery_state(snapshot.retired_tool_executions.contains(key.0, key.1));
+        let request_row_id = evidence
+            .request()
+            .filter(|_| {
+                ordered
+                    && !snapshot.history_gap
+                    && call.approval == HistoryApproval::Settled
+                    && !canonical.is_empty()
+                    && addresses.get(&(run_id, call_id)) == Some(&true)
+                    && call.unique_delivery
+                    && matches!(state, ToolExecutionState::Settled(_))
+                    && safe_tool_address(name)
+                    && evidence.matches_root_target(name)
+            })
+            .map(|request| crate::session::projection::row_id(canonical, request));
+        Some((
+            seq,
+            HistoryToolSource {
+                request_row_id,
+                run_id,
+                call_id,
+                name,
+                result: call.result,
+                state,
+                delivery_missing: (evidence.delivered()
+                    || matches!(state, ToolExecutionState::Settled(_)))
+                    && !evidence.delivery_available(),
+            },
+        ))
+    })
+}
+
+fn history_tool_calls(
+    canonical: &str,
+    snapshot: &crate::session::store::RecoveryEvents,
+    page_rows: &HashSet<EventSeq>,
+) -> HashMap<EventSeq, HistoryToolCall> {
+    use super::chat_presentation::{mask_and_bound_presentation, safe_tool_address};
+    use crate::exec::masker::SecretMasker;
+    use crate::session::tool_execution::{ToolExecutionSettlement, ToolExecutionState};
+
+    let observed_through = snapshot.events.last().map_or(0, |record| record.seq);
+    let masker = SecretMasker::new();
+    history_tool_sources(canonical, snapshot, page_rows)
+        .map(|(seq, call)| {
+            let state = call.state;
             let status = match state {
                 ToolExecutionState::Legacy
                 | ToolExecutionState::Unknown
@@ -478,20 +640,32 @@ fn history_tool_calls(
                     HistoryToolStatus::Cancelled
                 }
             };
-            let duration_ms = call.result.map(|result| result.metadata.latency_ms);
-            let mut presentation = call
-                .result
-                .and_then(|result| result.metadata.presentation.clone());
-            let presentation_omitted = presentation.as_mut().is_some_and(|body| {
-                mask_presentation(&masker, body);
-                serde_json::to_vec(body)
-                    .map_or(true, |encoded| encoded.len() > MAX_PRESENTATION_BYTES)
-            });
-            Some((
+            let duration_ms = call.result.map(|(_, result)| result.metadata.latency_ms);
+            let evidence = call.code_evidence(&masker);
+            let evidence_revision = evidence
+                .as_ref()
+                .filter(|body| body.is_available())
+                .and_then(|_| call.result.map(|(seq, _)| seq.to_string()));
+            let (presentation, presentation_omitted, code_check) = match evidence {
+                Some(HistoryCodeEvidence::Changes(body)) => (Some(body), false, None),
+                Some(HistoryCodeEvidence::Check(check)) => (None, false, Some(check)),
+                Some(HistoryCodeEvidence::PresentationOmitted) => (None, true, None),
+                None => {
+                    // Preserve legacy display cards even when they cannot serve as evidence.
+                    let mut presentation = call
+                        .result
+                        .and_then(|(_, result)| result.metadata.presentation.clone());
+                    let omitted = mask_and_bound_presentation(&masker, &mut presentation);
+                    (presentation, omitted, None)
+                }
+            };
+            (
                 seq,
                 HistoryToolCall {
+                    request_row_id: call.request_row_id.filter(|_| !presentation_omitted),
+                    evidence_revision,
                     run_id: call.run_id.into(),
-                    call_id: call_id.into(),
+                    call_id: call.call_id.into(),
                     name: if safe_tool_address(call.name) {
                         call.name
                     } else {
@@ -500,18 +674,47 @@ fn history_tool_calls(
                     .into(),
                     status,
                     observed_through,
-                    delivery_missing: presentation_omitted
-                        || ((evidence.delivered()
-                            || matches!(state, ToolExecutionState::Settled(_)))
-                            && !evidence.delivery_available()),
+                    delivery_missing: presentation_omitted || call.delivery_missing,
                     duration_ms,
-                    presentation: if presentation_omitted {
-                        None
-                    } else {
-                        presentation
-                    },
+                    presentation,
+                    code_check,
                 },
-            ))
+            )
+        })
+        .collect()
+}
+
+/// Resolve a bounded selection from the caller's already authorized session snapshot.
+/// The canonical session, request row, run and call identify the owner. The caller
+/// must compare the returned delivery revision before using a saved reference.
+pub fn history_evidence<'a>(
+    canonical: &str,
+    snapshot: &crate::session::store::RecoveryEvents,
+    requests: &'a [SourceKey],
+) -> Vec<(&'a SourceKey, HistoryToolCall)> {
+    use crate::session::projection::{parse_source_seq, row_id};
+
+    if requests.len() > SCROLLBACK_MAX_ROWS {
+        return Vec::new();
+    }
+    let selected: HashMap<_, _> = requests
+        .iter()
+        .filter(|key| key.kind == SourceKind::Evidence && key.session == canonical)
+        .filter_map(|key| {
+            let seq = parse_source_seq(&key.id, canonical)?;
+            (key.id == row_id(canonical, seq)).then_some((seq, key))
+        })
+        .collect();
+    if selected.is_empty() {
+        return Vec::new();
+    }
+    let rows = selected.keys().copied().collect();
+    history_tool_calls(canonical, snapshot, &rows)
+        .into_iter()
+        .filter_map(|(seq, card)| {
+            card.evidence_revision.as_ref()?;
+            let key = *selected.get(&seq)?;
+            (card.request_row_id.as_ref() == Some(&key.id)).then_some((key, card))
         })
         .collect()
 }
@@ -853,6 +1056,17 @@ pub async fn handle_send(
         );
     }
 
+    if request
+        .params
+        .as_ref()
+        .is_some_and(|p| p["message"].is_object())
+    {
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Workspace feedback requires the real execution engine",
+        );
+    }
     if let Err(response) = admit_catalog_submission(&request, run_manager.session_store()).await {
         return response;
     }
@@ -1294,6 +1508,12 @@ pub async fn handle_history(
         return JsonRpcResponse::success(request.id, result);
     };
 
+    let catalog =
+        super::workbench::history_answer_catalog(session_manager.as_ref(), &session_key).await;
+    // Capture the original research generation before any page reads.
+    let research = catalog
+        .as_ref()
+        .and_then(|catalog| catalog.history_research());
     // Pin the result before the page read. A finish racing the page must wait
     // for the next refresh, even if it already appears in the event log below.
     let events = crate::session::store::global_session_event_store();
@@ -1433,10 +1653,38 @@ pub async fn handle_history(
             // (criterion #8). A row this build cannot decode is not an
             // absence: the log was opened and refused, and the refusal is
             // named under its own tag, as the list face and the doctor name it.
+            let mut answers = HashMap::new();
+            let selection_access = catalog
+                .as_ref()
+                .and_then(|catalog| catalog.history_selection_access(&meta));
+            let feedback_events;
+            let mut feedback_page = None;
             let mut without_reply = None;
             session_snapshot.last_run = match events {
                 Some(events_store) => match events_store.load_recovery_events(&session_key).await {
                     Ok(snapshot) => {
+                        if let Some(catalog) = &catalog {
+                            // Read durable row stamps before the direct-command repair below.
+                            let stamps = page
+                                .rows
+                                .iter()
+                                .filter(|m| m.role == "assistant")
+                                .filter_map(|m| {
+                                    let seq = crate::session::projection::parse_source_seq(
+                                        &m.id, &canonical,
+                                    )?;
+                                    let run = m.metadata.as_ref()?.get("run_id")?.as_str()?;
+                                    Some((seq, run))
+                                })
+                                .collect();
+                            answers = answers::history_answers(
+                                &snapshot.events,
+                                &stamps,
+                                catalog.origin.user_id(),
+                                &canonical,
+                                &catalog.instance,
+                            );
+                        }
                         without_reply = outcome.as_ref().and_then(|value| {
                             history_outcome_without_reply(
                                 &snapshot.events,
@@ -1446,7 +1694,7 @@ pub async fn handle_history(
                             )
                         });
                         if !page_tool_rows.is_empty() {
-                            tool_calls = history_tool_calls(&snapshot, &page_tool_rows);
+                            tool_calls = history_tool_calls(&canonical, &snapshot, &page_tool_rows);
                         }
                         let last = crate::gateway::session_snapshot::last_run_from_recovery_events(
                             &snapshot,
@@ -1457,6 +1705,30 @@ pub async fn handle_history(
                             active_run.as_deref(),
                             &last,
                         );
+                        if let (Some(catalog), Some(access), Some(cut)) =
+                            (&catalog, selection_access, snapshot.cut.as_ref())
+                        {
+                            feedback_events = snapshot.events;
+                            let feedback = history_feedback::history_feedback(
+                                &feedback_events,
+                                &page.rows,
+                                catalog.origin.user_id(),
+                                &canonical,
+                                &catalog.instance,
+                                access.project.is_some(),
+                                |pick| {
+                                    (pick.version != 4 || research.is_some())
+                                        && catalog.origin.admits_selection_source(pick)
+                                },
+                            );
+                            if !feedback.is_empty() {
+                                feedback_page = Some((
+                                    access,
+                                    (events_store.clone(), *cut, research),
+                                    feedback,
+                                ));
+                            }
+                        }
                         Some(last)
                     }
                     Err(crate::session::service::SessionError::UndecodableRecord(u)) => {
@@ -1480,7 +1752,7 @@ pub async fn handle_history(
                 },
                 None => None,
             };
-            let chat_messages: Vec<ChatMessage> = page
+            let mut chat_messages: Vec<ChatMessage> = page
                 .rows
                 .into_iter()
                 .map(|m| {
@@ -1510,6 +1782,8 @@ pub async fn handle_history(
                         None
                     };
                     ChatMessage {
+                        workspace_feedback: None,
+                        answer: None,
                         author_agent_id: (m.role == "assistant")
                             .then(|| field("author_agent_id").map(String::from))
                             .flatten(),
@@ -1545,7 +1819,7 @@ pub async fn handle_history(
                     .unwrap_or_default();
             let mut result = json!({
                     "session_key": params.session_key,
-                    "messages": chat_messages,
+                    "canonical_session_key": canonical,
                     "durable_tool_history": true,
                     "count": count,
                     // Rows in the whole session; `count` is how many of them
@@ -1593,6 +1867,38 @@ pub async fn handle_history(
                 result["run_observation"] =
                     super::observation::observe_runs(&session_key, observation).await;
             }
+            if let Some(catalog) = catalog {
+                let selections_current = if let Some((access, history, feedback)) = feedback_page {
+                    catalog
+                        .with_history_selection(
+                            session_manager.as_ref(),
+                            &session_key,
+                            &access,
+                            history,
+                            feedback,
+                            |index, selection| {
+                                chat_messages[index].workspace_feedback = Some(selection);
+                            },
+                        )
+                        .await
+                } else {
+                    false
+                };
+                if selections_current
+                    || catalog
+                        .answer_current(session_manager.as_ref(), &session_key)
+                        .await
+                {
+                    result["session_instance"] = json!(catalog.instance);
+                    for message in &mut chat_messages {
+                        if message.role == "assistant" {
+                            message.answer =
+                                message.source_seq.and_then(|seq| answers.remove(&seq));
+                        }
+                    }
+                }
+            }
+            result["messages"] = json!(chat_messages);
             JsonRpcResponse::success(request.id, result)
         }
         Err(e) => JsonRpcResponse::error(
@@ -2222,6 +2528,8 @@ mod tests {
             json!({"status": "ready", "requested_before": next, "next_before": null})
         );
         assert_eq!(older["count"], 1);
+        assert_eq!(older["session_key"], "agent:Scrollback-Wire:main");
+        assert_eq!(older["canonical_session_key"], "agent:scrollback-wire:main");
         assert_eq!(older["messages"][0]["message_id"], "m-first");
 
         let legacy = history_response(
@@ -2655,6 +2963,7 @@ mod tests {
                 at: 2,
             },
             SessionEvent::AssistantRunMeta {
+                answer: None,
                 turn_id: uuid::Uuid::new_v4(),
                 run_id: "rename".into(),
                 author_agent_id: None,
@@ -2901,6 +3210,8 @@ mod tests {
     #[test]
     fn test_chat_message_serialization() {
         let message = ChatMessage {
+            workspace_feedback: None,
+            answer: None,
             message_id: None,
             source_seq: None,
             role: "assistant".to_string(),
@@ -2928,6 +3239,8 @@ mod tests {
     #[test]
     fn test_chat_message_without_run_id() {
         let message = ChatMessage {
+            workspace_feedback: None,
+            answer: None,
             message_id: None,
             source_seq: None,
             role: "user".to_string(),

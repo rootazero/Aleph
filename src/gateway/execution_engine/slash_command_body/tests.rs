@@ -1252,6 +1252,7 @@ async fn the_busy_lane_sees_the_model_a_command_pinned() {
             request.run_id.clone(),
             super::super::ActiveRun {
                 request: request.clone(),
+                has_feedback: false,
                 owned_worktree: false,
                 state: super::super::RunState::Running,
                 started_at: chrono::Utc::now(),

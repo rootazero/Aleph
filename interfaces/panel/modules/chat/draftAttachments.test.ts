@@ -1,6 +1,7 @@
 import { expect, test } from "nsh/test";
 import type { PickedFile } from "nsh";
-import { ATTACHMENT_LIMIT_ERROR, encodedAttachmentsWithinLimit, createDraftAttachments, MAX_ATTACHMENT_BYTES, type DraftFile } from "./draftAttachments";
+import { isWorkspaceSelection, workspaceFeedback } from "./workspaceSelection";
+import { draftAttachmentName, draftAttachmentPayload, ATTACHMENT_LIMIT_ERROR, encodedAttachmentsWithinLimit, createDraftAttachments, MAX_ATTACHMENT_BYTES, type DraftFile } from "./draftAttachments";
 
 test("refusal restoration keeps an active attachment chooser and its returned file", async () => {
   let finish!: (files: PickedFile[]) => void;
@@ -76,4 +77,39 @@ test("final encoded admission accounts for per-file padding and shared count lim
   expect(encodedAttachmentsWithinLimit([{ data: half }, { data: half }])).toBe(true);
   expect(encodedAttachmentsWithinLimit([{ data: half }, { data: half }, { data: "AA==" }])).toBe(false);
   expect(encodedAttachmentsWithinLimit(Array.from({ length: 11 }, () => ({ data: "AA==" })))).toBe(false);
+});
+
+test("research feedback refuses conflicts without replacing existing attachments", () => {
+  const draft = createDraftAttachments(() => true);
+  const study = { instance: "one", summary: "Source 2", ref: { key: { kind: "research" as const, session: "s", id: "study" },
+    revision: "7", selection: { type: "evidence" as const, source_id: "second", run_id: "run", digest: "a".repeat(64) } } };
+  const encoded = { name: "keep.txt", mime_type: "text/plain", data: "YQ==" };
+  expect(draft.addEncoded(encoded, 1)).toBe(true);
+  const original = draft.files()[0];
+  expect(draft.addSelection(study, "owner")).toBe(false);
+  expect(draft.files()).toEqual([original]);
+  draft.remove(original.id);
+  expect(draft.addSelection(study, "owner")).toBe(true);
+  expect(draft.addSelection(study, "owner")).toBe(false);
+  const id = draft.files()[0].id;
+  expect(draft.files()).toEqual([{ id, selection: study, owner: "owner" }]);
+  draft.remove(id);
+  expect(draft.files()).toEqual([]);
+});
+
+test("expired research recovery replaces the locator and blocks a send until removed", async () => {
+  const draft = createDraftAttachments(() => true);
+  const original = { id: 42, owner: "old grant", recoveryOwner: "current text", selection: {
+    instance: "one", summary: "Source 2", ref: { key: { kind: "research" as const, session: "s", id: "study" },
+      revision: "7", selection: { type: "evidence" as const, source_id: "secret", run_id: "run", digest: "a".repeat(64) } } } };
+  draft.replace([original]);
+  const expired = { id: 42, expiredResearch: "Expired", recoveryOwner: "current text" };
+  draft.restoreSubmitted([expired]);
+  expect(draft.files()).toEqual([expired]);
+  expect(draftAttachmentName(draft.files()[0])).toBe("Expired");
+  expect(isWorkspaceSelection(draft.files()[0])).toBe(true);
+  expect(workspaceFeedback(draft.files(), "Review", "s", "old grant")).toBe(undefined);
+  expect(await draftAttachmentPayload(draft.files()[0])).toBe(null);
+  draft.remove(42);
+  expect(draft.files()).toEqual([]);
 });

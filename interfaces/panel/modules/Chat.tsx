@@ -1,7 +1,11 @@
+import { canQuote, designPick, includesRange, type SourceFeedback, type SourceView, currentSource, selectionView, sourceGrant, isSheetSelection, isWorkspaceSelection, workspaceFeedback, watchSelectionRevisions } from "./chat/workspaceSelection";
 import { receiptMessage, type ReceiptFields, MessageError, terminationReason, type MessageRef, type Translator } from "../i18n";
 import { TradePanel } from "./chat/TradePanel";
-import { readSheet, type CatalogSend } from "./chat/workbenchDraft";
-import { CatalogPanel } from "./chat/CatalogView";
+import { readSheet, type CatalogSend, sheetAvailable } from "./chat/workbenchDraft";
+import { reviewAllowed, reviewKey, reviewSlot, type CodeReference } from "./chat/codeReview";
+import { currentLines } from "./chat/WorkspaceComposition";
+import { applicationGrant, CatalogPanel, catalogMemory, readCatalog } from "./chat/CatalogView";
+import { matchesAnswer, type AnswerSheets } from "./chat/AnswerSheets";
 import { SheetPane } from "./chat/SheetEditor";
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
@@ -14,12 +18,12 @@ import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { Workbench, createWorkbench } from "./chat/Workbench";
 import { WorkspaceToggle } from "../shell/WorkspacePane";
 import { sessions as worktreeSessions, type Snapshot as WorktreeSnapshot } from "./worktrees/selection";
-import { readAgentBinding, type AgentBinding, HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
+import { readAgentBinding, selectionDenied, type FeedbackRequest, type ChatComposerState, type AgentBinding, AUTH_REQUIRED, AUTH_FAILED, HOST_UNAVAILABLE, PERMISSION_DENIED, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import type { ComposerVoiceScope } from "./voiceTurn";
 import { readOutcome, ReplyStatus, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
 import { GrowingComposer } from "../ui/GrowingComposer";
 import { chatColumnWidth, chatToolDisplay } from "../ui/chatColumn";
-import { TranscriptList } from "./chat/TranscriptList";
+import { TranscriptList, type RenderedTranscript } from "./chat/TranscriptList";
 import { openPublishedBrowser } from "./chat/publishedBrowser";
 import { defaultKey, deviceActions } from "../shell/commands";
 import { dispatchAction, mergeActions } from "./chat/chatActions";
@@ -70,12 +74,15 @@ import { pinTrayArtifact, pinTrayDraft, WorkspaceTray } from "./chat/WorkspaceTr
 import { Questionnaire } from "./chat/Questionnaire";
 import { appearanceReceiptSignal, dispatchAppearanceCommand, isAppearanceCommand } from "./chat/appearanceCommand";
 import { useClarification } from "./chat/clarification";
-import { createHistoryResults, type HistoryResult, appendFeedback, evidenceRow, sameResource, toolObjects, type EvidenceRef, type ResultActions, type ResultLink, type SelectionFeedback } from "./chat/workspaceReferences";
+import { applicationReceipt, createHistoryResults, type HistoryResult, appendFeedback, evidenceRow, sameResource, toolObjects, type EvidenceRef, type ResultActions, type ResultLink, type SelectionFeedback } from "./chat/workspaceReferences";
 import { Diff, type Change, type DiffSource } from "./chat/Diff";
+import { offlineBlock, withAnswerEdits, type AnswerRow } from "./chat/ChatAnswer";
 import type { Diagram } from "./chat/MessageBody";
 import { newIdempotencyKey } from "./chatIdempotency";
 
-const PERMISSION_DENIED = -32008;
+function historyDenied(failure: unknown): failure is RpcError {
+  return failure instanceof RpcError && [AUTH_REQUIRED, AUTH_FAILED, PERMISSION_DENIED, RESOURCE_NOT_FOUND].includes(failure.code);
+}
 const HISTORY_LIMIT = 200;
 const COMMIT_REREAD_MS = 350;
 const DETAIL_RUN_LIMIT = 12;
@@ -97,14 +104,17 @@ function isRecoverableDraft(value: Partial<RecoverableDraft> | null): value is R
 }
 
 type History = {
+  session_instance?: string;
   context_progress?: unknown;
   outcome?: SessionOutcome | null;
   outcome_without_reply?: boolean;
   session_key: string;
+  canonical_session_key?: string;
   plan?: unknown;
   plan_stamp?: unknown;
   messages: (HistoryResult & {
     role: string; run_id?: string; message_id?: string; timestamp?: string; author_agent_id?: string;
+    workspace_feedback?: { version?: number; items?: { component?: string }[] };
     content?: string; context_tokens?: number; context_window?: number; total_tokens?: number;
   })[];
   active_run?: string | null;
@@ -122,9 +132,17 @@ type History = {
     | { status: "resync_required" | "unavailable" };
 };
 
+type SourceGrants = Record<SourceView, string | null>;
+type HistoryRead = { history: History; sources: SourceGrants; reviewGrant: string | null; grant: string | null };
+
 type Occupancy = { used?: number; window: number };
 
-type TextRow = { kind: "text"; key: string; role: string; text: string; streaming: boolean; author_agent_id?: string; settled_run_id?: string };
+type TextRow = {
+  kind: "text"; key: string; role: string; text: string; streaming: boolean;
+  author_agent_id?: string; assistant_run_id?: string; settled_run_id?: string;
+  evidence?: CodeReference[];
+  workspace_feedback?: { ranges: number; cells: number; component?: undefined } | { ranges: number; component: "paragraph" | "chart" | "evidence" };
+};
 export type ToolRow = {
   kind: "tool";
   key: string;
@@ -138,8 +156,11 @@ export type ToolRow = {
   has_diff: boolean;
   presentation_omitted: boolean;
 };
-export type ChatRow = TextRow | ToolRow;
-type RunState = { activeRun: string | null; missingPrefix: boolean; unconfirmed: boolean; droppedUnconfirmed: boolean; canResume: boolean };
+export type ChatRow = TextRow | ToolRow | AnswerRow;
+type RunState = {
+  activeRun: string | null; missingPrefix: boolean; unconfirmed: boolean; droppedUnconfirmed: boolean; canResume: boolean;
+  requestAnswerHistory?: boolean;
+};
 type VisibleSplice = { remove: string[]; insert: string[]; before?: string };
 type PlanPatch = Partial<Plan> & { planRequest?: number };
 type Patch = RunState & PlanPatch & ReceiptFields & {
@@ -174,6 +195,18 @@ type Snapshot = RunState & Scrollback & {
   unconfirmedRuns: string[];
 };
 type ChildActivity = { nodes: ChildActivityNode[]; refresh: boolean };
+
+export function submitComposer(
+  os: typeof platform.os, composing: Signal<boolean>, finishDirectMention: () => void, send: () => void,
+) {
+  // GTK submits only after its input method declines Enter. IBus can
+  // commit text without reporting the end of preedit to JS.
+  if (os === "linux") {
+    composing.set(false);
+    finishDirectMention();
+  } else if (composing()) return;
+  send();
+}
 
 export function Chat(props: {
   t: Translator;
@@ -264,8 +297,13 @@ export function Chat(props: {
     if (pendingSendEvents.size >= 16) pendingSendEvents.delete(pendingSendEvents.keys().next().value!);
     pendingSendEvents.set(run, { ...prior, ...event });
   };
+  function applicationSession() {
+    const chat = chatInstance();
+    return sessionReady() && !applicationHistoryStale() && !historyFailed() && !recovering() && chat?.key === sessionKey() ? chat : null;
+  }
   const workbench = createWorkbench({
-    fullTranscript: () => fullTranscript(),
+    applicationSession,
+    reviewInstance, onRetainInstance: retainSheetInstance, fullTranscript: () => fullTranscript(),
     sdk, t: props.t, session: () => sessionKey(), project: () => roomProjectId() ?? activeProjectId(),
     ready: () => sessionReady(), run: () => activeRun(), fullscreen: () => !!fullscreen(), team: () => !!team(),
     compact: () => horizontalSizeClass() === "compact", hidden: () => !!thoughtTarget(), editing: () => thinking.focused() && !!draft(), composing: () => composing(), dirty: () => !!draft() || attachments.files().length > 0,
@@ -367,6 +405,9 @@ export function Chat(props: {
   const followRequest = signal(0);
   const rows = new Map<string, Signal<ChatRow>>();
   const loading = signal(sessionKey() !== null);
+  const feedbackOwner = signal<string | null>(null);
+  const historySources = signal<SourceGrants | null>(null);
+  const researchReadGeneration = signal(0);
   const historyReady = signal(sessionKey() === null);
   const reservedTask = signal(!!taskId);
   const outcome = signal<SessionOutcome & { row: string | null } | null>(null);
@@ -447,10 +488,54 @@ export function Chat(props: {
   };
   const retryProvenance = signal<{ session: string; run: string; text: string; attachments: boolean; receipt?: string } | null>(null);
   const lastCommittedPrompt = signal<{ run: string; text: string } | null>(null);
-  const draft = props.projectRoom?.draft ?? signal("");
+  const draftText = props.projectRoom?.draft ?? signal("");
+  const draftOwner = signal<string | undefined>(undefined);
+  // Keep the original composer while history is pending. Only expose confirmed feedback.
+  function confirmedFeedback(owner?: string) {
+    return !owner || (historyReady() && owner === feedbackTextOwner());
+  }
+  const draft: Signal<string> = Object.assign(
+    () => confirmedFeedback(draftOwner()) ? draftText() : "",
+    {
+      set: (text: string) => batch(() => {
+        discardRecovery(owner => !confirmedFeedback(owner));
+        draftOwner.set(undefined);
+        draftText.set(text);
+      }),
+      update: (change: (value: string) => string) => draft.set(change(draft())),
+    },
+  );
+  function restoreComposerText(state: ChatComposerState | null) {
+    batch(() => {
+      if (untracked(draftOwner) !== state?.textOwner) draftOwner.set(state?.textOwner);
+      draftText.set(state?.text ?? "");
+    });
+  }
   const dismissedCommandDraft = signal<string | null>(null);
   const attachmentLimit = { key: "chat_shell.attachment_limit", args: undefined } as const;
-  const attachments = createDraftAttachments(sdk.active, undefined, () => sdk.chatAttachmentReservations?.(sessionKey()) ?? []);
+  const attachments = createDraftAttachments(sdk.active, undefined,
+    () => sdk.chatAttachmentReservations?.(sessionKey()) ?? [],
+    file => !("recoveryOwner" in file) || confirmedFeedback(file.recoveryOwner),
+    () => { if (!confirmedFeedback(draftOwner())) restoreComposerText(null); });
+  function attachmentDisplayName(entry: DraftFile) {
+    const name = draftAttachmentName(entry);
+    if (!("selection" in entry)) return name;
+    const references = attachments.files().filter(file => "selection" in file);
+    if (!references.some(file => file.id !== entry.id && file.selection.summary === name)) return name;
+    const index = references.findIndex(file => file.id === entry.id) + 1;
+    return props.t("chat.panel.numbered_reference", { index: String(index), name });
+  }
+  // Discard only the original recovery. A pending picker and later edits belong to the current draft.
+  function discardRecovery(discard: (owner: string) => boolean) {
+    const owner = draftOwner();
+    if (owner && discard(owner)) restoreComposerText(null);
+    const retained = attachments.retained();
+    const keep = retained.filter(file => !("recoveryOwner" in file && file.recoveryOwner && discard(file.recoveryOwner)));
+    if (keep.length !== retained.length) attachments.retained.set(keep);
+  }
+  function discardOtherInstances(instance: string) {
+    discardRecovery(owner => JSON.parse(owner)[1] !== instance);
+  }
   const draftSelection = signal(0);
   let observedSession = sessionKey();
   let observedComposer = sdk.chatComposer(observedSession);
@@ -480,8 +565,8 @@ export function Chat(props: {
   const draftTarget = signal<AgentBinding | null>(observedComposer?.binding ?? null);
   const rememberComposer = (key: string | null) => {
     sdk.rememberChatComposer(key, {
-      text: draft(), files: attachments.files(), selectedCommand,
-      binding: desktopHost && key && !projectConversation() && (draft() || attachments.files().length)
+      text: draftText(), textOwner: draftOwner(), files: attachments.retained(), selectedCommand,
+      binding: desktopHost && key && !projectConversation() && (draftText() || attachments.files().length)
         ? draftTarget() ?? binding() : null,
       ...(key === null ? { firstTurn: { agent: newChatAgent(), mode: sessionMode(), tier: draftTier()?.value ?? null, directory: initialDirectory() } } : {}),
     });
@@ -491,7 +576,7 @@ export function Chat(props: {
     rememberComposer(key);
   };
   if (observedComposer) {
-    draft.set(observedComposer.text);
+    restoreComposerText(observedComposer);
     attachments.replace(observedComposer.files as DraftFile[]);
   }
   effect(() => {
@@ -503,7 +588,7 @@ export function Chat(props: {
     if (key === observedSession && retained && retained !== observedComposer) {
       batch(() => {
         selectedCommand = retained.selectedCommand ?? null;
-        draft.set(retained.text);
+        restoreComposerText(retained);
         const target = retained.binding;
         if (target) untracked(() => {
           if (historyReady()) reconcileDraftTarget(target, binding());
@@ -511,7 +596,13 @@ export function Chat(props: {
         });
         if (key === null) initialDirectory.set(retained.firstTurn?.directory ?? null);
         if (retained.transferred && retained.transferFiles) attachments.transfer(retained.transferFiles);
-        else attachments.restoreSubmitted(retained.files as DraftFile[]);
+        else {
+          const files = retained.files as DraftFile[];
+          for (const file of untracked(attachments.retained)) {
+            if (isWorkspaceSelection(file) && !files.some(item => item.id === file.id)) attachments.remove(file.id);
+          }
+          attachments.restoreSubmitted(files);
+        }
       });
     }
     observedSession = key;
@@ -679,8 +770,15 @@ export function Chat(props: {
   let childRequest: { refresh: boolean } | null = null;
   let childNavigation = 0;
   const detailOwners = new Map<string, number>();
+  function applicationAccess() {
+    const chat = applicationSession(), scope = workbench.scope();
+    const grant = scope && chat?.instance && workbench.available("catalog") && applicationGrant(sdk, scope.project, scope.session, chat);
+    return grant && chat?.instance ? { grant, instance: chat.instance } : null;
+  }
   const historyResults = createHistoryResults(sdk, sessionKey, () => workbench.scope(),
-    link => workbench.openResult(link), () => workbench.error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined }), workbench.revision);
+    link => workbench.openResult(link), () => workbench.error.set({ key: "workbench.panel.cannot_open_this_resource", args: undefined }), workbench.revision, applicationAccess,
+    () => chatInstance()?.key === sessionKey() ? chatInstance()?.instance : undefined,
+    (run, call) => completion(resultOwner(), run, call)?.identity === null);
   const resetWindowRequests = () => {
     historyResults.clear();
     ++historyEpoch;
@@ -709,6 +807,10 @@ export function Chat(props: {
     const author = authors.get(row.key);
     if (author && row.kind === "text" && row.role === "assistant") row = { ...row, author_agent_id: author };
     const current = rows.get(row.key);
+    if (row.kind === "answer") {
+      const previous = current?.();
+      row = withAnswerEdits(row, previous?.kind === "answer" ? previous : undefined);
+    }
     if (current) current.set(row);
     else rows.set(row.key, signal(row));
   };
@@ -724,14 +826,25 @@ export function Chat(props: {
     droppedUnconfirmed.set(state.droppedUnconfirmed);
     canResume.set(state.canResume);
   };
-  const replace = (snapshot: Snapshot) => {
+  const replace = (snapshot: Snapshot, restoring?: Signal<ChatRow>) => {
     const { rows: committed, visibleOrder, groups: snapshotGroups, limited: detailLimited, unconfirmedRuns: _, ...state } = snapshot;
     const next = committed.map((row) => {
+      // A keyed item can stay mounted across a fast confirmation. Reconnect
+      // its signal only when the model returns the same authorized answer.
+      if (row.kind === "answer" && restoring?.().key === row.key) rows.set(row.key, restoring);
       upsert(row);
       return row.key;
     });
     const retained = new Set(next);
-    for (const key of rows.keys()) if (!retained.has(key)) rows.delete(key);
+    let hidden: Signal<ChatRow> | undefined;
+    for (const [key, entry] of rows) {
+      if (retained.has(key)) continue;
+      if (snapshot.requestAnswerHistory) {
+        const row = entry();
+        if (row.kind === "answer" && row.answer.run_id === snapshot.activeRun && row.source_seq === undefined) hidden = entry;
+      }
+      rows.delete(key);
+    }
     batch(() => {
       scrolling.set(state);
       keys.set(next);
@@ -740,6 +853,7 @@ export function Chat(props: {
       runState(state);
       limited.set(detailLimited);
     });
+    return hidden;
   };
   const report = (failure: unknown) => {
     const error = failure as Error;
@@ -899,8 +1013,61 @@ export function Chat(props: {
     if (current.length > 0) replace(model.applyHistoryDetails(current, details) as Snapshot);
   };
 
+  // A child read starts while the workbench still belongs to its parent.
+  const chatInstance = signal<{ key: string; instance?: string; sheetInstance?: string; grant: string | null } | null>(null);
+  const applicationHistoryStale = signal(false);
+  function retainSheetInstance(sheetInstance: string) {
+    const chat = chatInstance();
+    if (!chat || chat.key !== sessionKey() || chat.instance !== undefined) return;
+    const grant = historyGrant(chat.key);
+    if (grant && (chat.sheetInstance !== sheetInstance || chat.grant !== grant)) {
+      discardOtherInstances(sheetInstance);
+      chatInstance.set({ ...chat, sheetInstance, grant });
+    }
+  }
+  const reviewHistory = signal<{ grant: string; instance: string } | null>(null);
+  function reviewGrant(key: string) {
+    const { endpoint, subject } = sdk.connection();
+    return subject && reviewAllowed(sdk, key) ? JSON.stringify([endpoint, subject, sdk.generation, sdk.workspaceGeneration(), sdk.catalogGrantGeneration(), key]) : null;
+  }
+  function historyGrant(key: string) {
+    const { endpoint, subject } = sdk.connection();
+    return sheetAvailable(sdk, key) ? JSON.stringify([endpoint, subject, sdk.generation, sdk.workspaceGeneration(),
+      key, sdk.sheetGrantGeneration()]) : null;
+  }
+  function reviewInstance() {
+    const key = sessionKey(), history = reviewHistory();
+    return key && history && history.grant === reviewGrant(key) ? history.instance : undefined;
+  }
+  function historySourceGrant(key: string, view: SourceView) {
+    const grant = sourceGrant(sdk, key, view);
+    return grant && view === "research" ? JSON.stringify([grant, researchReadGeneration()]) : grant;
+  }
+  function sourceGrants(key: string) {
+    return { document: sourceGrant(sdk, key, "document"), trade: sourceGrant(sdk, key, "trade"), research: historySourceGrant(key, "research") };
+  }
+  function bindHistoryGrant(key: string, { history, grant, reviewGrant: review, sources }: HistoryRead) {
+    const current = historyGrant(key), catalog = reviewGrant(key);
+    const active = sourceGrants(key);
+    model.bindFeedbackGrant(JSON.stringify([current, active]));
+    model.bindReviewGrant(catalog ?? "");
+    const feedback = current && current === grant, evidence = catalog && catalog === review;
+    const allowed = (note: History["messages"][number]["workspace_feedback"]) => {
+      if (note?.version === 4) return sources.research && sources.research === active.research;
+      if (note?.version !== 3) return feedback;
+      const component = note.items?.[0]?.component;
+      const view = component === "paragraph" ? "document" : component === "chart" ? "trade" : null;
+      return view && sources[view] && sources[view] === active[view];
+    };
+    // A late page must not hide newer rows. Bind visibility to the grants used to filter this snapshot.
+    const messages = history.messages.map(message => ({ ...message,
+      ...(!allowed(message.workspace_feedback) && { workspace_feedback: null }), ...(!evidence && { tool_call: null }),
+    }));
+    return { history: { ...history, messages, feedback_read_grant: JSON.stringify([grant, sources]) }, sources: active };
+  }
   const readLatestHistory = async (key: string, room: string | null, cursor: string | null) => {
     let reserved = false;
+    const grant = historyGrant(key), review = reviewGrant(key), sources = sourceGrants(key);
     const history = (await sdk.invoke("chat.history", {
       session_key: key, limit: HISTORY_LIMIT, scrollback: {}, context_progress: true,
       ...(room ? { room_project_id: room } : {}),
@@ -915,11 +1082,19 @@ export function Chat(props: {
     })) as History;
     if (history?.session_key !== key || !Array.isArray(history.messages)) throw new MessageError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
     if (taskId && sdk.active() && !reserved) reservedTask.set(false);
-    return history;
+    return { history, grant, reviewGrant: review, sources };
   };
 
   const workflowRevision = signal(0);
-  const load = async (terminalRun?: string, preparedHistory?: History, correction?: number) => {
+  function confirmAnswer(state: RunState, hidden?: Signal<ChatRow>, pendingCommits: string[] = []) {
+    if (state.requestAnswerHistory && state.activeRun && !recovering()) {
+      void load(undefined, undefined, undefined, { run: state.activeRun, hidden, pendingCommits });
+      return true;
+    }
+    return false;
+  }
+  const load = async (terminalRun?: string, preparedHistory?: HistoryRead, correction?: number, confirmation?: { run: string; hidden?: Signal<ChatRow>; pendingCommits: string[] }) => {
+    const answerRun = confirmation?.run;
     const key = sessionKey();
     if (!key) return;
     if (settling()) {
@@ -932,7 +1107,7 @@ export function Chat(props: {
     const request = { pending: true };
     historyRequest = request;
     const recoveryRead = recovery.begin();
-    outcome.set(null);
+    if (!answerRun) outcome.set(null);
     const optionRequest = ++sessionOptionRead;
     if (firstMode && firstMode.key === key && firstMode.run === terminalRun) firstMode.terminalRead ??= optionRequest;
     const revision = liveRevision;
@@ -943,19 +1118,32 @@ export function Chat(props: {
     const generation = planGeneration;
     const readGeneration = fullHistoryGeneration;
     const valid = () => sdk.active() && readGeneration === fullHistoryGeneration && key === sessionKey();
-    const current = () => valid() && recovery.current(recoveryRead) && request === historyRequest;
+    const ownsHistory = () => valid() && request === historyRequest;
+    const current = () => ownsHistory() && recovery.current(recoveryRead);
+    // A scope change or failed read can invalidate the ticket without replacing this request.
+    const discardUnconfirmed = () => {
+      if (ownsHistory() && unconfirmed()) apply(model.discardSealedAnswers() as Patch);
+    };
+    let reconciled = false;
+    const rereadCommits = () => {
+      setTimeout(() => {
+        if (current()) void load();
+        else discardUnconfirmed();
+      }, COMMIT_REREAD_MS);
+    };
     if (recovering()) historyError.set(null);
     try {
       const room = roomProjectId();
       const position = sdk.observationPosition();
       const cursor = !preparedHistory && position?.target === key ? position.cursor : null;
-      let history = preparedHistory ?? await readLatestHistory(key, room, cursor);
-      if (cursor && current() && history.run_observation?.status === "resync_required") {
+      let read = preparedHistory ?? await readLatestHistory(key, room, cursor);
+      if (cursor && current() && read.history.run_observation?.status === "resync_required") {
         sdk.rememberObservation(null);
-        history = await readLatestHistory(key, room, null);
+        read = await readLatestHistory(key, room, null);
       }
+      const { history } = read;
       if (planRequest) finishPlanRead(generation, planRequest, history);
-      if (!valid()) return;
+      if (!valid() || (answerRun && answerRun !== activeRun())) return;
       const confirmed = readAgentBinding(history.session?.agent_binding);
       observeRun(history);
       if (!observeBinding(confirmed)) {
@@ -976,15 +1164,26 @@ export function Chat(props: {
         ? { run: prompt.run_id, text: prompt.content } : null;
       const observation = history.run_observation;
       const observed = observation?.status === "snapshot" || observation?.status === "changes" ? observation : undefined;
+      const bound = bindHistoryGrant(key, read);
       const snapshot = model.replaceHistory({
-        ...history,
+        ...bound.history,
         live_status_stale: liveRevision !== revision,
+        terminal_run: terminalRun ?? null,
       }, null) as Snapshot | null;
       if (!snapshot) throw new MessageError(props.t, { key: "chat.panel.history_unavailable", args: undefined });
+      const previousChat = chatInstance();
+      const chat = { key, instance: read.history.session_instance, grant: read.grant,
+        sheetInstance: read.history.session_instance === undefined && historyReady() && !recovering() &&
+          previousChat?.key === key && read.grant && previousChat.grant === read.grant ? previousChat.sheetInstance : undefined };
+      if (chat.instance) discardOtherInstances(chat.instance);
+      batch(() => { chatInstance.set(chat); applicationHistoryStale.set(false); });
+      reviewHistory.set(read.reviewGrant && read.history.session_instance && read.reviewGrant === reviewGrant(key)
+        ? { grant: read.reviewGrant, instance: read.history.session_instance } : null);
       latestHistoryRead = optionRequest;
       sdk.rememberObservation(typeof observed?.cursor === "string" ? { target: key, cursor: observed.cursor } : null);
       if (snapshot.scrollbackReset) { resetWindowRequests(); authors.clear(); }
       rememberAuthors(messages);
+      let hidden: Signal<ChatRow> | undefined;
       batch(() => {
         const agent = confirmed?.agent_id ?? history.session?.agent_id;
         sessionAgent.set(typeof agent === "string" && agent.trim() ? agent : null);
@@ -1019,7 +1218,10 @@ export function Chat(props: {
         waitingForAdmission.set(false);
         historyError.set(null);
         recovering.set(false);
-        replace(snapshot);
+        // A session switch can finish activating the workbench during the history read.
+        feedbackOwner.set(workbench.scope()?.session === key ? sheetOwner() : null);
+        historySources.set(bound.sources);
+        hidden = replace(snapshot, confirmation?.hidden);
         contextProgress.update((prior) => restoreContextProgress(prior, history.context_progress, key, progressAtRead));
         const terminal = liveRevision === revision ? readOutcome(history.outcome) : null;
         if (terminal) {
@@ -1033,25 +1235,46 @@ export function Chat(props: {
           void loadChildren(key);
         }
       });
+      // Only a recoverable legacy owner needs a directory read after reopening.
+      if (chat.instance === undefined && !chat.sheetInstance && read.grant && read.grant === historyGrant(key) &&
+          needsSheetConfirmation(key)) {
+        void sdk.invoke("workbench.list", { session: key, presentation: "editor" }).then(result => {
+          const instance = (result as { session_instance?: string })?.session_instance;
+          if (current() && chatInstance() === chat && read.grant === historyGrant(key) && typeof instance === "string" && instance) {
+            retainSheetInstance(instance);
+          }
+        }, () => { /* Keep unverified feedback hidden. */ });
+      }
       if (deferred && deferred === deferredSessionOptionRefresh && history.session) deferredSessionOptionRefresh = null;
       flushSessionOptionRefresh();
       historyResults.add(messages);
       void loadDetails(key, messages, true);
-      // A live terminal or a committed finish marker can arrive before the projected row.
-      if ((terminalRun && snapshot.unconfirmedRuns.includes(terminalRun)) ||
-          (observed?.status === "changes" && Array.isArray(observed.markers) && observed.markers.some((marker) =>
-            marker?.phase === "finished" && snapshot.unconfirmedRuns.includes(marker.run_id)))) {
-        setTimeout(() => { if (current()) void load(); }, COMMIT_REREAD_MS);
-      }
+      // Confirmation replaces this request, so it must also own any outstanding commit reread.
+      const pendingCommits = snapshot.unconfirmedRuns.filter(run => run === terminalRun ||
+        confirmation?.pendingCommits.includes(run) ||
+        (observed?.status === "changes" && Array.isArray(observed.markers) && observed.markers.some(marker =>
+          marker?.phase === "finished" && marker.run_id === run)));
+      if (!answerRun && current() && confirmAnswer(snapshot, hidden, pendingCommits)) return;
+      if (pendingCommits.length) rereadCommits();
+      reconciled = true;
     } catch (failure) {
       if (planRequest) acceptPlan(generation, { kind: "failed", request: planRequest });
       if (current()) {
+        const denied = historyDenied(failure);
+        if (answerRun && !denied) {
+          if (answerRun === activeRun()) {
+            report(failure);
+            if (confirmation?.pendingCommits.length) rereadCommits();
+          }
+          return;
+        }
         recovery.clear();
-        if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) denyHistory(key);
+        if (denied) denyHistory(key);
         historyError.set((failure as Error).message);
       }
     } finally {
       request.pending = false;
+      if (!reconciled) discardUnconfirmed();
       if (current()) loading.set(false);
     }
   };
@@ -1066,16 +1289,22 @@ export function Chat(props: {
     olderFailed.set(false);
     try {
       const room = roomProjectId();
+      const grant = historyGrant(key), review = reviewGrant(key), sources = sourceGrants(key);
       const history = (await sdk.invoke("chat.history", {
         session_key: key, limit: HISTORY_LIMIT, scrollback: { before },
         ...(room ? { room_project_id: room } : {}),
       })) as History;
       if (!current() || before !== scrolling().nextBefore) return;
       if (history?.session_key !== key || !Array.isArray(history.messages)) throw new MessageError(props.t, { key: "chat.panel.history_invalid", args: undefined });
-      const snapshot = model.prependHistory(history, before) as Snapshot | null;
+      const bound = bindHistoryGrant(key, { history, grant, reviewGrant: review, sources });
+      const snapshot = model.prependHistory(bound.history, before) as Snapshot | null;
       if (!snapshot) throw new MessageError(props.t, { key: "chat.panel.history_mismatch", args: undefined });
       rememberAuthors(history.messages);
-      replace(snapshot);
+      batch(() => {
+        feedbackOwner.set(workbench.scope()?.session === key ? sheetOwner() : null);
+        historySources.set(bound.sources);
+        replace(snapshot);
+      });
       if (!snapshot.needsLatest) {
         historyResults.add(history.messages);
         void loadDetails(key, history.messages, false);
@@ -1083,7 +1312,7 @@ export function Chat(props: {
     } catch (failure) {
       if (!current() || before !== scrolling().nextBefore) return;
       olderFailed.set(true);
-      if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) {
+      if (historyDenied(failure)) {
         invalidateHistory();
         denyHistory(key);
         historyError.set(failure.message);
@@ -1134,25 +1363,69 @@ export function Chat(props: {
       // A stopped run can withdraw a pending card without an approval decision.
       if (patch.terminalRun && approvals.pendingCount() && !approvals.writing()) void approvals.refresh();
       void load(patch.terminalRun, undefined, patch.planRequest);
-    }
+    } else confirmAnswer(patch);
   };
 
   const resultLinks = signal<{ owner: string; run: string; call?: string; link: ResultLink }[]>([]);
+  // A completion can precede its directory read or yield no link at all. Retain only bounded result identities.
+  type Completion = { owner: string; run: string; call: string; identity: string | null };
+  const completions = signal<Completion[]>([]);
+  function completion(owner: string | null, run: string, call: string) {
+    return completions().find(item => item.owner === owner && item.run === run && item.call === call);
+  }
   const evidence = signal<EvidenceRef | null>(null);
   function resultOwner() {
     const scope = workbench.scope();
     return scope && JSON.stringify([scope.endpoint, scope.subject, scope.connection, scope.project, scope.project_generation, scope.session]);
   }
-  async function rememberResults(run: string, call: unknown, tool: string, output: unknown) {
+  function sheetOwner() {
+    const owner = resultOwner();
+    return owner && JSON.stringify([owner, sdk.sheetGrantGeneration()]);
+  }
+  async function rememberResults(run: string, call: unknown, tool: string, success?: { output?: unknown }) {
     const owner = resultOwner(), session = sessionKey();
     if (!owner || !session || recovering() || !historyReady()) return;
     const callId = typeof call === "string" ? call : undefined;
-    const objects = toolObjects(session, tool, output);
+    const prior = callId ? completion(owner, run, callId) : undefined;
+    const output = success?.output;
+    const application = tool === "workspace_document" && applicationReceipt(session, tool, run, call, output, applicationAccess(), applicationAccess);
+    const objects = application ? [] : toolObjects(session, tool, output);
+    let pending: Completion | undefined;
+    if (callId) {
+      // Never retain tool output, document bodies, or error text. A null identity blocks this address.
+      const identity = application ? JSON.stringify([tool, application.ref.key.id, application.ref.revision, application.instance, application.requestId]) :
+        objects.length ? JSON.stringify([tool, objects.slice(-HISTORY_LIMIT).map(ref => [ref.key.kind, ref.key.id, ref.revision])]) : null;
+      if (prior) {
+        if (prior.identity !== identity) {
+          historyResults.block(run, callId, HISTORY_LIMIT);
+          if (prior.identity === null) return;
+          completions.update(items => items.map(item => item === prior ? { ...item, identity: null } : item));
+          resultLinks.update(items => items.filter(item => item.owner !== owner || item.run !== run || item.call !== callId));
+        }
+        return;
+      }
+      const retained = completions().filter(item => item.owner === owner);
+      // Never evict a conflicting address to admit another call from the same run.
+      if (retained.length === HISTORY_LIMIT) {
+        const previousRun = retained.findIndex(item => item.run !== run);
+        if (previousRun === -1) return;
+        retained.splice(previousRun, 1);
+      }
+      if (identity === null) historyResults.block(run, callId);
+      pending = { owner, run, call: callId, identity };
+      completions.set([...retained, pending]);
+    }
+    if (application) {
+      const link: ResultLink = { ref: application.ref, instance: application.instance,
+        current: () => application.current() && resultLinks().some(item => item.link === link) };
+      resultLinks.update(items => [...items.filter(item => item.owner === owner), { owner, run, call: callId, link }].slice(-HISTORY_LIMIT));
+      return;
+    }
     if (!objects.length) return;
     const links: ResultLink[] = [];
     if (tool === "canvas") links.push(...objects.map(ref => ({ ref })));
     else {
-      // Core tool replies omit the session instance. Bind only while the original directory is authorized.
+      // Ordinary document replies omit the session instance. Bind only while the original directory is authorized.
       try {
         const directory = await sdk.invokeOnConnection("workbench.list", { session, presentation: "editor" }) as {
           session_instance: string; keys: ResultLink["ref"]["key"][] };
@@ -1162,7 +1435,7 @@ export function Chat(props: {
         }
       } catch { return; }
     }
-    if (owner !== resultOwner() || !sdk.active()) return;
+    if (owner !== resultOwner() || !sdk.active() || (pending && !completions().includes(pending))) return;
     resultLinks.update(previous => {
       const retained = previous.filter(item => item.owner === owner);
       const fresh = links.filter(link => !retained.some(item => item.run === run && item.call === callId &&
@@ -1212,8 +1485,8 @@ export function Chat(props: {
     }
     if (event.topic === "stream.agent_trace" && data?.run_id && data.run_id === run &&
         (!data.session_key || data.session_key === sessionKey()) && data.event?.kind === "tool_call_completed" &&
-        data.event.call?.tool_name && data.event.result?.Success && Number.isSafeInteger(data.seq) && data.seq! >= 0) {
-      void rememberResults(run, data.event.call.tool_id, data.event.call.tool_name, data.event.result.Success.output);
+        data.event.call?.tool_name && data.event.result && Number.isSafeInteger(data.seq) && data.seq! >= 0) {
+      void rememberResults(run, data.event.call.tool_id, data.event.call.tool_name, data.event.result.Success);
     }
     const halt = terminal && data?.summary ? model.haltToken(data.summary) ?? null : null;
     if (event.topic === "stream.agent_trace" && data?.run_id && data.event?.kind === "tool_call_completed" &&
@@ -1306,10 +1579,11 @@ export function Chat(props: {
   const recovery = recoveryControls(sdk, () => ({ key: sessionKey(), selection: conversationEpoch }),
     () => load(), () => stop(true), key => roomProjectId() !== null
       ? sdk.navigate("aleph:chat", { session_key: key })
-      : switchConversation(key), () => props.t.locale() === "zh-Hans");
+      : switchConversation(key), props.t);
   sdk.on("sessions.changed", ({ topic, data }) => {
     if (topic === "sessions.changed" && (data as { session_key?: string } | null)?.session_key === sessionKey()) {
       workflowRevision.update(n => n + 1);
+      if (sdk.connection().workspace_apps_v1) applicationHistoryStale.set(true);
       void load();
     }
   });
@@ -1346,7 +1620,7 @@ export function Chat(props: {
   const canChangeConversation = () => !composing() && !savingSessionOption() && !attachments.picking();
   const switchConversation = (key: string | null, force = false,
     { name = null, preparedHistory, restoreDraft, fresh, newCommand }: {
-      name?: string | null; preparedHistory?: History; restoreDraft?: string; fresh?: boolean; newCommand?: () => boolean;
+      name?: string | null; preparedHistory?: HistoryRead; restoreDraft?: string; fresh?: boolean; newCommand?: () => boolean;
     } = {}, discard = false,
   ): boolean => {
     if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey())) return false;
@@ -1437,7 +1711,7 @@ export function Chat(props: {
       lastCommittedPrompt.set(null);
       modeHelp.set(null);
       selectedCommand = retained?.selectedCommand ?? null;
-      draft.set(retained?.text ?? "");
+      restoreComposerText(retained);
       selectedModel.set(null);
       if (key === null) newChatAgent.set(retained?.firstTurn?.agent ?? (desktopHost ? "main" : null));
       sessionMode.set(restored?.mode ?? null);
@@ -1490,8 +1764,8 @@ export function Chat(props: {
       if ((data as { session_key?: string } | null)?.session_key === key) changed = true;
     });
     try {
-      const history = await readLatestHistory(key, null, null);
-      if (current() && switchConversation(key, false, { preparedHistory: history }) && changed) retryPlan();
+      const preparedHistory = await readLatestHistory(key, null, null);
+      if (current() && switchConversation(key, false, { preparedHistory }) && changed) retryPlan();
     } catch {
       if (current()) notice.set({ key: "chat.panel.subagent_unavailable", args: undefined });
     } finally {
@@ -1788,30 +2062,140 @@ export function Chat(props: {
     }
   }
 
-  function returnSelection({ ref, summary, instance, note }: SelectionFeedback) {
-    const owner = resultOwner();
-    if (!owner || ref.key.session !== sessionKey() || visibleWorkspace() !== ref.key.kind || composing() || sending() ||
-        !sameResource(workbench.resource()?.key, ref.key) || (instance && workbench.loaded()?.sheet?.instance() !== instance) ||
+  function lineOwner() {
+    const owner = resultOwner(), instance = reviewInstance();
+    return owner && instance && sdk.connection().workspace_selection_v2 === true && workbench.available("catalog") &&
+      sessionReady() && !historyFailed() && !recovering() ? JSON.stringify([owner, sdk.catalogGrantGeneration(), instance]) : null;
+  }
+  function sourceOwner(view: SourceView, instance?: string) {
+    const chat = chatInstance(), owner = resultOwner();
+    if (!owner || !instance || chat?.instance !== instance || chat.key !== sessionKey() || !sessionReady() ||
+        historyFailed() || recovering() || !workbench.available(view)) return null;
+    const grant = sourceGrant(sdk, chat.key, view);
+    return grant && JSON.stringify([owner, grant, instance]);
+  }
+  function feedbackGrant(files: DraftFile[]) {
+    const first = files[0];
+    if (!first || !("selection" in first)) return null;
+    const view = selectionView(first);
+    if (!view || files.some(file => selectionView(file) !== view)) return null;
+    if (view === "catalog") return lineOwner();
+    if (view === "sheet") return workbench.available(view) ? sheetOwner() : null;
+    return sourceOwner(view, first.selection.instance);
+  }
+  function designBinding(id: string, instance: string, revision: string) {
+    const scope = workbench.scope();
+    if (!sdk.active() || !scope || scope.session !== sessionKey() || !workbench.available("design_draft") || !instance) return null;
+    return { endpoint: scope.endpoint, subject: scope.subject, project: scope.project, session: scope.session,
+      generation: JSON.stringify([scope.connection, scope.project_generation]), kind: "design_draft", id, instance, revision };
+  }
+  async function currentDesign({ ref, instance }: Omit<SelectionFeedback, "note">) {
+    const { key, revision, selection } = ref;
+    if (!instance || key.session !== sessionKey() || !("shape_id" in selection)) return false;
+    const source = designBinding(key.id, instance, revision);
+    if (!source) return false;
+    const pick = designPick(source, "main", [selection.shape_id]);
+    let changed = false;
+    const stop = sdk.on("canvas.updated", ({ data }) => {
+      const event = data as { canvas_id?: string; revision?: number } | null;
+      if (event?.canvas_id === key.id && String(event.revision) !== revision) changed = true;
+    });
+    try {
+      const directory = await sdk.invoke("workbench.list", { session: key.session, presentation: "design_draft" }) as {
+        session_instance: string; keys: (typeof key)[] };
+      if (changed || directory.session_instance !== instance || !directory.keys.some(item => sameResource(item, key)) ||
+          !canQuote(pick, designBinding(key.id, instance, revision))) return false;
+      const { canvas } = await sdk.invoke("canvas.get", { canvas_id: key.id }) as {
+        canvas: { id: string; revision: number; shapes: { id: string }[] } };
+      return !changed && Number.isSafeInteger(canvas.revision) && canQuote(pick, designBinding(canvas.id, directory.session_instance, String(canvas.revision))) &&
+        canvas.shapes.filter(shape => shape.id === selection.shape_id).length === 1;
+    } catch { return false; } finally { stop(); }
+  }
+  function isDesignSelection(file: DraftFile) {
+    return "selection" in file && file.selection.ref.key.kind === "design_draft";
+  }
+  async function returnDesign(feedback: SelectionFeedback, current: () => boolean) {
+    const epoch = conversationEpoch, revision = recoveryDraftRevision, resource = workbench.resource();
+    const valid = await currentDesign(feedback);
+    if (!current() || epoch !== conversationEpoch || resource !== workbench.resource() || revision !== recoveryDraftRevision) return true;
+    if (valid) returnSelection(feedback);
+    return valid;
+  }
+  let sourceRead = 0;
+  function sourceFeedback(view: SourceView, instance?: string): SourceFeedback | undefined {
+    const owner = sourceOwner(view, instance), origin = workbench.resource();
+    if (!owner || !instance || !origin) return;
+    return async (ref, summary, current) => {
+      const token = ++sourceRead, epoch = conversationEpoch, revision = recoveryDraftRevision;
+      const valid = () => token === sourceRead && epoch === conversationEpoch && revision === recoveryDraftRevision &&
+        origin === workbench.resource() && owner === sourceOwner(view, instance) && current();
+      if (!valid()) return;
+      const read = researchReadGeneration();
+      const available = await currentSource(sdk, ref, instance).catch(() => false);
+      if (!valid()) return;
+      if (!available || (view === "research" && read !== researchReadGeneration())) {
+        notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+        return;
+      }
+      returnSelection({ ref, summary, instance, note: "" }, view === "trade" ? origin.key : undefined);
+    };
+  }
+
+  function returnSelection({ ref, summary, instance, note }: SelectionFeedback, surface?: SelectionFeedback["ref"]["key"]) {
+    const lines = ref.key.kind === "surface", design = ref.key.kind === "design_draft";
+    const files = attachments.files();
+    const source = ref.key.kind === "research" ? "research" : ref.key.kind === "simulation" ? "trade" : ref.key.kind === "document" ? "document" : null;
+    const loaded = workbench.loaded();
+    const loadedInstance = source === "research" ? chatInstance()?.instance : surface ? loaded?.catalog?.session_instance : design ? loaded?.designInstance : lines ? reviewInstance() : source === "trade" ? loaded?.recordInstance : loaded?.sheet?.instance();
+    const owner = source ? sourceOwner(source, instance) : lines ? lineOwner() : ref.key.kind === "sheet" ? sheetOwner() : resultOwner();
+    if (!owner || ref.key.session !== sessionKey() || visibleWorkspace() !== (surface || lines ? "catalog" : source ?? ref.key.kind) || composing() || sending() ||
+        (design ? files.length > 0 : files.some(isDesignSelection)) ||
+        (surface && (surface.kind !== "surface" || source !== "trade")) ||
+        !sameResource(workbench.resource()?.key, surface ?? ref.key) || ((lines || design || instance) && loadedInstance !== instance) ||
         !attachments.addSelection({ ref, instance, summary }, owner)) {
       notice.set({ key: "workbench.panel.cannot_attach_feedback_to_the_current_draft", args: undefined });
       return;
     }
     draft.set(appendFeedback(draft(), note));
-    workbench.close();
+    if (source || lines || design || ref.key.kind === "sheet") workbench.returnToComposer();
+    else workbench.close();
+  }
+
+  function beginSheetFeedback() {
+    const owner = sheetOwner(), epoch = conversationEpoch, revision = recoveryDraftRevision;
+    return (feedback: SelectionFeedback) => {
+      if (!sdk.active() || epoch !== conversationEpoch || owner !== sheetOwner()) return;
+      if (revision !== recoveryDraftRevision) {
+        notice.set({ key: "workbench.panel.cannot_attach_feedback_to_the_current_draft", args: undefined });
+        return;
+      }
+      returnSelection(feedback);
+    };
   }
 
   async function currentSelection(entry: DraftFile) {
     if (!("selection" in entry)) return true;
     const { ref, instance } = entry.selection;
     const { key, revision, selection } = ref;
-    if (entry.owner !== resultOwner() || key.session !== sessionKey()) return false;
+    if (key.session !== sessionKey() || entry.owner !== (isWorkspaceSelection(entry) ? feedbackGrant([entry]) : resultOwner())) return false;
     try {
-      if (key.kind === "sheet" && "row_id" in selection && instance && workbench.available("sheet")) {
+      if (key.kind === "surface" && "type" in selection && selection.type === "lines" && instance && instance === reviewInstance()) {
+        const project = workbench.scope()?.project;
+        if (catalogMemory(sdk, key.session, project, key.id)?.evidenceInstance !== instance) return false;
+        const read = await readCatalog(sdk, { ...key, kind: "surface" }, project);
+        return entry.owner === lineOwner() && read.session_instance === instance && read.document.revision === revision &&
+          read.can_edit === true && currentLines(read, selection);
+      }
+      if (key.kind === "sheet" && "type" in selection && selection.type === "cells" && instance && workbench.available("sheet")) {
         const result = await readSheet(sdk, { ...key, kind: "sheet" }, "editor");
         const grid = result.document.body;
-        return entry.owner === resultOwner() && workbench.available("sheet") && result.session_instance === instance &&
-          result.document.revision === revision && grid.kind === "sheet" && grid.rows.includes(selection.row_id) && grid.columns.includes(selection.column_id);
+        return entry.owner === sheetOwner() && workbench.available("sheet") && result.session_instance === instance &&
+          result.document.revision === revision && grid.kind === "sheet" && includesRange(grid, selection);
       }
+      if ((key.kind === "research" || key.kind === "document" || key.kind === "simulation") && instance) {
+        return await currentSource(sdk, ref, instance) && entry.owner === feedbackGrant([entry]);
+      }
+      if (key.kind === "design_draft") return currentDesign(entry.selection);
       if (key.kind === "canvas" && "shape_id" in selection && workbench.available("canvas")) {
         const { canvas } = await sdk.invoke("canvas.get", { canvas_id: key.id }) as {
           canvas: { id: string; revision: number; shapes: { id: string }[] } };
@@ -1864,22 +2248,74 @@ export function Chat(props: {
   const catalogParams = ({ binding, ...request }: CatalogSend) => ({
     ...request, ...(binding ? { expected_revision: binding.revision } : {}),
   });
-  const recoverCatalogSend = async (request: CatalogSend): Promise<CanvasSendResult> => {
-    const { session_key: key, idempotency_key: attempt } = request;
-    if (!sdk.chatSendUnknown(key, attempt)) return "refused";
+  async function recoverStructuredSend(params: Record<string, unknown>, target: AgentBinding | null,
+      lookup: "catalog_recovery" | "workspace_feedback_recovery"): Promise<CanvasSendResult> {
+    const { session_key: key, idempotency_key: attempt } = params;
+    if (typeof key !== "string" || typeof attempt !== "string" || !sdk.chatSendUnknown(key, attempt)) return "refused";
     const epoch = conversationEpoch;
-    const lease = sdk.acquireChatSend(key, { attempt, text: "", files: [], binding: request.binding ?? null });
+    const lease = sdk.acquireChatSend(key, { attempt, text: "", files: [], binding: target });
     if (!lease) return "refused";
     try {
       // Older Gateways require a string message and cannot dispatch this lookup as a new turn.
-      await sdk.sendChat({ ...catalogParams(request), message: { catalog_recovery: request.message } }, lease, request.binding);
-    } catch {
+      await sdk.sendChat({ ...params, message: { [lookup]: params.message } }, lease, target);
+    } catch (failure) {
+      if (lookup === "workspace_feedback_recovery" && selectionDenied(failure)) {
+        if (sdk.active() && epoch === conversationEpoch && key === sessionKey()) {
+          notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+        }
+        return "refused";
+      }
       return "unknown";
     }
     // The receipt may name a finished run. Only history can tell us which run is active.
     if (sdk.active() && epoch === conversationEpoch && key === sessionKey()) await load();
     return "sent";
+  }
+  const recoverCatalogSend = (request: CatalogSend) =>
+    recoverStructuredSend(catalogParams(request), request.binding ?? null, "catalog_recovery");
+  const feedbackMatches = (request: FeedbackRequest) => request.owner === feedbackGrant(request.files) &&
+    request.binding?.revision === binding()?.revision && request.binding?.agent_id === binding()?.agent_id;
+  const feedbackLookup = () => {
+    const request = sdk.feedbackRequest(sessionKey());
+    return request && feedbackMatches(request) ? request : undefined;
   };
+  function feedbackTextOwner(selectionInstance?: string) {
+    const chat = chatInstance(), owner = resultOwner(), agent = binding();
+    if (!owner || !chat || chat.key !== sessionKey() || !historyReady() || historyFailed() || recovering()) return null;
+    // A new selection is provisional until currentSelection verifies it before dispatch.
+    const sheetInstance = chat.grant === historyGrant(chat.key) ? chat.sheetInstance : undefined;
+    const instance = chat.instance === undefined ? sheetInstance ?? selectionInstance : chat.instance;
+    if (!instance || (selectionInstance !== undefined && selectionInstance !== instance)) return null;
+    if (chat.instance !== undefined) return JSON.stringify([owner, instance, agent?.agent_id, agent?.revision]);
+    // Without a history instance, even text-only recovery depends on the original sheet grant.
+    return workbench.available("sheet") ? JSON.stringify([sheetOwner(), instance, agent?.agent_id, agent?.revision]) : null;
+  }
+  function needsSheetConfirmation(key: string) {
+    // Rebuild the owner with its candidate instance to check scope, grant and agent before I/O.
+    const composer = sdk.chatComposer(key);
+    const eligible = (owner?: string | null) => {
+      if (!owner) return false;
+      const [, instance] = JSON.parse(owner);
+      return owner === feedbackTextOwner(instance);
+    };
+    return eligible(composer?.textOwner) || composer?.failedFeedback?.some(item => eligible(item.textOwner)) ||
+        (composer?.files as DraftFile[] | undefined)?.some(file => "selection" in file && eligible(file.recoveryOwner)) ||
+        eligible(sdk.feedbackRequest(key)?.textOwner) || sdk.chatAttachmentReservations?.(key).some(file =>
+          "selection" in file && isSheetSelection(file) && file.owner === sheetOwner() && eligible(file.recoveryOwner));
+  }
+  const failedFeedback = () => sdk.chatComposer(sessionKey())?.failedFeedback?.find(request =>
+    request.textOwner === feedbackTextOwner() && (!("params" in request) || feedbackMatches(request)));
+  const canRestoreFeedback = () => canRecoverDraft() && !targetBlocked() && !sdk.chatSendUnknown(sessionKey());
+  function restoreFeedback() {
+    const key = sessionKey(), request = failedFeedback();
+    if (!key || !request || !canRestoreFeedback()) return;
+    sdk.restoreFeedbackDraft(key, request);
+    focusComposer();
+  }
+  function checkFeedbackReceipt() {
+    const request = feedbackLookup();
+    if (request) void recoverStructuredSend(request.params, request.binding, "workspace_feedback_recovery");
+  }
 
   const sendMessageInternal = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode, retry?: { receipt?: string; catalogRequest?: CatalogSend }): Promise<CanvasSendResult> => {
     const preserveDraft = retry !== undefined;
@@ -1889,7 +2325,34 @@ export function Chat(props: {
     if (queueMode === "force_insert" && !canForceInsert()) return "refused";
     if (queueMode ? !key || !canQueue() : !canSend()) return "refused";
     const originalFiles = attachments.files();
-    const submittedFiles = preserveDraft ? [] : [...attachments.files()];
+    const filesUnchanged = () => {
+      const current = attachments.files();
+      return current.length === originalFiles.length && current.every((file, index) => file === originalFiles[index]);
+    };
+    const submittedFiles = preserveDraft ? [] : [...originalFiles];
+    if (!canvasAttachments && submittedFiles.some(file => "expiredResearch" in file)) {
+      notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+      return "refused";
+    }
+    const design = !canvasAttachments && submittedFiles.some(isDesignSelection);
+    if (design && (submittedFiles.length !== 1 || text !== draft() || queueMode || taskId || text.trimStart().startsWith("/"))) {
+      notice.set({ key: "workbench.panel.selection_separate", args: undefined });
+      return "refused";
+    }
+    const selection = !canvasAttachments && submittedFiles.some(isWorkspaceSelection);
+    const view = selection ? selectionView(submittedFiles[0]) : undefined;
+    const lines = view === "catalog";
+    const owner = selection ? feedbackGrant(submittedFiles) : undefined;
+    const feedback = selection && workspaceFeedback(submittedFiles, text, key, owner);
+    if (selection && (text !== draft() || queueMode || taskId || text.trimStart().startsWith("/") ||
+        !view || submittedFiles.some(file => selectionView(file) !== view))) {
+      notice.set({ key: lines ? "chat.panel.evidence_separate" : "workbench.panel.selection_separate", args: undefined });
+      return "refused";
+    }
+    if (selection && !feedback) {
+      notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+      return "refused";
+    }
     const expiredCaptures = () => submittedFiles.filter(file => "capture" in file &&
       (file.owner !== resultOwner() || !designAvailable() || !workbench.available(file.view)));
     const rejectCaptures = (files: DraftFile[]) => {
@@ -1911,15 +2374,6 @@ export function Chat(props: {
     const submittedText = draft();
     const submittedRevision = draftRevision;
     const submittedEpoch = conversationEpoch;
-    const lease = sdk.acquireChatSend(key, {
-      attempt: retry?.catalogRequest?.idempotency_key,
-      text: canvasAttachments ? "" : preserveDraft ? text : submittedText,
-      files: canvasAttachments ? [] : submittedFiles,
-      binding: desktopHost && key && !projectConversation() ? submittedBinding : null,
-    });
-    if (!lease) return "refused";
-    closeVoice();
-    const sendIsStale = () => !sdk.active() || submittedEpoch !== conversationEpoch || key !== sessionKey();
     const params: Record<string, unknown> = retry?.catalogRequest ? catalogParams(retry.catalogRequest) : {
       ...conversationTurnOptions(), ...chatTurnInput(message, retry?.receipt), channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
     };
@@ -1930,26 +2384,43 @@ export function Chat(props: {
     const room = roomProjectId();
     if (room && !retry?.catalogRequest) params.project_id = room;
     if (taskId) params.worktree_id = taskId;
+    if (feedback) params.message = feedback;
+    const request = feedback && owner ? { params, owner, binding: submittedBinding, text: submittedText, files: submittedFiles,
+      textOwner: feedbackTextOwner(feedback.selection.items[0].session_instance) } : undefined;
+    const lease = sdk.acquireChatSend(key, {
+      attempt: feedback ? String(params.idempotency_key) : retry?.catalogRequest?.idempotency_key,
+      feedback: request,
+      canRestoreFeedback: request && ((textOnly) => sdk.active() && submittedEpoch === conversationEpoch && key === sessionKey() &&
+        request.textOwner === feedbackTextOwner() && (textOnly ? !targetBlocked() : feedbackMatches(request)) &&
+        !composing() && !attachments.picking()),
+      text: canvasAttachments ? "" : preserveDraft ? text : submittedText,
+      files: canvasAttachments ? [] : submittedFiles,
+      binding: desktopHost && key && !projectConversation() ? submittedBinding : null,
+    });
+    if (!lease) return "refused";
+    closeVoice();
+    const sendIsStale = () => !sdk.active() || submittedEpoch !== conversationEpoch || key !== sessionKey();
     ++childNavigation;
     haltToken.set(null);
     notice.set(null);
     if (canvasAttachments) {
       if (canvasAttachments.length) params.attachments = canvasAttachments;
     } else if (submittedFiles.length) {
+      const revisions = feedback ? watchSelectionRevisions(sdk, feedback) : undefined;
       try {
         const directoryUnchanged = directory.guardSubmission();
         for (const file of submittedFiles) {
           if ("selection" in file && !await currentSelection(file)) {
-            if (!sendIsStale() && originalFiles === attachments.files()) {
-              attachments.remove(file.id);
+            lease.finish("refused");
+            if (!sendIsStale() && filesUnchanged()) {
+              if (!selection) attachments.remove(file.id);
               notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
             }
-            lease.finish("refused");
             return "refused";
           }
         }
-        const payload = await attachments.payload(submittedFiles);
-        if (!attachments.active() || sendIsStale() || originalFiles !== attachments.files() || submittedRevision !== draftRevision || !directoryUnchanged()) {
+        const payload = feedback || design ? [] : await attachments.payload(submittedFiles);
+        if (!attachments.active() || sendIsStale() || !filesUnchanged() || submittedRevision !== draftRevision || !directoryUnchanged()) {
           lease.finish("refused");
           return "refused";
         }
@@ -1965,11 +2436,27 @@ export function Chat(props: {
           lease.finish("refused");
           return "refused";
         }
-        params.attachments = payload;
+        if (feedback || design) {
+          const changed = design ? !workbench.available("design_draft") || !("selection" in submittedFiles[0]) || submittedFiles[0].owner !== resultOwner()
+            : revisions?.changed() || owner !== feedbackGrant(submittedFiles);
+          if (changed || targetBlocked() ||
+              submittedBinding?.revision !== binding()?.revision || submittedBinding?.agent_id !== binding()?.agent_id ||
+              room !== roomProjectId() || composing()) {
+            lease.finish("refused");
+            notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+            return "refused";
+          }
+          const chat = chatInstance();
+          if (feedback && view === "sheet" && (!chat?.sheetInstance || chat.grant !== historyGrant(chat.key))) {
+            retainSheetInstance(feedback.selection.items[0].session_instance);
+          }
+        } else params.attachments = payload;
       } catch {
         if (attachments.active() && !sendIsStale()) notice.set({ key: "chat.panel.attachment_read_failed", args: undefined });
         lease.finish("refused");
         return "refused";
+      } finally {
+        revisions?.release();
       }
     }
     let interruptedHistory = invalidateFullHistory();
@@ -2016,7 +2503,7 @@ export function Chat(props: {
           const retained = sdk.chatComposer(result.session_key);
           if (retained) {
             selectedCommand = retained.selectedCommand ?? null;
-            draft.set(retained.text);
+            restoreComposerText(retained);
             attachments.replace(retained.files as DraftFile[]);
           }
         }
@@ -2066,6 +2553,16 @@ export function Chat(props: {
       if (sendIsStale()) return "refused";
       if (!queueMode) apply(model.resolveSend(key ?? "", null, Date.now()) as Patch);
       if (failure instanceof RpcError && failure.code !== HOST_UNAVAILABLE) {
+        if (feedback && failure.code === -32602 && failure.message === "Invalid params: invalid type: map, expected a string") {
+          // The unsupported-service notice promises a retained draft, which requires a verified owner.
+          notice.set({ key: !request?.textOwner || request.textOwner !== feedbackTextOwner() ? "workbench.panel.selection_unavailable"
+            : lines ? "chat.panel.evidence_unsupported" : "workbench.panel.selection_unsupported", args: undefined });
+          return "refused";
+        }
+        if (feedback && selectionDenied(failure)) {
+          notice.set({ key: "workbench.panel.selection_unavailable", args: undefined });
+          return "refused";
+        }
         if (key && binding() && switchFailure(failure) === "conflict") {
           agentChange.set({ state: "checking", reason: "conflict" });
           void load();
@@ -2250,7 +2747,10 @@ export function Chat(props: {
         clearDraftTextAndSyncComposer(null);
         startConversation();
         break;
-      case "clear": cleared.set(new Set(visibleKeys())); break;
+      case "clear":
+        workbench.navigation(true);
+        cleared.set(new Set(visibleKeys()));
+        break;
       case "detail":
         if (!arg) { notice.set({ key: "chat.panel.detail_usage", args: { detail: String(detail) } }); break; }
         detail = option(["brief", "full"]);
@@ -2330,6 +2830,7 @@ export function Chat(props: {
   const send = async (insert?: "force_insert") => {
     if (targetBlocked() || actionPending || !sdk.active() || composing() || thinking.open() || thinking.busy()) return;
     const input = draft();
+    if (attachments.files().some(file => isWorkspaceSelection(file) || isDesignSelection(file))) return sendDraftMessage(input, insert);
     providers.set(null);
     const thinkingCommand = /^\/(thinking|think)(?:\s+(.+))?$/is.exec(input.trim());
     if (thinkingCommand) {
@@ -2525,6 +3026,56 @@ export function Chat(props: {
       if (current()) report(failure);
     }
   };
+  // A virtualized list can contain authorized rows it has never mounted. Track row identities, not keys reused on refresh.
+  const rendered: RenderedTranscript = {
+    answers: new WeakSet(), prose: new WeakMap(),
+    feedbackVisible: component => {
+      const key = sessionKey();
+      if (component) {
+        const view = component === "evidence" ? "research" : component === "paragraph" ? "document" : "trade";
+        const grant = key && historySourceGrant(key, view);
+        return !!grant && historySources()?.[view] === grant && workbench.scope()?.session === key &&
+          sessionReady() && !recovering() && !historyFailed() && workbench.available(view);
+      }
+      return !!key && !!feedbackOwner() && feedbackOwner() === sheetOwner() && sessionReady() && !recovering() &&
+        !historyFailed() && workbench.available("sheet") && sheetAvailable(sdk, key);
+    },
+  };
+  if (!props.projectRoom && sdk.registerOfflineReader) cleanup(sdk.registerOfflineReader(() => {
+    if (!sessionKey() || projectConversation() || team() || !historyReady() || historyFailed() || loading() ||
+        recovering() || waitingForAdmission() || fullscreen() || thoughtTarget() || showContext() || voiceOpen() || visibleWorkspace()) return null;
+    let answer: AnswerRow | undefined;
+    let prose: TextRow | undefined;
+    const order = visibleKeys();
+    for (let i = order.length - 1; i >= 0; i--) {
+      const key = order[i];
+      if (cleared().has(key)) continue;
+      const row = rows.get(key)?.();
+      if (!row || row.kind === "tool") continue;
+      if (row.kind === "text" && row.role === "user") break;
+      if (row.kind === "text" && (row.role !== "assistant" || !row.text.trim())) continue;
+      if (row.kind === "answer") {
+        if (!rendered.answers.has(row)) break;
+        if (answer || (prose && prose.assistant_run_id !== row.answer.run_id)) break;
+        answer = row;
+      } else {
+        if (!rendered.prose.has(row) || (answer && row.assistant_run_id !== answer.answer.run_id)) break;
+        prose ??= row;
+        if (!prose.assistant_run_id) break;
+      }
+      if (answer && prose) break;
+    }
+    if (!answer && !prose) return null;
+    const run = answer?.answer.run_id ?? prose?.assistant_run_id;
+    // Legacy history may omit run IDs. A live run always needs an explicit match.
+    const current = activeRun() ?? (run ? latestRun() : null);
+    if (current && run !== current) return null;
+    const visible = prose && rendered.prose.get(prose)?.();
+    if (!answer && !visible?.text) return null;
+    return { block: answer && offlineBlock(answer), text: visible?.text,
+      incomplete: !!activeRun() || !!prose?.streaming || !!visible?.pending || answer?.answer.block.complete === false };
+  }));
+
   const canShortcut = () => sdk.chatForeground() && !composing() && !thinking.open() && !thinking.busy() && !voiceOpen() && !appearanceMenu() && !tierPickerOpen() && !fullscreen() && !team() && !thoughtTarget() && !workspaceOpen() && !showContext();
   sdk.commands.register({ id: "stop", label: props.t("chat.panel.stop_reply"), run: () => { if (canShortcut()) void stop(); } });
   for (const action of deviceActions) {
@@ -3291,7 +3842,11 @@ export function Chat(props: {
   effect(() => {
     if ((!workbench.available("sheet") && !workbench.available("document") && !workbench.available("catalog")) || !sessionKey()) return;
     return sdk.on("workbench.changed", ({ topic, data }) => {
-      const event = data as { session_key: string; run_id?: string; kind: string; id: string; revision?: string };
+      const event = data as { session_key: string; session_instance?: string; run_id?: string; kind: string; id: string; revision?: string };
+      if (topic === "workbench.changed" && event?.kind === "application" && event.session_key === sessionKey()) {
+        workbench.applicationChanged(event.session_instance);
+        return;
+      }
       if (recovering() || topic !== "workbench.changed" || (event?.kind !== "sheet" && event?.kind !== "document" && event?.kind !== "surface") || event.session_key !== sessionKey() ||
           !event.run_id || event.run_id !== activeRun() || !event.id) return;
       const key = { session: event.session_key, kind: event.kind, id: event.id } as const;
@@ -3300,25 +3855,128 @@ export function Chat(props: {
   });
   cleanup(sdk.on("research.changed", ({ topic, data }) => {
     if (topic === "research.changed" && (data as { session_key?: string } | null)?.session_key === sessionKey()) {
+      // Privacy is session-wide. Invalidate reads without changing ownership of pending receipts.
+      researchReadGeneration.update(value => value + 1);
       void discoverResearch();
     }
   }));
-  const selectedEvidence = () => {
-    const ref = evidence();
-    if (!ref || !keys().includes(ref.message)) return null;
+  const resolveEvidence = (ref: EvidenceRef | null) => {
+    if (!ref) return null;
+    const visible = keys();
+    const index = visible.indexOf(ref.message);
+    if (index < 0 || index !== visible.lastIndexOf(ref.message)) return null;
     const row = rows.get(ref.message)?.();
     return row?.kind === "tool" ? evidenceRow(ref, sessionKey(), [row]) : null;
   };
+  const canOpenResult = () => !workbench.pinned() && !workbench.pendingLeave() && !workbench.picking() &&
+    (!workbench.loaded()?.sheet || workbench.loaded()?.sheet?.status() === "saved");
+  function answerOwner() {
+    const owner = sheetOwner();
+    return owner && JSON.stringify([owner, conversationEpoch, binding(), sdk.workspaceGeneration()]);
+  }
+  const answerSheets: AnswerSheets = {
+    identity: answerOwner,
+    sdk, session: sessionKey, navigation: workbench.navigation, project: () => workbench.scope()?.project,
+    owner() {
+      const owner = answerOwner(), session = sessionKey();
+      if (!owner || !session || !sdk.chatForeground() || !sessionReady() || historyFailed() || recovering() || loading() ||
+          composing() || team() || !workbench.available("sheet") || !sheetAvailable(sdk, session)) return null;
+      return owner;
+    },
+    current: row => rows.get(row.key)?.() === row && keys().includes(row.key),
+    canOpen: canOpenResult,
+    setTitle: workbench.editorTitle.set,
+    open: workbench.openResult,
+    back(instance, source) {
+      const matches = keys().filter(key => {
+        const row = rows.get(key)?.();
+        return row?.kind === "answer" && matchesAnswer(row, instance, source);
+      });
+      if (matches.length !== 1 || !visibleKeys().includes(matches[0]) ||
+          workbench.loaded()?.sheet?.instance() !== instance || workbench.pendingLeave()) return false;
+      cleared.set(new Set());
+      workbench.close();
+      jumpUser.set({ key: matches[0] });
+      return true;
+    },
+  };
+  const reviewTurns = computed(() => {
+    const turns = new Map<string, TextRow[]>();
+    for (const id of keys()) {
+      const item = rows.get(id)?.();
+      if (item?.kind !== "text" || item.role !== "assistant" || !item.assistant_run_id || !item.evidence?.length) continue;
+      const group = turns.get(item.assistant_run_id);
+      if (group) group.push(item);
+      else turns.set(item.assistant_run_id, [item]);
+    }
+    return turns;
+  });
+  const creatingReviews = new Set<string>();
+  const reviewFailure = signal<string | null>(null);
+  function reviewEntry(key: string) {
+    const row = rows.get(key)?.(), session = sessionKey(), history = reviewHistory(), owner = resultOwner();
+    if (row?.kind !== "text" || row.role !== "assistant" || !row.evidence?.length || !session || !history || !owner) return null;
+    const epoch = conversationEpoch;
+    const allowed = () => sdk.active() && epoch === conversationEpoch && owner === resultOwner() && history === reviewHistory() &&
+      history.grant === reviewGrant(session) && sdk.chatForeground() && sessionReady() && !historyFailed() && !recovering() &&
+      !loading() && !composing() && !team() && workbench.available("catalog") && canOpenResult();
+    if (!allowed()) return null;
+    const run = row.assistant_run_id;
+    if (!run) return null;
+    const group = reviewTurns().get(run);
+    if (!group || group.at(-1) !== row) return null;
+    const refs = group.flatMap(item => item.evidence!);
+    if (refs.some(r => r.owner.session !== session || r.owner.run !== run) ||
+      refs.reduce((n, r) => n + r.roles.length, 0) > 255) return null;
+    const id = JSON.stringify([owner, epoch, history.instance, run]);
+    const project = workbench.scope()!.project;
+    const review = reviewSlot(sdk, session, history.instance, project, run);
+    if (!review) return null;
+    const confirmation = review.changed();
+    return { failed: reviewFailure() === id, changed: confirmation !== null, async open() {
+      const revision = draftRevision, files = attachments.files();
+      const current = () => {
+        const latest = reviewTurns().get(run);
+        return allowed() && revision === draftRevision && files === attachments.files() &&
+          latest?.length === group.length && group.every((item, index) => latest[index] === item);
+      };
+      if (!current() || creatingReviews.has(id) || workbench.scope()?.project !== project ||
+        reviewSlot(sdk, session, history.instance, project, run) !== review) return;
+      creatingReviews.add(id);
+      const navigation = workbench.navigation(true);
+      reviewFailure.set(null);
+      try {
+        const target = await reviewKey(sdk, session, history.instance, review, refs, props.t("workbench.panel.review_notes"), confirmation,
+          () => current() && navigation === workbench.navigation());
+        if (!target || !current() || navigation !== workbench.navigation()) return;
+        if (target === "changed") {
+          reviewFailure.set(id);
+          return;
+        }
+        const slot = catalogMemory(sdk, session, project, target.id);
+        if (!slot) return;
+        slot.view = "catalog";
+        slot.evidenceInstance = history.instance;
+        workbench.openResult({ ref: { type: "object", key: target }, instance: history.instance, current,
+          unavailable: () => reviewFailure.set(id) });
+      } catch { if (current() && navigation === workbench.navigation()) reviewFailure.set(id); }
+      finally { creatingReviews.delete(id); }
+    } };
+  }
   const results: ResultActions = {
+    review: reviewEntry,
+    answerSheets,
     history: run => historyResults.calls(run).filter(call => !results.links(run, call).length),
     restore: historyResults.restore,
     links(run, call) {
       const owner = resultOwner();
-      const links = resultLinks().filter(item => item.owner === owner && item.run === run && (call === undefined || item.call === call));
+      const links = resultLinks().filter(item => item.owner === owner && item.run === run && (call === undefined || item.call === call) &&
+        (!item.link.current || item.link.current()));
       return links.flatMap(({ link }, index) => {
         const kind = link.ref.key.kind;
-        const view = kind === "simulation" ? "trade" : kind === "surface" ? "catalog" : kind === "webpage" ? "browser" : kind;
-        return workbench.available(view) && links.findIndex(item => sameResource(item.link.ref.key, link.ref.key)) === index ? [link] : [];
+        const view = kind === "simulation" ? "trade" : kind === "surface" || kind === "application" ? "catalog" : kind === "webpage" ? "browser" : kind;
+        return workbench.available(view) && links.findIndex(item => sameResource(item.link.ref.key, link.ref.key) &&
+          (link.ref.type !== "application" || item.link.ref.revision === link.ref.revision)) === index ? [link] : [];
       });
     },
     open(link) {
@@ -3327,9 +3985,11 @@ export function Chat(props: {
     available: () => workbench.available("activity"),
     evidence(row) {
       const session = sessionKey();
-      if (!session || !row.run_id || !results.available()) return;
-      evidence.set({ type: "evidence", session, run: row.run_id, message: row.key, call: row.tool_call_id });
-      if (!selectedEvidence()) { inspectTool.set({ key: row.key }); return; }
+      const ref: EvidenceRef | null = session && results.available()
+        ? { type: "evidence", session, run: row.run_id, message: row.key, call: row.tool_call_id }
+        : null;
+      if (!resolveEvidence(ref)) { evidence.set(null); return; }
+      evidence.set(ref);
       workbench.directory("activity");
     },
   };
@@ -3444,7 +4104,7 @@ export function Chat(props: {
         </If>
         <If when={!loading() && historyReady()}>
           <If when={(desktop() || props.welcome?.()) && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
-            else={<TranscriptList topInset={topInset()} columnInset={columnInset()} titleInsets={titleInsets()}
+            else={<TranscriptList rendered={rendered} topInset={topInset()} columnInset={columnInset()} titleInsets={titleInsets()}
             bottomFade={panelGround() === "altitude" ? 0 : bottomFade()}
             dockHeight={dockInset()} keys={() => visibleKeys().filter(k => !cleared().has(k) && (toolMode() !== "off" || rows.get(k)?.()?.kind !== "tool"))}
             jumpUser={jumpUser} verbose={verbose} showProgress={() => toolMode() !== "new"} expandedTools={expandedTools} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
@@ -3516,12 +4176,7 @@ export function Chat(props: {
                 else if (canForceInsert()) void forceInsert();
                 else if (!activeRun()) showAndFocusSessions(false);
               }}
-              onSubmit={() => {
-                // GTK submits only after its input method declines Enter. IBus
-                // can commit the text without reporting the end of preedit to JS.
-                if (platform.os === "linux") { composing.set(false); finishDirectMention(); }
-                void send();
-              }}
+              onSubmit={() => submitComposer(platform.os, composing, finishDirectMention, send)}
               multiline
               submitBehavior="submit"
               onLayout={({ bounds }) => inputWidth.set(bounds.size.width)}
@@ -3577,7 +4232,7 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen() && historyReady() && !historyFailed() ? recovery.view() : null}>{view =>
-          <Recovery view={view()} sessionKey={sessionKey()!} chinese={props.t.locale() === "zh-Hans"} generating={!!activeRun()}
+          <Recovery view={view()} sessionKey={sessionKey()!} translate={props.t} generating={!!activeRun()}
             busy={recovery.busy()} message={recovery.message()} evidence={recovery.evidence()} onAction={recovery.act} />}
         </If>
         <If when={droppedUnconfirmed()}><PanelStatus message={props.t("chat.panel.turn_preview_limit")} /></If>
@@ -3598,7 +4253,7 @@ export function Chat(props: {
           </View>
         </View>}</If>
         <If when={workspaceBlocked() && composingForWorkspace()}>
-          <Text class="absolute top-12 self-center rounded-md bg-background px-2 py-1 text-sm text-foreground pointer-events-none"
+          <Text class="self-center max-w-full shrink-0 rounded-md bg-background px-2 py-1 text-sm text-foreground pointer-events-none"
             accessibilityLiveRegion="polite">{props.t("workbench.panel.finish_composition")}</Text>
         </If>
         <If when={noticeText()}>{(text) => <>
@@ -3646,10 +4301,16 @@ export function Chat(props: {
             }}</Each>
           </Scroll>
         </If>
+        <If when={!fullscreen() && failedFeedback()}>
+          <PanelAction tone="quiet" label={props.t("chat.panel.restore_failed_draft")} disabled={!canRestoreFeedback()} onPress={restoreFeedback} />
+        </If>
         <If when={!fullscreen() && sdk.chatSendUnknown(sessionKey())}>
           <View class="flex-row items-center gap-2">
             <PanelStatus message={props.t("chat.panel.send_unknown")} />
-            <PanelAction tone="quiet" accessibilityLabel={props.t("chat.panel.dismiss_send_notice")} onPress={() => sdk.dismissChatSendUnknown(sessionKey())} label={props.t("chat.panel.dismiss")} />
+            <If when={feedbackLookup()}>
+              <PanelAction label={props.t("chat.panel.team_check_receipt")} disabled={sending()} onPress={checkFeedbackReceipt} />
+            </If>
+            <PanelAction tone="quiet" accessibilityLabel={props.t("chat.panel.dismiss_send_notice")} disabled={sending() && !!feedbackLookup()} onPress={() => sdk.dismissChatSendUnknown(sessionKey())} label={props.t("chat.panel.dismiss")} />
           </View>
         </If>
         <If when={!fullscreen()}>
@@ -3676,13 +4337,13 @@ export function Chat(props: {
                       <Image src={src()} class="h-12 w-16 rounded" style={{ objectFit: "contain" }}
                         accessibilityLabel={props.t("chat.panel.element_screenshot")} />
                     )}</If>
-                    <Text class="flex-1 text-sm text-foreground">{draftAttachmentName(entry())}</Text>
-                    <If when={trayAvailable() && !("selection" in entry()) && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
+                    <Text class="flex-1 text-sm text-foreground">{attachmentDisplayName(entry())}</Text>
+                    <If when={trayAvailable() && !("expiredResearch" in entry()) && !("selection" in entry()) && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
                       <PanelAction disabled={pinningDraft()}
                         accessibilityLabel={`${props.t("chat.panel.pin")} ${draftAttachmentName(entry())}`} onPress={() => void pinDraft(entry())}
                         label={props.t("chat.panel.pin")} />
                     </If>
-                    <PanelAction tone="quiet" disabled={attachments.picking()} accessibilityLabel={props.t("chat.panel.remove_name", { name: String(draftAttachmentName(entry())) })}
+                    <PanelAction tone="quiet" disabled={attachments.picking()} accessibilityLabel={props.t("chat.panel.remove_name", { name: String(attachmentDisplayName(entry())) })}
                       onPress={() => attachments.remove(entry().id)} label={props.t("chat.panel.remove")} />
                   </View>
                 )}
@@ -3784,7 +4445,8 @@ export function Chat(props: {
       </View>
       </PanelBleed>} render={{
         context: () => contextPanel(),
-        catalog: () => <CatalogPanel setTitle={workbench.editorTitle.set} interact={workbench.interact} t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.id}
+        catalog: () => <CatalogPanel applicationSession={() => visibleWorkspace() === "catalog" && workbench.available("catalog") ? applicationSession() : null}
+          navigationRevision={workbench.revision} initialApplication={workbench.loaded()?.application} applicationLoaded={workbench.applicationLoaded} timeFeedback={instance => sourceFeedback("trade", instance)} feedback={returnSelection} reviewInstance={reviewInstance} splitAt={diff.splitAt} openResult={workbench.openResult} setTitle={workbench.editorTitle.set} interact={workbench.interact} t={props.t} sdk={sdk} session={sessionKey()!} id={workbench.resource()?.key.kind === "surface" ? workbench.resource()?.key.id : undefined}
           catalog={workbench.catalog()} project={workbench.scope()?.project}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("catalog")}
           modelOverride={selectedModelOverride} agentBinding={() => projectConversation() ? null : binding()}
@@ -3797,17 +4459,18 @@ export function Chat(props: {
         trade: () => <TradePanel t={props.t} sdk={sdk} key={sessionKey()!} recordId={workbench.resource()?.key.id} recordInstance={workbench.loaded()?.recordInstance}
           onSelectRecord={workbench.selectRecord} onRecord={workbench.recordLoaded}
           onDirectory={() => workbench.directory("trade")} readOnly={!sdk.workspaceViews().some(v => v.id === "trade" && v.permissions.includes("workbench.trade"))} />,
-        document: () => <SheetPane interact={workbench.interact} kind="document" sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
+        document: () => <SheetPane paragraphFeedback={sourceFeedback("document", workbench.loaded()?.sheet?.instance())} interact={workbench.interact} kind="document" sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("document")} />,
-        sheet: () => <SheetPane interact={workbench.interact} sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
+        sheet: () => <SheetPane answerSheets={answerSheets} interact={workbench.interact} sdk={sdk} session={sessionKey()!} t={props.t} draft={workbench.loaded()?.sheet}
           open={key => workbench.openResource(key)} directory={() => workbench.directory("sheet")}
-          feedback={returnSelection} />,
+          beginFeedback={beginSheetFeedback} />,
         files: () => <ConversationFiles t={props.t} openOffice={(key, source) => source
           ? workbench.openResult({ ref: { type: "object", key, revision: source.revision }, instance: source.instance })
           : workbench.openResource(key)} sheets={workbench.available("sheet") ? () => workbench.directory("sheet") : undefined} sessionKey={sessionKey()!} projectId={activeProjectId()} sdk={sdk}
           files={conversationFiles} pin={trayAvailable() ? (id) => pinFile(sessionKey()!, id) : undefined} />,
         research: () => <ResearchPane sdk={sdk} sessionKey={sessionKey()!} t={props.t} run={researchRun}
-          selected={workbench.loaded()?.research ?? null} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
+          owner={() => sourceOwner("research", chatInstance()?.instance)} feedback={() => sourceFeedback("research", chatInstance()?.instance)}
+          setTitle={workbench.editorTitle.set} selected={workbench.loaded()?.research ?? null} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
           historyOnly={researchHistory} openHistory={explicit => {
             researchHistory = explicit;
             workbench.directory("research");
@@ -3818,7 +4481,7 @@ export function Chat(props: {
         tray: () => <WorkspaceTray sdk={sdk} t={props.t} capacity={attachments.capacity}
           attachmentTarget={() => attachments.picking() ? null : String(conversationEpoch)}
           attach={attachments.addEncoded} attached={workbench.close} />,
-        design_draft: () => <CanvasLibrary t={props.t} sdk={sdk} designSession={sessionKey()!} designInstance={workbench.loaded()?.designInstance}
+        design_draft: () => <CanvasLibrary returnDesign={returnDesign} t={props.t} sdk={sdk} designSession={sessionKey()!} designInstance={workbench.loaded()?.designInstance}
           requestedCanvas={workbench.resource()?.key.id}
           canSend={canSend} send={sendMessage} draft={() => designTitle} setDraft={value => { designTitle = value; }}
           setTitle={workbench.editorTitle.set} initial={workbench.loaded()?.canvas} viewport={workbench.viewport()} interact={workbench.interact} capture={workbench.capture}
@@ -3834,7 +4497,7 @@ export function Chat(props: {
         activity: () =>
           <Scroll class="flex-1 min-h-0" scrollbar>
             <View class="gap-2 p-3">
-              <If when={selectedEvidence()}>{row => <View class="gap-2">
+              <If when={resolveEvidence(evidence())}>{row => <View class="gap-2">
                 <Text>{`${row().display_name} · ${toolStatus(row().status)}`}</Text>
                 <If when={row().has_diff}><Diff t={props.t} source={diff} callKey={() => row().key} /></If>
                 <PanelAction label={props.t("transcript.panel.expand_title", { title: row().display_name })}

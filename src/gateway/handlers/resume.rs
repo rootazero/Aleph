@@ -107,7 +107,8 @@ pub fn receipt_from_report(
                 reason: refusal.reason().to_string(),
                 // Native errors may contain paths, inputs or another principal.
                 detail: match refusal {
-                    ResumeRefusal::Policy(_) => refusal.detail(),
+                    ResumeRefusal::Policy(_)
+                    | ResumeRefusal::WorkspaceFeedbackRequiresResubmission => refusal.detail(),
                     _ => refusal.reason().to_owned(),
                 },
             })

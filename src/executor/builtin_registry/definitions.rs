@@ -3903,6 +3903,33 @@ mod tests {
     }
 
     #[test]
+    fn registry_schema_budget_with_application_publication() {
+        // The nine-action tool must fit within the actual pre-compaction total
+        // measured at e813f7b21d, independently of the historical ceiling below.
+        let map = unconditional_registry_map();
+        let workspace = map["workspace_document"]
+            .parameters_schema
+            .as_ref()
+            .unwrap();
+        let actions = workspace["oneOf"].as_array().unwrap();
+        assert_eq!(actions.len(), 9);
+        assert!(actions
+            .iter()
+            .any(|branch| branch["properties"]["action"]["const"] == "publish_application"));
+        let schemas = map
+            .values()
+            .filter_map(|tool| tool.parameters_schema.as_ref());
+        let (count, total) = schemas.fold((0, 0), |(count, bytes), schema| {
+            (count + 1, bytes + schema.to_string().len())
+        });
+        assert_eq!(count, 69);
+        assert!(
+            total <= 123_176,
+            "registry with publication: {total} bytes across {count} tools"
+        );
+    }
+
+    #[test]
     fn registry_schema_bytes_ratchet() {
         let map = unconditional_registry_map();
         let mut sizes: Vec<(&str, usize)> = map

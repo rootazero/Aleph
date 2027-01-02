@@ -410,6 +410,7 @@ fn may_stream_deltas(
 fn promote_text_tool_calls(
     response: &mut ProviderResponse,
     tools: &[crate::tool_metadata::ToolDefinition],
+    repaired: &mut std::collections::HashSet<String>,
 ) -> usize {
     if !response.tool_calls.is_empty() || tools.is_empty() {
         return 0;
@@ -418,8 +419,8 @@ fn promote_text_tool_calls(
         return 0;
     };
     let allowed: std::collections::HashSet<&str> = tools.iter().map(|t| t.name.as_str()).collect();
-    let Some(promotion) =
-        crate::tools::text_tool_call::promote_plain_text_tool_calls(text, &allowed)
+    let Some((promotion, repaired_indices)) =
+        crate::tools::text_tool_call::promote_with_repairs(text, &allowed)
     else {
         return 0;
     };
@@ -442,6 +443,7 @@ fn promote_text_tool_calls(
             thought_signature: None,
         })
         .collect();
+    repaired.extend(repaired_indices.into_iter().map(|i| promoted[i].id.clone()));
     let count = promoted.len();
     response.tool_calls = promoted;
     // The promoted markup must not also surface as assistant prose; keep only
@@ -657,8 +659,9 @@ impl AgentHarness {
                 let (mut messages, mut transient_tail) = history.render_for_request();
                 let mut omitted = Vec::new();
                 let notices = transient_tail;
-                if let Some(recall) = self.deps.recall_context.as_deref() {
-                    messages.push(UnifiedMessage::user(recall));
+                let input = crate::context::turn_input::read().await?;
+                for text in self.deps.recall_context.iter().cloned().chain(input) {
+                    messages.push(UnifiedMessage::user(text));
                     transient_tail += 1;
                 }
                 if self
@@ -900,7 +903,8 @@ impl AgentHarness {
         }
         let text = visible_tool_text(&carried).into_owned();
         discard_protected_reasoning(&mut response);
-        let promoted = promote_text_tool_calls(&mut response, &metadata_tools);
+        let mut repaired = std::collections::HashSet::new();
+        let promoted = promote_text_tool_calls(&mut response, &metadata_tools, &mut repaired);
         if promoted > 0 {
             tracing::info!(
                 ?session_id,
@@ -1221,10 +1225,11 @@ impl AgentHarness {
                 state: crate::harness::trace::LoopTraceState::Act,
             });
             let executed = self
-                .act(
+                .act_with_repairs(
                     session_id,
                     turn_id,
                     response.tool_calls,
+                    repaired,
                     callback,
                     iterations,
                     parent_cancel,
@@ -1397,31 +1402,30 @@ impl AgentHarness {
 
     /// Race a single LLM call against `parent_cancel` and the optional
     /// per-turn timeout. Outer `Result` is harness-fatal; inner is provider.
-    /// Used by primary + Stage 5b fallback paths.
+    /// Defer provider construction until authorization, including retries and grace.
     pub(crate) async fn race_llm_call<F>(
         &self,
-        fut: F,
+        call: impl FnOnce() -> F,
         parent_cancel: &CancellationToken,
         started: std::time::Instant,
     ) -> Result<Result<ProviderResponse, crate::error::AlephError>, HarnessError>
     where
         F: std::future::Future<Output = Result<ProviderResponse, crate::error::AlephError>>,
     {
-        let fut = std::pin::pin!(fut);
-        match self.deps.turn_timeout {
-            Some(budget) => tokio::select! {
-                biased;
-                _ = parent_cancel.cancelled() => Err(HarnessError::Cancelled),
-                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(started) + budget) => Err(HarnessError::StalledTurn {
-                    elapsed: started.elapsed(),
-                }),
-                r = fut => Ok(r),
-            },
-            None => tokio::select! {
-                biased;
-                _ = parent_cancel.cancelled() => Err(HarnessError::Cancelled),
-                r = fut => Ok(r),
-            },
+        let fut = async {
+            crate::context::turn_input::read().await?;
+            Ok(call().await)
+        };
+        let timeout = self.deps.turn_timeout.map(|budget| {
+            tokio::time::sleep_until(tokio::time::Instant::from_std(started) + budget)
+        });
+        tokio::select! {
+            biased;
+            _ = parent_cancel.cancelled() => Err(HarnessError::Cancelled),
+            Some(()) = futures::future::OptionFuture::from(timeout) => Err(HarnessError::StalledTurn {
+                elapsed: started.elapsed(),
+            }),
+            result = fut => result,
         }
     }
 
@@ -1458,7 +1462,7 @@ impl AgentHarness {
         // `as_http_provider()` downcast that skipped every decorator on streams.
         let response = self
             .race_llm_call(
-                self.deps.llm.execute_streaming_dyn(payload, &sink),
+                || self.deps.llm.execute_streaming_dyn(payload, &sink),
                 parent_cancel,
                 started,
             )
@@ -1526,7 +1530,7 @@ impl AgentHarness {
                         .with_tool_choice(Some(crate::providers::adapter::ToolChoice::None));
                     let call = async {
                         self.race_llm_call(
-                            self.deps.llm.process(payload),
+                            || self.deps.llm.process(payload),
                             parent_cancel,
                             std::time::Instant::now(),
                         )
@@ -1706,7 +1710,7 @@ impl RescueHost for AgentHarness {
         // deltas were never emitted (or were discarded), so the caller re-arms
         // its one-shot `on_delta` via `response_was_streamed = false`.
         let payload = self.build_request_payload(messages, cx.tools, cx.session_id);
-        self.race_llm_call(self.deps.llm.process(payload), parent_cancel, cx.started)
+        self.race_llm_call(|| self.deps.llm.process(payload), parent_cancel, cx.started)
             .await
     }
 

@@ -200,16 +200,42 @@ pub(crate) struct AuthenticatedMessage<'a> {
     _verified: (),
 }
 
+mod feedback;
+
 /// The live receipt has no wire representation. Only its opaque message ID
 /// crosses the transport. A queued worker captures the scope before spawning.
 #[derive(Clone, Default)]
-pub struct AcceptedMessage(Option<Arc<crate::workflow::admission::UserTurn>>);
+pub struct AcceptedMessage {
+    feedback: Option<Arc<feedback::TurnFeedback>>,
+    turn: Option<Arc<crate::workflow::admission::UserTurn>>,
+    is_retry: bool,
+    catalog: Option<Arc<super::workbench::TurnCatalog>>,
+}
 
 tokio::task_local! { static ACCEPTED_MESSAGE: AcceptedMessage; }
 
 impl AcceptedMessage {
     pub fn message_id(&self) -> Option<String> {
-        self.0.as_ref().map(|turn| turn.message_id().to_owned())
+        // The legacy workflow receipt authenticates only text. It cannot retry feedback.
+        if self.feedback.is_some() {
+            return None;
+        }
+        self.turn.as_ref().map(|turn| turn.message_id().to_owned())
+    }
+
+    /// Bind only after publishing a first session, before queueing its original send.
+    pub fn bind_workbench_catalog(
+        mut self,
+        witness: Option<super::workbench::CatalogWitness>,
+    ) -> Self {
+        // Workflow replay_only covers only changed template watermarks. Every
+        // explicit retry must stay on the legacy tool path.
+        if !self.is_retry && self.catalog.is_none() {
+            if let Some(turn) = &self.turn {
+                self.catalog = witness.and_then(|witness| witness.bind(turn));
+            }
+        }
+        self
     }
 
     pub async fn scope<F: std::future::Future>(self, future: F) -> F::Output {
@@ -217,19 +243,22 @@ impl AcceptedMessage {
     }
 
     pub(in crate::gateway) fn capture(request: &RunRequest) -> Self {
-        let turn = ACCEPTED_MESSAGE
-            .try_with(|message| message.0.clone())
-            .ok()
-            .flatten();
-        Self(turn.filter(|turn| {
+        let mut message = ACCEPTED_MESSAGE.try_with(Clone::clone).unwrap_or_default();
+        message.turn = message.turn.filter(|turn| {
             turn.turn_id() == request.run_id
                 && turn.root() == request.session_key.to_key_string()
                 && turn.matches_text(&request.input)
-        }))
+        });
+        message
     }
 
-    pub(in crate::gateway) fn into_turn(self) -> Option<Arc<crate::workflow::admission::UserTurn>> {
-        self.0
+    pub(in crate::gateway) fn into_turn(
+        self,
+    ) -> Option<(
+        Arc<crate::workflow::admission::UserTurn>,
+        Option<Arc<super::workbench::TurnCatalog>>,
+    )> {
+        self.turn.map(|turn| (turn, self.catalog))
     }
 }
 
@@ -335,7 +364,12 @@ fn accept_message_with(
         _verified: (),
     };
     let turn = UserTurn::from_authenticated(proof, retry, &key).map_err(|e| e.to_string())?;
-    Ok(AcceptedMessage(Some(Arc::new(turn))))
+    Ok(AcceptedMessage {
+        feedback: None,
+        turn: Some(Arc::new(turn)),
+        is_retry: retry.is_some(),
+        catalog: None,
+    })
 }
 
 #[cfg(test)]
@@ -2578,6 +2612,10 @@ mod tests {
         .await
         .unwrap();
         let origin = workbench_test_origin("catalog").await;
+        let catalog = crate::workbench::CatalogAccess {
+            v1: true,
+            v2: false,
+        };
         let call = |method: &str, params: serde_json::Value| {
             let request = JsonRpcRequest::with_id(method, Some(params), json!(1));
             CALLER_USER.scope(
@@ -2585,7 +2623,7 @@ mod tests {
                 CALLER_ROLE.scope(
                     Some("operator".into()),
                     PANEL.scope(
-                        (origin.clone(), true, false, false, true, false, true),
+                        (origin.clone(), true, false, false, true, false, catalog),
                         handle(request, sessions.clone()),
                     ),
                 ),
@@ -2685,7 +2723,7 @@ mod tests {
                 CALLER_ROLE.scope(
                     Some("operator".into()),
                     PANEL.scope(
-                        (origin.clone(), true, false, false, true, false, true),
+                        (origin.clone(), true, false, false, true, false, catalog),
                         super::super::chat::admit_catalog_submission(
                             &versioned,
                             Some(sessions.clone()),
@@ -2701,7 +2739,7 @@ mod tests {
             CALLER_ROLE.scope(
                 Some("operator".into()),
                 PANEL.scope(
-                    (origin.clone(), true, false, false, true, false, true),
+                    (origin.clone(), true, false, false, true, false, catalog),
                     handle_send(request, manager.clone()),
                 ),
             ),

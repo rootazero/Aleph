@@ -87,7 +87,7 @@ pub struct CodeCheckArgs {
 }
 
 /// A single normalised diagnostic.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnostic {
     /// File path as reported by the checker (workspace-relative or absolute).
     pub file: String,
@@ -104,11 +104,44 @@ pub struct Diagnostic {
     pub code: Option<String>,
 }
 
+/// Command intent only. Even a test command can select zero tests or skip execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandKind {
+    Check,
+    Test,
+    Other,
+}
+
+/// The sandbox reports the shell process, never individual test outcomes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ProcessStatus {
+    NotRun,
+    Exited { exit_code: i32 },
+    TimedOut,
+    Signaled { signal: i32 },
+    MissingExit,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeCheckExecution {
+    pub kind: CommandKind,
+    pub process: ProcessStatus,
+    pub output_truncated: bool,
+    pub drain_incomplete: bool,
+}
+
 /// Output from `code_check`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CodeCheckOutput {
-    /// `true` when no errors were found (warnings do not flip this).
+    /// Diagnostic compatibility flag. Warning-only linters may exit nonzero.
+    /// Never use this as evidence that tests passed.
     pub ok: bool,
+    /// Legacy results without execution facts carry no verification evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<CodeCheckExecution>,
     /// The command that actually ran (after detection), or `"(none)"` when no
     /// toolchain was recognised.
     pub command: String,
@@ -121,7 +154,7 @@ pub struct CodeCheckOutput {
     /// Tail of the raw combined stdout+stderr, for cases the parser missed.
     pub raw_tail: String,
     /// `true` when diagnostics were dropped to satisfy `MAX_DIAGNOSTICS`.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
 }
 
@@ -154,22 +187,28 @@ impl CodeCheckTool {
     }
 
     async fn run(&self, args: CodeCheckArgs) -> Result<CodeCheckOutput> {
+        let plan = build_plan(args.command.as_deref(), args.path.as_deref());
         let sandbox =
             match self.sandbox.as_ref() {
                 Some(s) => s,
-                None => return Ok(unconfigured(
-                    "code_check: sandbox not configured — boot wiring must inject Arc<dyn Sandbox>",
+                None => return Ok(error_output(
+                    &plan,
+                    ProcessStatus::NotRun,
+                    "code_check: sandbox not configured — boot wiring must inject Arc<dyn Sandbox>"
+                        .into(),
                 )),
             };
         let session_id =
             match current_session() {
                 Some(sid) => sid,
-                None => return Ok(unconfigured(
-                    "code_check: no active session context — invoke via invoke_with_session_trace",
+                None => return Ok(error_output(
+                    &plan,
+                    ProcessStatus::NotRun,
+                    "code_check: no active session context — invoke via invoke_with_session_trace"
+                        .into(),
                 )),
             };
 
-        let plan = build_plan(args.command.as_deref(), args.path.as_deref());
         // Defence in depth (audit-2026-08-26 BTT-1): an LLM-supplied
         // `timeout_seconds: u64::MAX` would otherwise lease the sandbox
         // worker for centuries. `code_exec` applies the same clamp at the
@@ -254,6 +293,8 @@ enum Parser {
 
 /// A resolved checker invocation.
 struct Plan {
+    auto_detect: bool,
+    kind: CommandKind,
     /// The shell script handed to `bash -c`.
     script: String,
     /// Human-readable command for the output (detection cascade collapses to
@@ -261,6 +302,60 @@ struct Plan {
     display_command: String,
     /// Parser to apply (refined from the `ALEPH_TC=` marker at interpret time).
     parser: Parser,
+}
+
+/// Recognize only simple invocations. Shell expressions and wrappers are ambiguous.
+fn explicit_command_kind(cmd: &str) -> CommandKind {
+    if !cmd
+        .chars()
+        .all(|c| c.is_alphanumeric() || " \t_./:+-=,@".contains(c) || (cfg!(windows) && c == '\\'))
+    {
+        return CommandKind::Other;
+    }
+    let mut words = cmd.split_ascii_whitespace();
+    let first = words.next().unwrap_or_default();
+    if first.contains('=') {
+        return CommandKind::Other;
+    }
+    let executable = first
+        .rsplit(std::path::is_separator)
+        .next()
+        .unwrap_or_default();
+    let executable = executable.strip_suffix(".exe").unwrap_or(executable);
+    match executable {
+        "cargo" => cargo_command_kind(words),
+        "pytest" => CommandKind::Test,
+        "lint" | "eslint" | "tsc" => CommandKind::Check,
+        _ => match (executable, words.next()) {
+            ("go" | "npm", Some("test")) => CommandKind::Test,
+            ("go", Some("vet")) | ("ruff", Some("check")) | ("npx", Some("eslint" | "tsc")) => {
+                CommandKind::Check
+            }
+            _ => CommandKind::Other,
+        },
+    }
+}
+
+fn cargo_command_kind<'a>(mut words: impl Iterator<Item = &'a str>) -> CommandKind {
+    let mut word = words.next();
+    if word.is_some_and(|arg| arg.starts_with('+') && arg.len() > 1) {
+        word = words.next();
+    }
+    while let Some(arg) = word {
+        match arg {
+            "test" | "t" => return CommandKind::Test,
+            "check" | "clippy" => return CommandKind::Check,
+            "--locked" | "--offline" | "--frozen" | "-q" | "--quiet" | "-v" | "-vv"
+            | "--verbose" => {}
+            "--config" | "--color" => {
+                words.next();
+            }
+            _ if arg.starts_with("--config=") || arg.starts_with("--color=") => {}
+            _ => return CommandKind::Other,
+        }
+        word = words.next();
+    }
+    CommandKind::Other
 }
 
 /// Build the run plan from an optional explicit command and a path hint.
@@ -271,13 +366,16 @@ fn build_plan(command: Option<&str>, path: Option<&str>) -> Plan {
         } else {
             Parser::Generic
         };
-        // Prefix a marker so interpret() can still tell the two apart.
+        // Keep the existing raw transcript prefix. Explicit plans ignore output markers.
         let marker = if parser == Parser::CargoJson {
             "cargo"
         } else {
             "explicit"
         };
+        let kind = explicit_command_kind(cmd);
         return Plan {
+            auto_detect: false,
+            kind,
             script: format!("echo 'ALEPH_TC={marker}'\n{cmd}"),
             display_command: cmd.to_string(),
             parser,
@@ -291,7 +389,7 @@ fn build_plan(command: Option<&str>, path: Option<&str>) -> Plan {
         .filter(|p| p.ends_with(".py") && !p.is_empty())
         .map(shell_single_quote);
     let py_fallback = match py_target {
-        Some(q) => format!("python3 -m py_compile {q}"),
+        Some(q) => format!("echo 'ALEPH_TC=py'; python3 -m py_compile {q}"),
         None => "echo 'ALEPH_TC=none'".to_string(),
     };
 
@@ -300,10 +398,12 @@ fn build_plan(command: Option<&str>, path: Option<&str>) -> Plan {
          elif [ -f tsconfig.json ]; then echo 'ALEPH_TC=tsc'; npx --no-install tsc --noEmit --pretty false; \
          elif [ -f go.mod ]; then echo 'ALEPH_TC=go'; go vet ./...; \
          elif [ -f pyproject.toml ] || [ -f ruff.toml ]; then echo 'ALEPH_TC=ruff'; ruff check --output-format=concise; \
-         else echo 'ALEPH_TC=py'; {py_fallback}; fi"
+         else {py_fallback}; fi"
     );
 
     Plan {
+        auto_detect: true,
+        kind: CommandKind::Check,
         script,
         display_command: "auto-detect".to_string(),
         parser: Parser::Generic, // refined at interpret time from the marker
@@ -325,53 +425,97 @@ fn interpret(
     result: std::result::Result<SandboxOutput, SandboxError>,
     plan: Plan,
 ) -> CodeCheckOutput {
-    let (stdout, stderr, exit_code, timeout_message) = match result {
-        Ok(out) => (
-            String::from_utf8_lossy(&out.stdout).to_string(),
-            String::from_utf8_lossy(&out.stderr).to_string(),
-            out.exit_code,
-            None,
-        ),
+    let (stdout, stderr, mut execution, timeout_message) = match result {
+        Ok(out) => {
+            let process = match (out.signal, out.exit_code) {
+                (Some(signal), _) => ProcessStatus::Signaled { signal },
+                (None, Some(exit_code)) => ProcessStatus::Exited { exit_code },
+                (None, None) => ProcessStatus::MissingExit,
+            };
+            (
+                out.stdout,
+                out.stderr,
+                CodeCheckExecution {
+                    kind: plan.kind,
+                    process,
+                    output_truncated: out.truncated
+                        || out.stdout_truncated_bytes > 0
+                        || out.stderr_truncated_bytes > 0,
+                    drain_incomplete: out.drain_incomplete,
+                },
+                None,
+            )
+        }
         Err(SandboxError::Timeout {
             elapsed_ms,
             partial_stdout,
             partial_stderr,
-            ..
+            drain_incomplete,
         }) => (
-            String::from_utf8_lossy(&partial_stdout).to_string(),
-            String::from_utf8_lossy(&partial_stderr).to_string(),
-            None,
+            partial_stdout,
+            partial_stderr,
+            CodeCheckExecution {
+                kind: plan.kind,
+                process: ProcessStatus::TimedOut,
+                output_truncated: false,
+                drain_incomplete,
+            },
             Some(format!(
                 "Check timed out after {:.1}s",
                 elapsed_ms as f64 / 1000.0
             )),
         ),
         Err(SandboxError::CapabilityDenied { reason }) => {
-            return error_output("(denied)", format!("Capability denied: {reason}"))
+            return error_output(
+                &plan,
+                ProcessStatus::NotRun,
+                format!("Capability denied: {reason}"),
+            )
         }
-        Err(err) => return error_output("(error)", format!("Sandbox error: {err}")),
+        Err(err) => {
+            return error_output(
+                &plan,
+                ProcessStatus::Failed,
+                format!("Sandbox error: {err}"),
+            )
+        }
     };
-
-    let marker = detect_marker(&stdout);
+    let stdout = String::from_utf8_lossy(&stdout);
+    let stderr = String::from_utf8_lossy(&stderr);
+    let marker = if plan.auto_detect {
+        detect_marker(&stdout)
+    } else {
+        None
+    };
+    let mut identified = true;
     let (parser, command) = match marker.as_deref() {
         Some("cargo") => (Parser::CargoJson, "cargo check".to_string()),
         Some("tsc") => (Parser::Generic, "tsc --noEmit".to_string()),
         Some("go") => (Parser::Generic, "go vet ./...".to_string()),
         Some("ruff") => (Parser::Generic, "ruff check".to_string()),
-        Some("none") if timeout_message.is_none() => {
+        Some("py") => (Parser::Generic, "python3 -m py_compile".to_string()),
+        Some("none") if execution.process == (ProcessStatus::Exited { exit_code: 0 }) => {
+            execution.process = ProcessStatus::NotRun;
             return CodeCheckOutput {
-                ok: true,
-                command: "(none)".to_string(),
+                ok: false,
+                execution: Some(execution),
+                command: "(none)".into(),
                 error_count: 0,
                 warning_count: 0,
                 diagnostics: Vec::new(),
                 raw_tail: "No recognised toolchain (Cargo.toml / tsconfig.json / go.mod / \
                            pyproject.toml). Pass an explicit `command` to run a checker."
-                    .to_string(),
+                    .into(),
                 truncated: false,
-            }
+            };
         }
-        _ => (plan.parser, plan.display_command),
+        _ => {
+            if plan.auto_detect {
+                identified = false;
+                execution.kind = CommandKind::Other;
+            }
+            (plan.parser, plan.display_command)
+        }
     };
 
     let mut diags = match parser {
@@ -379,6 +523,8 @@ fn interpret(
         Parser::Generic => parse_generic(&format!("{stdout}\n{stderr}")),
     };
 
+    let has_errors = diags.iter().any(|d| d.severity == "error");
+    let warning_only = !has_errors && diags.iter().any(|d| d.severity == "warning");
     let total = diags.len();
     let truncated = total > MAX_DIAGNOSTICS;
     if truncated {
@@ -388,17 +534,19 @@ fn interpret(
     let error_count = diags.iter().filter(|d| d.severity == "error").count();
     let warning_count = diags.iter().filter(|d| d.severity == "warning").count();
 
-    // A non-zero process exit with no parsed diagnostics means the checker
-    // failed in a way our parser didn't recognise (e.g. cargo link-stage
-    // failure, py_compile SyntaxError, a custom command's error format).
-    // Reporting ok:true there would tell the model the code compiles when it
-    // does not — the exact failure mode this tool exists to catch. Warnings
-    // that merely make a linter exit non-zero are still ok (they produce
-    // parsed diagnostics, so total > 0).
-    let exit_failed = exit_code.is_some_and(|c| c != 0);
-
+    // Preserve warning-only linter behaviour without hiding the actual exit code.
+    let diagnostic_exit = match execution.process {
+        ProcessStatus::Exited { exit_code: 0 } => true,
+        ProcessStatus::Exited { .. } => plan.kind == CommandKind::Check && warning_only,
+        _ => false,
+    };
     CodeCheckOutput {
-        ok: timeout_message.is_none() && error_count == 0 && !(exit_failed && total == 0),
+        ok: diagnostic_exit
+            && !has_errors
+            && !execution.output_truncated
+            && !execution.drain_incomplete
+            && identified,
+        execution: Some(execution),
         command,
         error_count,
         warning_count,
@@ -412,20 +560,22 @@ fn interpret(
     }
 }
 
-fn error_output(command: &str, message: String) -> CodeCheckOutput {
+fn error_output(plan: &Plan, process: ProcessStatus, message: String) -> CodeCheckOutput {
     CodeCheckOutput {
         ok: false,
-        command: command.to_string(),
+        command: plan.display_command.clone(),
+        execution: Some(CodeCheckExecution {
+            kind: plan.kind,
+            process,
+            output_truncated: false,
+            drain_incomplete: false,
+        }),
         error_count: 0,
         warning_count: 0,
         diagnostics: Vec::new(),
         raw_tail: message,
         truncated: false,
     }
-}
-
-fn unconfigured(message: &str) -> CodeCheckOutput {
-    error_output("(unconfigured)", message.to_string())
 }
 
 /// Find the first `ALEPH_TC=<kind>` marker line in stdout.
@@ -606,7 +756,8 @@ Auto-detects the toolchain at the session workspace root:
 Override detection with `command` (e.g. "cargo clippy --message-format=json", "npx eslint .").
 `path` biases detection by extension (and selects the file for py_compile).
 
-Returns: {ok, command, error_count, warning_count, diagnostics:[{file,line,col,severity,message,code}], raw_tail}.
+Returns: {ok, execution, command, error_count, warning_count, diagnostics:[{file,line,col,severity,message,code}], raw_tail}.
+`ok` describes diagnostics only. `execution` records shell status. Neither proves tests passed.
 Use this AFTER editing code to confirm it still compiles before moving on. Note: a full
 `cargo check` can be slow on a cold crate — call it deliberately, not after every tiny edit."#;
 
@@ -773,7 +924,244 @@ not json at all"#;
     }
 
     #[test]
-    fn interpret_none_marker_is_ok_with_hint() {
+    fn command_exit_is_not_a_test_verdict() {
+        for (command, text, kind) in [
+            (
+                "cargo test --lib",
+                "test result: ok. 0 passed",
+                CommandKind::Test,
+            ),
+            ("cargo test --no-run", "", CommandKind::Test),
+            (
+                "echo 'test result: ok. 1 passed'",
+                "test result: ok. 1 passed",
+                CommandKind::Other,
+            ),
+            (
+                "cargo check",
+                "test result: ok. 1 passed",
+                CommandKind::Check,
+            ),
+        ] {
+            let out = interpret(
+                Ok(SandboxOutput {
+                    stdout: text.as_bytes().to_vec(),
+                    exit_code: Some(0),
+                    ..Default::default()
+                }),
+                build_plan(Some(command), None),
+            );
+            let value = serde_json::to_value(&out).unwrap();
+            assert_eq!(
+                value["execution"],
+                serde_json::json!({
+                    "kind": kind, "process": {"status":"exited", "exit_code":0},
+                    "output_truncated":false, "drain_incomplete":false
+                })
+            );
+            let decoded: CodeCheckOutput = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(decoded.execution, out.execution);
+            let mut legacy = value;
+            legacy.as_object_mut().unwrap().remove("execution");
+            assert!(serde_json::from_value::<CodeCheckOutput>(legacy)
+                .unwrap()
+                .execution
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn cargo_test_with_global_options_keeps_failed_exit_despite_json_warning() {
+        for prefix in [
+            "cargo +stable test",
+            "cargo --locked test",
+            "cargo +stable --offline -q test",
+            "cargo t",
+            "/opt/rust/bin/cargo test",
+            "./cargo --config test test",
+            "cargo --config=build.target-dir=test t",
+        ] {
+            let command = format!("{prefix} --message-format=json");
+            let out = interpret(
+                Ok(SandboxOutput {
+                    stdout: br#"{"reason":"compiler-message","message":{"level":"warning","message":"unused","spans":[]}}"#.to_vec(),
+                    exit_code: Some(101),
+                    ..Default::default()
+                }),
+                build_plan(Some(&command), None),
+            );
+            assert_eq!(out.warning_count, 1, "{command}");
+            assert!(!out.ok, "{command}");
+            let execution = out.execution.unwrap();
+            assert_eq!(execution.kind, CommandKind::Test, "{command}");
+            assert_eq!(execution.process, ProcessStatus::Exited { exit_code: 101 });
+        }
+    }
+
+    #[test]
+    fn ambiguous_commands_cannot_claim_warning_only_success() {
+        for command in [
+            "cargo --config test",
+            "cargo --config=test build",
+            "cargo --unknown test",
+            "cargo run -- test",
+            "TOOL=/opt/bin/lint cargo test",
+            "A=/foo/tsc npm test",
+            "A=/x/eslint pytest",
+            "A=/foo/cargo check cargo test",
+            "check-project test",
+            "cargo check && cargo test",
+            "lint; cargo test",
+            "lint | cargo test",
+            "lint $(cargo test)",
+            "lint\ncargo test",
+        ] {
+            let out = interpret(
+                Ok(SandboxOutput {
+                    stderr: b"x.rs:1:2: warning: unused\n".to_vec(),
+                    exit_code: Some(1),
+                    ..Default::default()
+                }),
+                build_plan(Some(command), None),
+            );
+            assert_eq!(out.warning_count, 1);
+            assert!(!out.ok, "{command}");
+            assert_eq!(out.execution.unwrap().kind, CommandKind::Other, "{command}");
+        }
+    }
+
+    #[test]
+    fn warning_only_preserves_nonzero_exit() {
+        for (command, diagnostic_ok) in [
+            ("lint", true),
+            ("/opt/bin/lint --config=test", true),
+            ("/opt/bin/cargo --config=test check", true),
+            ("cargo test", false),
+            ("cargo --config test check", true),
+            ("cargo clippy", true),
+            ("go vet ./...", true),
+            ("npx eslint .", true),
+            ("ruff check .", true),
+        ] {
+            let out = interpret(
+                Ok(SandboxOutput {
+                    stderr: b"x.rs:1:2: warning: unused\n".to_vec(),
+                    exit_code: Some(1),
+                    ..Default::default()
+                }),
+                build_plan(Some(command), None),
+            );
+            assert_eq!(out.warning_count, 1);
+            assert_eq!(out.ok, diagnostic_ok);
+            assert_eq!(
+                out.execution.unwrap().process,
+                ProcessStatus::Exited { exit_code: 1 }
+            );
+        }
+    }
+
+    #[test]
+    fn sandbox_errors_preserve_requested_command() {
+        for (error, status) in [
+            (
+                SandboxError::CapabilityDenied {
+                    reason: "policy".into(),
+                },
+                ProcessStatus::NotRun,
+            ),
+            (
+                SandboxError::ExecutionFailed("failed".into()),
+                ProcessStatus::Failed,
+            ),
+        ] {
+            let out = interpret(Err(error), build_plan(Some("cargo test"), None));
+            assert!(!out.ok);
+            assert_eq!(out.command, "cargo test");
+            assert_eq!(out.execution.unwrap().process, status);
+        }
+    }
+
+    #[test]
+    fn auto_detect_needs_a_known_checker_marker() {
+        for (marker, ok) in [
+            ("cargo", true),
+            ("py", true),
+            ("unknown", false),
+            ("", false),
+        ] {
+            let out = interpret(
+                Ok(SandboxOutput {
+                    stdout: format!("ALEPH_TC={marker}\n").into_bytes(),
+                    exit_code: Some(0),
+                    ..Default::default()
+                }),
+                build_plan(None, None),
+            );
+            assert_eq!(out.ok, ok);
+        }
+        assert!(!build_plan(None, None).script.contains("ALEPH_TC=py"));
+    }
+
+    #[test]
+    fn explicit_test_keeps_command_despite_markers() {
+        let command = "cargo test --message-format=json";
+        for marker in ["cargo", "none", "go"] {
+            let out = interpret(
+                Ok(SandboxOutput {
+                    stdout: format!("ALEPH_TC={marker}\n").into_bytes(),
+                    exit_code: Some(0),
+                    ..Default::default()
+                }),
+                build_plan(Some(command), None),
+            );
+            assert_eq!(out.command, command);
+        }
+    }
+
+    #[test]
+    fn incomplete_execution_cannot_be_ok() {
+        for output in [
+            SandboxOutput::default(),
+            SandboxOutput {
+                signal: Some(9),
+                exit_code: Some(0),
+                ..Default::default()
+            },
+            SandboxOutput {
+                truncated: true,
+                exit_code: Some(0),
+                ..Default::default()
+            },
+            SandboxOutput {
+                stderr_truncated_bytes: 1,
+                exit_code: Some(0),
+                ..Default::default()
+            },
+            SandboxOutput {
+                stdout_truncated_bytes: 1,
+                exit_code: Some(0),
+                ..Default::default()
+            },
+            SandboxOutput {
+                drain_incomplete: true,
+                exit_code: Some(0),
+                ..Default::default()
+            },
+        ] {
+            let signal = output.signal;
+            let out = interpret(Ok(output), build_plan(Some("cargo test"), None));
+            assert!(!out.ok);
+            let facts = out.execution.unwrap();
+            if let Some(signal) = signal {
+                assert_eq!(facts.process, ProcessStatus::Signaled { signal });
+            } else if !facts.output_truncated && !facts.drain_incomplete {
+                assert_eq!(facts.process, ProcessStatus::MissingExit);
+            }
+        }
+    }
+
+    #[test]
+    fn interpret_none_marker_is_not_ok_with_hint() {
         let out = interpret(
             Ok(SandboxOutput {
                 stdout: b"ALEPH_TC=none\n".to_vec(),
@@ -782,8 +1170,9 @@ not json at all"#;
             }),
             build_plan(None, None),
         );
-        assert!(out.ok);
+        assert!(!out.ok);
         assert_eq!(out.command, "(none)");
+        assert_eq!(out.execution.unwrap().process, ProcessStatus::NotRun);
         assert!(out.raw_tail.contains("explicit `command`"));
     }
 
@@ -794,11 +1183,13 @@ not json at all"#;
                 elapsed_ms: 120_000,
                 partial_stdout: Vec::new(),
                 partial_stderr: Vec::new(),
-                drain_incomplete: false,
+                drain_incomplete: true,
             }),
             build_plan(Some("cargo check"), None),
         );
         assert!(!out.ok);
+        assert_eq!(out.execution.unwrap().process, ProcessStatus::TimedOut);
+        assert!(out.execution.unwrap().drain_incomplete);
         assert!(out.raw_tail.contains("timed out after 120.0s"));
     }
 
@@ -820,6 +1211,7 @@ not json at all"#;
             }),
             build_plan(None, None),
         );
+        assert!(!out.execution.unwrap().output_truncated);
         assert_eq!(out.diagnostics.len(), MAX_DIAGNOSTICS);
         assert!(out.truncated);
         assert_eq!(out.error_count, MAX_DIAGNOSTICS);

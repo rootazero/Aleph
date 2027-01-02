@@ -771,6 +771,29 @@ async fn rescue_retries_only_a_smaller_window_without_a_compactor() {
     assert_eq!(harness.terminate_reason(), TerminateReason::Completed);
 }
 
+#[tokio::test]
+async fn rescue_cannot_reissue_revoked_turn_input() {
+    use crate::harness::HarnessError;
+    let llm = RecoverableOverflowProvider::new("must not be called again");
+    let (deps, id) = overflow_deps(llm.clone(), 1).await;
+    let harness = AgentHarness::new(deps);
+    let provider = llm.clone();
+    let input: crate::context::turn_input::TurnInput = Arc::new(move || {
+        let live = provider.call_count() == 0;
+        Box::pin(async move { live.then(|| "private-A1".to_owned()) })
+    });
+    let result = crate::context::turn_input::scope(
+        Some(input),
+        harness.run_turn(&id, &mut NoopHarnessCallback),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(HarnessError::Llm(error)) if error.to_string().contains("Turn input unavailable"))
+    );
+    assert_eq!(llm.call_count(), 1);
+    assert_eq!(harness.reactive_compact_attempts_for_tests(), 1);
+}
+
 /// The cap lives in the Context layer (it is the rescue *policy*); the slot
 /// lives in the harness (it is per-run *state*). The seam only means something
 /// if the slot actually reads the cap — a `compare_exchange(0, 1)` hardcoding

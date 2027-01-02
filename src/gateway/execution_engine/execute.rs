@@ -93,6 +93,56 @@ pub(super) fn redirect_to_side_session(
     Some(std::mem::replace(&mut request.session_key, resolved))
 }
 
+// Own the future so an interrupted run releases its session guards before
+// execute_inner updates run state or tries to mark the same session idle.
+#[allow(clippy::too_many_arguments)]
+async fn await_run(
+    run: impl std::future::Future<Output = Result<String, ExecutionError>>,
+    cancel_rx: &mut mpsc::Receiver<()>,
+    cancel_token: &CancellationToken,
+    deadline: Arc<tokio::sync::Mutex<tokio::time::Instant>>,
+    chat_cancellation: Option<&ChatRunCancellation>,
+    wait_for_cleanup: impl FnOnce() -> bool,
+    run_id: &str,
+    timeout_secs: u64,
+) -> Result<String, ExecutionError> {
+    tokio::pin!(run);
+    tokio::select! {
+        result = &mut run => result,
+
+        _ = cancel_rx.recv() => {
+            cancel_token.cancel();
+            info!("Run {} cancelled", run_id);
+            if chat_cancellation.is_some() {
+                run.await
+            } else {
+                if wait_for_cleanup() {
+                    let _ = run.await;
+                }
+                Err(ExecutionError::Cancelled)
+            }
+        }
+
+        _ = super::deadline::wait_for_deadline(deadline) => {
+            cancel_token.cancel();
+            warn!("Run {} timed out after {}s effective time", run_id, timeout_secs);
+            if let Some(cancellation) = chat_cancellation {
+                match run.await {
+                    Err(ExecutionError::Cancelled) if !cancellation.finished_after_request() => {
+                        Err(ExecutionError::Timeout)
+                    }
+                    result => result,
+                }
+            } else {
+                if wait_for_cleanup() {
+                    let _ = run.await;
+                }
+                Err(ExecutionError::Timeout)
+            }
+        }
+    }
+}
+
 impl<P, R> ExecutionEngine<P, R>
 where
     P: crate::thinker::ProviderRegistry + 'static,
@@ -1174,7 +1224,6 @@ where
                 chat_cancellation,
             )),
         );
-        tokio::pin!(run);
         let wait_for_cleanup = || {
             self.session_run_registry
                 .clearing_run(&request.session_key, &run_id)
@@ -1184,40 +1233,17 @@ where
                     .get()
                     .is_some_and(|turn| turn.switching())
         };
-        let result: Result<String, ExecutionError> = tokio::select! {
-            result = &mut run => result,
-
-            _ = cancel_rx.recv() => {
-                cancel_token.cancel();
-                info!("Run {} cancelled", run_id);
-                if chat_cancellation.is_some() {
-                    run.await
-                } else {
-                    if wait_for_cleanup() {
-                        let _ = run.await;
-                    }
-                    Err(ExecutionError::Cancelled)
-                }
-            }
-
-            _ = super::deadline::wait_for_deadline(deadline.clone()) => {
-                cancel_token.cancel();
-                warn!("Run {} timed out after {}s effective time", run_id, timeout_secs);
-                if let Some(cancellation) = chat_cancellation {
-                    match run.await {
-                        Err(ExecutionError::Cancelled) if !cancellation.finished_after_request() => {
-                            Err(ExecutionError::Timeout)
-                        }
-                        result => result,
-                    }
-                } else {
-                    if wait_for_cleanup() {
-                        let _ = run.await;
-                    }
-                    Err(ExecutionError::Timeout)
-                }
-            }
-        };
+        let result = await_run(
+            run,
+            &mut cancel_rx,
+            &cancel_token,
+            deadline,
+            chat_cancellation,
+            wait_for_cleanup,
+            &run_id,
+            timeout_secs,
+        )
+        .await;
 
         let result = match chat_cancellation {
             Some(cancellation) => cancellation.finish(result),
@@ -1296,11 +1322,18 @@ where
                 // assistant row": the meta still goes out, gauge-less, so the
                 // run_id join lands — the arms are in `stamp_run_meta`'s doc.
                 let svc = crate::session::service::global_session_service();
+                let answer = crate::gateway::handlers::workbench::answer_stamp(
+                    self.session_manager.as_ref(),
+                    &request,
+                    _user_turn.as_ref(),
+                )
+                .await;
                 super::helpers::stamp_run_meta(
                     svc.as_deref(),
                     &request.session_key,
                     &run_id,
                     occupancy,
+                    answer,
                 )
                 .await;
                 drop(_run_slot);
@@ -2666,5 +2699,97 @@ mod fire_authority_tests {
             }
             Ok(_) => panic!("an unknown authority must not run the continuation"),
         }
+    }
+}
+
+#[cfg(test)]
+mod run_cleanup_tests {
+    use super::*;
+    use tokio::sync::Mutex;
+    use tokio::time::{Duration, Instant};
+
+    async fn interrupt_run(timeout: bool, drain: bool, exact: Option<&ChatRunCancellation>) {
+        let session = Mutex::new(());
+        let token = CancellationToken::new();
+        let (tx, mut rx) = mpsc::channel(1);
+        let deadline = Arc::new(Mutex::new(Instant::now() + Duration::from_secs(60)));
+        // Neither signal can win until the run holds the session lock.
+        let mut alarm = deadline.lock().await;
+        let drained = std::cell::Cell::new(false);
+        let run = async {
+            let _guard = session.lock().await;
+            if timeout {
+                *alarm = Instant::now();
+            } else {
+                tx.send(()).await.unwrap();
+            }
+            drop(alarm);
+            token.cancelled().await;
+            drained.set(true);
+            Err(ExecutionError::Cancelled)
+        };
+        let result = await_run(
+            run,
+            &mut rx,
+            &token,
+            deadline.clone(),
+            exact,
+            || drain,
+            "test",
+            60,
+        )
+        .await;
+        assert!(
+            session.try_lock().is_ok(),
+            "session still locked at cleanup"
+        );
+        assert!(token.is_cancelled());
+        assert_eq!(drained.get(), drain || exact.is_some());
+        if timeout {
+            assert!(matches!(result, Err(ExecutionError::Timeout)));
+        } else {
+            assert!(matches!(result, Err(ExecutionError::Cancelled)));
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_releases_run_before_session_cleanup() {
+        interrupt_run(false, false, None).await;
+    }
+
+    #[tokio::test]
+    async fn timeout_releases_run_before_session_cleanup() {
+        interrupt_run(true, false, None).await;
+    }
+
+    #[tokio::test]
+    async fn required_cleanup_drains_run_on_both_interrupts() {
+        interrupt_run(false, true, None).await;
+        interrupt_run(true, true, None).await;
+    }
+
+    #[tokio::test]
+    async fn exact_chat_drains_run_on_both_interrupts() {
+        interrupt_run(false, false, Some(&ChatRunCancellation::default())).await;
+        interrupt_run(true, false, Some(&ChatRunCancellation::default())).await;
+    }
+
+    #[tokio::test]
+    async fn completed_run_returns_its_result_without_cancelling() {
+        let (_tx, mut rx) = mpsc::channel(1);
+        let token = CancellationToken::new();
+        let result = await_run(
+            async { Ok("done".to_owned()) },
+            &mut rx,
+            &token,
+            Arc::new(Mutex::new(Instant::now() + Duration::from_secs(60))),
+            None,
+            || panic!("completed run checked cleanup"),
+            "test",
+            60,
+        )
+        .await;
+        assert_eq!(result.unwrap(), "done");
+        assert!(!token.is_cancelled());
     }
 }

@@ -9351,6 +9351,8 @@ async fn recovery_caller<T>(who: &str, f: impl std::future::Future<Output = T>) 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResumeCase {
     Members,
+    SelectionSeed,
+    SelectionStarted,
     SeedWait,
     SeedDisabled,
     SeedMissing,
@@ -9412,6 +9414,14 @@ recovery_rpc_case!(
 recovery_rpc_case!(
     unanswered_disabled_restores_exact_seed_on_explicit_continue,
     SeedDisabled
+);
+recovery_rpc_case!(
+    selection_seed_requires_resubmission_through_rpc,
+    SelectionSeed
+);
+recovery_rpc_case!(
+    selection_started_requires_resubmission_through_rpc,
+    SelectionStarted
 );
 recovery_rpc_case!(unanswered_legacy_requires_reconfirmation, SeedMissing);
 recovery_rpc_case!(
@@ -9597,12 +9607,25 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
         case,
         SeedWait | SeedDisabled | SeedMissing | SeedUnavailable
     );
+    let selection = matches!(case, SelectionSeed | SelectionStarted);
     for id in [&sid, &other] {
-        if unanswered {
-            let user = message();
-            let SessionEvent::UserMessage { turn_id, .. } = &user.0 else {
+        if unanswered || selection {
+            let mut user = message();
+            let at = user.1;
+            let SessionEvent::UserMessage {
+                turn_id, content, ..
+            } = &mut user.0
+            else {
                 unreachable!()
             };
+            if selection {
+                content.blocks.push(
+                    json!({"type":"workspace_feedback", "selection":{"version":1,
+                    "items":[{"key":{"session":id.to_key_string(),"kind":"sheet","id":"sheet"},
+                    "session_instance":"instance","revision":"1","component":"grid",
+                    "range":{"type":"cells","rows":["r1"],"columns":["c1"]}}]}}),
+                );
+            }
             let mut wire = json!({"type":"seed_provenance", "turn_id":turn_id,
                 "source_run_id":"pending", "telecom_provenance": PersistedTelecomMarker::Ordinary, "at":at});
             if case != SeedMissing {
@@ -9611,7 +9634,26 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
                         "memory_mode":"off", "think_level":"max", "exec_tier":"plan", "session_mode":"work"}});
             }
             let marker = serde_json::from_value(wire).unwrap();
-            db.append_batch(id, 1, &[(marker, at), user], None, Durability::Barrier)
+            let mut batch = vec![(marker, at), user];
+            if case == SelectionStarted {
+                batch.push((
+                    SessionEvent::RunStarted {
+                        run_id: "pending".into(),
+                        at,
+                        project_root: None,
+                        workspace_evidence: Some(WorkspaceEvidence::NoWorkspace),
+                        envelope: Some(RunEnvelopeSnapshot {
+                            model_provider: Some("relay".into()),
+                            model: Some("active".into()),
+                            ..Default::default()
+                        }),
+                        telecom_provenance: PersistedTelecomMarker::Ordinary,
+                    },
+                    at,
+                ));
+            }
+            assert!(batch.windows(2).all(|pair| pair[0].1 <= pair[1].1));
+            db.append_batch(id, 1, &batch, None, Durability::Barrier)
                 .await
                 .unwrap();
             continue;
@@ -10306,6 +10348,41 @@ async fn recovery_rpc_fixture(test: &str, case: ResumeCase) {
     let view =
         recovery_caller("alice", list()).await.result.unwrap()["sessions"][0]["recovery"].clone();
     let params = resume_params(&view);
+    if selection {
+        let reason = "workspace_feedback_requires_resubmission";
+        assert_eq!(view["reason"], reason, "{view}");
+        assert_eq!(view["actions"], json!(["inspect"]));
+        let cut = db.load_recovery_events(&sid).await.unwrap().cut;
+        for field in ["incarnation", "revision"] {
+            let mut stale = params.clone();
+            stale[field] = if field == "incarnation" {
+                json!(uuid::Uuid::new_v4())
+            } else {
+                let mut revision = view["revision"].clone();
+                revision["session"] = json!("999");
+                revision
+            };
+            let response = recovery_caller("alice", resume(stale)).await;
+            assert!(response.result.is_none());
+            assert_eq!(response.error.unwrap().message, "recovery_state_changed");
+        }
+        for _ in 0..2 {
+            let result = recovery_caller("alice", resume(params.clone()))
+                .await
+                .result
+                .unwrap();
+            assert_eq!(result["refused"][0]["reason"], reason);
+            let detail = &result["refused"][0]["detail"];
+            assert!([aleph_i18n::Locale::En, aleph_i18n::Locale::ZhHans]
+                .into_iter()
+                .any(|locale| detail
+                    == &aleph_i18n::notifications::resume_workspace_feedback(locale)));
+            assert_eq!(result["resumed"], 0);
+        }
+        assert!(calls.0.lock().unwrap().is_empty());
+        assert_eq!(cut, db.load_recovery_events(&sid).await.unwrap().cut);
+        return;
+    }
     if test == "resume_rejects_equal_sum_after_queue_visibility_reset" {
         use alephcore::gateway::busy_queue::durable;
         durable::init(home.join("busy_queue"));

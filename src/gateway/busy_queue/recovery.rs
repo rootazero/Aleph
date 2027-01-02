@@ -248,7 +248,13 @@ pub(super) fn claim_waiter(
     if !super::durable::still_queued(payload) {
         return None;
     }
-    super::register_locked(&mut lanes, lane, max_per_session, &payload.run_id, true)
+    super::register_locked(
+        &mut lanes,
+        lane,
+        max_per_session,
+        &payload.run_id,
+        super::Registration::Journaled,
+    )
 }
 
 #[cfg(test)]

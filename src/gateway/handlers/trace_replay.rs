@@ -223,12 +223,7 @@ pub async fn handle_by_runs(
                             };
                             return Some(json!({ "thought_block_ref": reference, "text": text }));
                         }
-                        // `event` goes out UNMASKED on purpose: a trace row was
-                        // masked at write. Only the value coming out of
-                        // `presentations` was masked at serve — the seam is
-                        // spelled out at that call site, in
-                        // [`presentations_for_session`].
-                        let mut event = t.event;
+                        let mut event = visible_replay_event(t.event);
                         // Only ever FILLS a hole. If a future writer starts
                         // putting a presentation on the trace row itself, that
                         // one is already inside the write-time masking
@@ -260,6 +255,20 @@ pub async fn handle_by_runs(
         runs.insert(run_id, Value::Array(events));
     }
     JsonRpcResponse::success(request.id, json!({ "runs": runs }))
+}
+
+// Older trace rows predate the workspace input filter. Reapply it only on read.
+fn visible_replay_event(
+    mut event: aleph_protocol::AgentTraceEvent,
+) -> aleph_protocol::AgentTraceEvent {
+    use aleph_protocol::AgentTraceEvent;
+    let (name, input) = match &mut event {
+        AgentTraceEvent::ToolCallStarted { call, .. } => (&call.tool_name, &mut call.input),
+        AgentTraceEvent::ToolCallCompleted { call, .. } => (&call.tool_name, &mut call.input),
+        _ => return event,
+    };
+    *input = crate::gateway::trace_protocol::visible_tool_input(name, input.take());
+    event
 }
 
 /// Authorize the addressed session before reading its own run attribution.
@@ -709,7 +718,7 @@ pub async fn handle_get(
         .iter()
         .map(|t| AgentTraceReplayEntry {
             step: u64::from(t.step_index),
-            event: t.event.clone(),
+            event: visible_replay_event(t.event.clone()),
         })
         .collect();
 
@@ -1205,6 +1214,73 @@ mod tests {
         assert!(rx.try_recv().is_err(), "exactly one entry per read");
     }
 
+    #[tokio::test]
+    async fn both_trace_reads_hide_legacy_publication_inputs_without_rewriting_storage() {
+        let db = Arc::new(StateDatabase::in_memory().unwrap());
+        let temp = TempDir::new().unwrap();
+        let sessions = session_store(&temp);
+        let key = SessionKey::main("conv-publication");
+        seed_session(&sessions, &key, "u-alice", &["run-app"]).await;
+        seed_run_in(&db, "run-app", &key, &[]).await;
+        let input =
+            json!({"action":"publish_application", "bundle":{"summary":"legacy-private-284"}});
+        let mut end = tool_call_trace("run-app", 1, "app");
+        let AgentTraceEvent::ToolCallCompleted { call, .. } = &mut end.event else {
+            unreachable!()
+        };
+        call.tool_name = "workspace_document".into();
+        call.input = input.clone();
+        let start = AgentTraceEvent::ToolCallStarted {
+            iteration: 0,
+            call: aleph_protocol::AgentTraceToolCallStart {
+                tool_id: "app".into(),
+                tool_name: "workspace_document".into(),
+                input,
+            },
+        };
+        db.insert_trace(&TaskTrace::new("run-app", 0, start))
+            .await
+            .unwrap();
+        db.insert_trace(&end).await.unwrap();
+        let get = CALLER_USER
+            .scope(
+                Some("u-alice".into()),
+                handle_get(
+                    req(json!({"task_id":"run-app"})),
+                    db.clone(),
+                    sessions.clone(),
+                    None,
+                ),
+            )
+            .await
+            .result
+            .unwrap();
+        let runs = CALLER_USER
+            .scope(
+                Some("u-alice".into()),
+                handle_by_runs(
+                    req(json!({"session_key":key.to_key_string(), "run_ids":["run-app"]})),
+                    db.clone(),
+                    sessions,
+                ),
+            )
+            .await
+            .result
+            .unwrap();
+        assert!(!get.to_string().contains("legacy-private-284"));
+        assert!(!runs.to_string().contains("legacy-private-284"));
+        for i in 0..2 {
+            let expected = json!({"action":"publish_application"});
+            assert_eq!(get["traces"][i]["event"]["call"]["input"], expected);
+            assert_eq!(runs["runs"]["run-app"][i]["call"]["input"], expected);
+        }
+        for row in db.get_traces_by_task("run-app").await.unwrap() {
+            assert!(serde_json::to_string(&row.event)
+                .unwrap()
+                .contains("legacy-private-284"));
+        }
+    }
+
     /// The clause that keeps the log worth reading: your own transcript is not
     /// an audit event. A single-user box is entirely this case, so getting it
     /// wrong would drown the table in records of the owner reading himself.
@@ -1671,6 +1747,7 @@ mod tests {
                 }],
                 added: 1,
                 removed: 0,
+                versions: None,
                 unavailable: None,
             }],
         }

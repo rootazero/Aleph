@@ -301,6 +301,7 @@ impl Transcript {
             | StreamEvent::SessionUserMessage { .. }
             | StreamEvent::SessionReceiptChanged { .. }
             | StreamEvent::SessionUpdated { .. }
+            | StreamEvent::ChatAnswer { .. }
             | StreamEvent::ChatTool { .. } => Vec::new(),
         }
     }

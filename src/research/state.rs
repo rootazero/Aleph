@@ -53,6 +53,11 @@ pub struct Source {
     pub call_id: String,
     pub observed_ms: Option<i64>,
 }
+impl Source {
+    pub(super) fn citable(&self) -> bool {
+        !self.excluded && !self.superseded && !self.lead_only
+    }
+}
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -845,9 +850,7 @@ impl Study {
                 let observed = |key: &String| {
                     self.sources.iter().any(|s| {
                         s.id == *key
-                            && !s.lead_only
-                            && !s.excluded
-                            && !s.superseded
+                            && s.citable()
                             && (s.private || self.permits_locator(&s.locator))
                     })
                 };

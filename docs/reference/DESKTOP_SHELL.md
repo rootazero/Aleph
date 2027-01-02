@@ -70,7 +70,7 @@ Settings → Browser 在原生 Local 的 Desktop IPC 与同源 Gateway Web v1 �
 
 `just shell-dev` 启动本机 NSH 开发入口。`just shell-build` 构建 Panel、Core 和各伴随进程，再通过官方 `nsh package` 生成整包。`scripts/nsh_package.sh` 为各 Provider 写入带摘要的版本目录，并为使用独立修订号的 Provider 写入 `default-revision`。A2A 与 Core 同版本，安装在 `aleph-providers/a2a/<release>/`，不随包预启动，只在获准的出站委派、显式添加或显式刷新 peer 时按需拉起。macOS 的 Computer Use 版本目录包含单独签名的 Swift helper，最终还会验证完整 bundle。Local 由随包 Core 按需启动 provider，Remote 使用所连接 Gateway 的安装。macOS 最低版本为 14。 / The native release matrix covers macOS arm64, Windows x64, and Linux x64. Local starts the bundled Core, which activates providers as needed. Remote uses the installations on its connected Gateway. The A2A provider ships with the Core release into `aleph-providers/a2a/<release>/` and starts on demand rather than at boot. On macOS, Computer Use owns the signed helper in its revision directory. The Terminal provider fails closed when the platform lacks identity-bound cleanup. Sandbox 在首次获准执行时启动。 / Sandbox starts on its first admitted execution. [Sandbox](SANDBOX.md) · [Terminal lifecycle](TERMINAL_RUNTIME.md#provider-lifecycle--provider-生命周期) · [Computer Use lifecycle](DESKTOP_BRIDGE.md)
 
-NSH 将测试和类型描述所需的 Cargo 工作区分别生成在 `.nsh/rust` 和 `.nsh/rust-describe`。macOS 使用官方 `nsh-platform-macos`。根清单和[桌面 Cargo 配置](../../desktop/nsh-shell/.cargo/config.toml)同步指定 [Linux](../../vendor/nsh-platform-linux/ALEPH.md) 和 [Windows](../../vendor/nsh-platform-windows/ALEPH.md) 的原生输入与窗口补丁。两端的 `src/app.rs` 均使用官方实现。升级时运行 `python3 -m unittest scripts.tests.test_nsh_version` 核对版本，再分别验证标题栏按钮和搜索框按键。
+NSH 将测试和类型描述所需的 Cargo 工作区分别生成在 `.nsh/rust` 和 `.nsh/rust-describe`。macOS 使用官方 `nsh-platform-macos`。NSH 0.12.0 会核对应用直接依赖的来源，Linux 和 Windows 通过 [aleph-nsh-platform](../../desktop/nsh-platform/Cargo.toml) 转导本地补丁库和 Panel 所需的 `js`、`shader` 特性。根清单和[桌面 Cargo 配置](../../desktop/nsh-shell/.cargo/config.toml)同步指定 [Linux](../../vendor/nsh-platform-linux/ALEPH.md) 和 [Windows](../../vendor/nsh-platform-windows/ALEPH.md) 的原生输入与窗口补丁。两端的 `src/app.rs` 均使用官方实现。升级时运行 `python3 -m unittest scripts.tests.test_nsh_version` 核对版本，再分别验证标题栏按钮和搜索框按键。
 
 Windows [会话可见性补丁](../../vendor/nsh-platform-windows/src/presence.rs)订阅并处理当前用户会话的 `GUID_SESSION_DISPLAY_STATUS`。远程桌面亮屏时，本机控制台熄屏不影响工作区。当前会话熄屏、锁定或断开时，宿主仍进入后台。调暗仍算亮屏，窗口最小化和前台判断保持不变。升级 NSH 时，确认上游已按会话处理显示通知，并验证本机与远程显示状态相反、锁定解锁和远程断开重连后，再移除该补丁。
 
@@ -105,6 +105,16 @@ macOS 选择器通过 `popupSurface` 在弹出层应用玻璃。Windows 和 Linu
 ## NSH Panel migration / Panel 迁移
 
 [对话成果与证据](FEATURE_LOCATOR.md#对话右栏工作台)由共享 Panel 处理。手动打开沿用工作区切换和未保存编辑检查。输入法组合期间、新结果到达时保留原输入和焦点。网页与受管原型的选区仍要求本机 Desktop IPC。断线后重新核对资源权限和会话实例，模拟交易的下单确认必须重新发起。
+
+桌面和远程的[模拟应用摘要](INTELLIGENT_UI_APPLICATIONS.md#连接与内容边界)共用连接协商。[浏览器样本](INTELLIGENT_UI_APPLICATIONS.md#样本与执行资格)尚未证明正式桌面执行资格。
+
+[三稿评审和通用选区](INTELLIGENT_UI_WORKSPACE.md#目录与发送边界)由[桌面 IPC](../../desktop/nsh-shell/src/panel_host.rs)与[受管 Web](../../interfaces/panel/web/host.js)按当前连接协商。评审 v1、段落和行情 v3、研究证据 v4 分开核验。IPC 写入与 Web 回读可复核持久版本，仍需在同版原生窗口独立验证组字、绘制、撤权重授和重开。
+
+[关联表格与选区回传](INTELLIGENT_UI_ANSWERS.md#从回答进入表格)由 Desktop IPC 与 Gateway Web 共用。Panel 只在原连接、主体、会话实例和工作区授权仍有效时接收结果。切换项目或撤权后，迟到的快照不能恢复旧布局，旧请求的拒绝也不能撤销新授权。原生端需独立核对焦点、来源定位、两次资源通知和发送回执。[表格选区回传复测](../../qa/workbench/MACOS.md#表格选区回传复测)中的自动场景仅适用于 Web。
+
+[消息内试算](INTELLIGENT_UI_ANSWERS.md)复用共享 Panel。Desktop IPC 和 Gateway Web 分别协商目录。意外断线时，仅合格的前台当前轮可短暂只读。IPC 断因不明时清空，Remote 进入配对时不展示旧值。
+
+[macOS 工作台实测流程](../../qa/workbench/MACOS.md)分别采集 Desktop IPC 本机窗口和 Gateway 配对的 Chrome。原生输入法探针操作的是 Chrome 中的 Web 输入框。原生窗口的驱动记录无法证明客户端收到了通知，[Windows-test 预检](../../qa/workbench/windows_preflight.py)在 SSH 会话 0 仅检测到软件渲染器，仍需在硬件加速交互桌面分别验证本机宿主和有界面的配对 Chrome。见[复现命令](../../qa/workbench/MACOS.md#windows-test-预检与测试)。两端数据、收件限制与复测条件见 [M0 交接记录](INTELLIGENT_UI_MACOS.md)。
 
 发行脚本以 `--native-panel` 选择桌面构件。带 `bundled-web-panel` 的 Gateway 在原生 TLS、可信 TLS 反代及符合本机准入检查的独享明文回环上，将 `/` 和 Core 表内的精确书签分别重定向到 `/v1/panel/`。TLS 浏览器通过同源 `/v1/session` 与 `/v1/ws` 连接。原生 Local 面板通过 Unix socket 或 Windows 同账户命名管道连接 Core。`panel_web_dir` 可显式覆盖内嵌 NSH 资产。 / Release packaging selects the native desktop Panel. A Gateway built with `bundled-web-panel` redirects the root and exact bookmarks to `/v1/panel/` over native TLS, trusted proxy TLS, or a dedicated plaintext listener that passes the local admission checks. TLS browsers pair and connect on the same origin. Native Local connects to Core over a Unix socket or a same-account Windows named pipe. An external asset directory can override the embedded NSH assets.
 

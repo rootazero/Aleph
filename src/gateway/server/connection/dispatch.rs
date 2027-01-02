@@ -167,8 +167,9 @@ enum PanelProof {
 /// A process-local source, revalidated under both guards at every effect.
 #[derive(Clone)]
 pub(crate) struct PanelShellOrigin {
+    workspace: crate::gateway::server::RemoteWorkspace,
     pub(crate) disconnected: CancellationToken,
-    remote_trade: Option<CancellationToken>,
+    workspace_guard: Option<CancellationToken>,
     connections: Arc<ConnectionTable>,
     conn_id: String,
     store: Arc<crate::gateway::security::SecurityStore>,
@@ -228,6 +229,82 @@ impl PanelShellGuard<'_> {
 }
 
 impl PanelShellOrigin {
+    pub(crate) fn catalog_access(&self) -> crate::workbench::CatalogAccess {
+        crate::gateway::panel_project_context::catalog_access(&self.workspace.features)
+    }
+
+    pub(in crate::gateway) fn admits_chat_answer(&self) -> bool {
+        crate::gateway::panel_project_context::admits_chat_answer(&self.workspace.features)
+    }
+
+    pub(in crate::gateway) fn admits_workspace_apps(&self) -> bool {
+        aleph_protocol::system_hello::admits_workspace_apps(&self.workspace.features)
+    }
+
+    pub(in crate::gateway) fn admits_design_review(&self) -> bool {
+        aleph_protocol::system_hello::admits_design_review(&self.workspace.features)
+    }
+
+    pub(in crate::gateway) fn admits_selection(&self, version: u8) -> bool {
+        use aleph_protocol::system_hello::Feature;
+        self.admits_chat_answer()
+            && match version {
+                1 => self.source_access().sheets,
+                2 => self
+                    .workspace
+                    .features
+                    .contains(&Feature::WorkspaceSelectionV2),
+                3 => {
+                    use aleph_protocol::{
+                        system_hello::admits_selection_v3, workbench::selection::Component,
+                    };
+                    admits_selection_v3(&self.workspace.features, &Component::Paragraph)
+                        || admits_selection_v3(&self.workspace.features, &Component::Chart)
+                }
+                4 => aleph_protocol::system_hello::admits_selection_v4(&self.workspace.features),
+                _ => false,
+            }
+    }
+
+    pub(in crate::gateway) fn admits_selection_source(
+        &self,
+        selection: &aleph_protocol::workbench::selection::Selection,
+    ) -> bool {
+        if selection.version == 4 {
+            return self.admits_selection(4) && selection.valid_shape();
+        }
+        if selection.version != 3 {
+            return self.admits_selection(selection.version);
+        }
+        selection.valid_shape()
+            && selection.items.iter().all(|item| {
+                aleph_protocol::system_hello::admits_selection_v3(
+                    &self.workspace.features,
+                    &item.component,
+                )
+            })
+    }
+
+    pub(crate) fn source_access(&self) -> crate::workbench::SourceAccess {
+        use aleph_protocol::system_hello::Feature;
+        let features = &self.workspace.features;
+        crate::workbench::SourceAccess {
+            sheets: features.contains(&Feature::WorkspaceSheetV1),
+            documents: features.contains(&Feature::WorkspaceDocumentV1),
+            trade: features.contains(&Feature::WorkspaceTradeV1),
+        }
+    }
+
+    pub(crate) fn into_catalog_origin(mut self) -> Option<Self> {
+        if !self.catalog_access().v2 {
+            return None;
+        }
+        if matches!(self.proof, PanelProof::Device { .. }) {
+            self.workspace_guard = Some(self.workspace.lifetime.clone()?);
+        }
+        Some(self)
+    }
+
     pub(crate) fn shell_queue(&self) -> &Arc<tokio::sync::Mutex<()>> {
         &self.store.shell_queue
     }
@@ -264,7 +341,7 @@ impl PanelShellOrigin {
     pub(crate) fn trade_viewer_cancelled(&self) -> bool {
         self.disconnected.is_cancelled()
             || self
-                .remote_trade
+                .workspace_guard
                 .as_ref()
                 .is_some_and(CancellationToken::is_cancelled)
     }
@@ -272,9 +349,9 @@ impl PanelShellOrigin {
     fn matches_live_connection(&self, state: &ConnectionState) -> bool {
         if self.trade_viewer_cancelled()
             || self
-                .remote_trade
+                .workspace_guard
                 .as_ref()
-                .is_some_and(|grant| state.remote_workspace.trade.as_ref() != Some(grant))
+                .is_some_and(|grant| state.remote_workspace.lifetime.as_ref() != Some(grant))
             || state.disconnected.is_cancelled()
             || state.first_message
             || state.caller_role != self.user.role.wire_role()
@@ -304,6 +381,11 @@ impl PanelShellOrigin {
                     }
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn block_answer_connection(&self) -> impl Drop + '_ {
+        self.connections.write().await
     }
 
     #[cfg(test)]
@@ -424,8 +506,24 @@ pub(crate) async fn device_trade_test_origin(
     id: &str,
     web: bool,
 ) -> (PanelShellOrigin, Arc<ConnectionTable>) {
-    use crate::gateway::security::{store::OWNER_USER_ID, DeviceTokenManager, SecurityStore};
     use aleph_protocol::system_hello::Feature;
+    device_workbench_test_origin(
+        id,
+        web,
+        vec![Feature::WorkspaceV1, Feature::WorkspaceTradeV1],
+        "workbench.trade",
+    )
+    .await
+}
+
+#[cfg(all(test, any(unix, windows)))]
+pub(crate) async fn device_workbench_test_origin(
+    id: &str,
+    web: bool,
+    granted: Vec<aleph_protocol::system_hello::Feature>,
+    method: &str,
+) -> (PanelShellOrigin, Arc<ConnectionTable>) {
+    use crate::gateway::security::{store::OWNER_USER_ID, DeviceTokenManager, SecurityStore};
     let store = Arc::new(SecurityStore::in_memory().unwrap());
     let manager = DeviceTokenManager::new(store.clone());
     let ticket = manager
@@ -450,7 +548,6 @@ pub(crate) async fn device_trade_test_origin(
                 expires: tokio::time::Instant::now() + std::time::Duration::from_secs(60),
             },
         );
-        let granted = vec![Feature::WorkspaceV1, Feature::WorkspaceTradeV1];
         let start = binding.bind(&mut state, binding.current_role().unwrap(), &granted);
         let table = Arc::new(RwLock::new(HashMap::from([(id.into(), state)])));
         let peer = DispatchPeer::web(
@@ -470,18 +567,49 @@ pub(crate) async fn device_trade_test_origin(
         state.caller_role = active_local_owner(&store).unwrap().into();
         state.device_id = Some(verified.device_id);
         state.verified_device_token_id = Some(verified.token_id);
-        state.replace_remote_workspace(vec![Feature::WorkspaceV1, Feature::WorkspaceTradeV1]);
+        state.replace_remote_workspace(granted);
         let start = CallerSnapshot::from_state(&state);
         let table = Arc::new(RwLock::new(HashMap::from([(id.into(), state)])));
         let peer = DispatchPeer::panel(table.clone(), id.into(), false, Some(store));
         (peer, start, table)
     };
-    let origin = peer
-        .workbench_origin(&start, "workbench.trade")
-        .await
-        .unwrap();
+    let origin = peer.workbench_origin(&start, method).await.unwrap();
     assert!(origin.try_effect_guard().is_ok());
     (origin, table)
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[tokio::test]
+async fn workbench_catalog_rechecks_remote_handshake_and_source_permissions() {
+    use aleph_protocol::system_hello::Feature;
+    for web in [false, true] {
+        for (feature, expected) in [
+            (Feature::WorkspaceSheetV1, (true, false, false)),
+            (Feature::WorkspaceDocumentV1, (false, true, false)),
+            (Feature::WorkspaceTradeV1, (false, false, true)),
+        ] {
+            let features = vec![
+                Feature::WorkspaceV1,
+                Feature::WorkspaceCatalogV1,
+                Feature::WorkspaceCatalogV2,
+                feature,
+            ];
+            let (origin, table) =
+                device_workbench_test_origin("catalog", web, features.clone(), "chat.send").await;
+            let catalog = origin.clone().into_catalog_origin().unwrap();
+            let access = catalog.source_access();
+            assert_eq!((access.sheets, access.documents, access.trade), expected);
+            assert!(catalog.try_effect_guard().is_ok());
+            table
+                .write()
+                .await
+                .get_mut("catalog")
+                .unwrap()
+                .replace_remote_workspace(features);
+            assert!(catalog.try_effect_guard().is_err());
+            assert!(origin.try_effect_guard().is_ok());
+        }
+    }
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -528,6 +656,14 @@ async fn shell_guided_actor_scope_requires_verified_desktop_without_a_token() {
 
 #[cfg(all(test, any(unix, windows)))]
 pub(crate) async fn workbench_test_origin(id: &str) -> PanelShellOrigin {
+    workbench_test_origin_with_features(id, vec![]).await
+}
+
+#[cfg(all(test, any(unix, windows)))]
+pub(crate) async fn workbench_test_origin_with_features(
+    id: &str,
+    features: Vec<aleph_protocol::system_hello::Feature>,
+) -> PanelShellOrigin {
     use crate::gateway::security::{store::OWNER_USER_ID, SecurityStore};
     let store = Arc::new(SecurityStore::in_memory().unwrap());
     let mut state = ConnectionState::new("127.0.0.1".parse().unwrap(), false);
@@ -538,7 +674,10 @@ pub(crate) async fn workbench_test_origin(id: &str) -> PanelShellOrigin {
     let table = Arc::new(RwLock::new(HashMap::from([(id.into(), state)])));
     let cancel = CancellationToken::new();
     let peer = DispatchPeer::desktop(table.clone(), id.into(), store, cancel.clone(), true);
-    peer.panel_shell_origin(&start).await.unwrap()
+    peer.with_features(features)
+        .panel_shell_origin(&start)
+        .await
+        .unwrap()
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -604,7 +743,15 @@ async fn workbench_busy_connection_is_unavailable_but_revoked_origin_is_denied()
             CALLER_ROLE.scope(
                 Some("operator".into()),
                 PANEL.scope(
-                    (origin.clone(), true, false, false, true, false, false),
+                    (
+                        origin.clone(),
+                        true,
+                        false,
+                        false,
+                        true,
+                        false,
+                        Default::default(),
+                    ),
                     handle(request, sessions.clone()),
                 ),
             ),
@@ -821,6 +968,37 @@ impl DispatchPeer {
         }
     }
 
+    pub(super) async fn admits_selection_source(
+        &self,
+        start: &CallerSnapshot,
+        mc: &MiddlewareChain,
+        selection: &aleph_protocol::workbench::selection::Selection,
+    ) -> bool {
+        self.chat_origin(start, mc)
+            .await
+            .and_then(PanelShellOrigin::into_catalog_origin)
+            .is_some_and(|origin| origin.admits_selection_source(selection))
+    }
+
+    async fn chat_origin(
+        &self,
+        start: &CallerSnapshot,
+        mc: &MiddlewareChain,
+    ) -> Option<PanelShellOrigin> {
+        let mut origin = self.panel_shell_origin(start).await?;
+        // The immutable handler registry belongs to this transport, not the handshake.
+        let mounted = mc.selection_methods_mounted();
+        origin.workspace.features.retain(|feature| {
+            use aleph_protocol::system_hello::Feature;
+            match feature {
+                Feature::WorkspaceSelectionV2 | Feature::WorkspaceSelectionV3 => mounted,
+                Feature::WorkspaceSelectionV4 => mounted && mc.research_queries_mounted(),
+                _ => true,
+            }
+        });
+        Some(origin)
+    }
+
     async fn workbench_origin(
         &self,
         start: &CallerSnapshot,
@@ -828,7 +1006,10 @@ impl DispatchPeer {
     ) -> Option<PanelShellOrigin> {
         let mut origin = self.panel_shell_origin(start).await?;
         if method == "workbench.trade" && matches!(origin.proof, PanelProof::Device { .. }) {
-            origin.remote_trade = Some(start.remote_workspace.trade.clone()?);
+            if !origin.source_access().trade {
+                return None;
+            }
+            origin.workspace_guard = Some(start.remote_workspace.lifetime.clone()?);
         }
         Some(origin)
     }
@@ -878,8 +1059,12 @@ impl DispatchPeer {
         drop(table);
         let user = store.capture_active_user(&user_id)?;
         let origin = PanelShellOrigin {
+            workspace: crate::gateway::server::RemoteWorkspace {
+                features: start.features(self.bound.as_ref()).to_vec(),
+                lifetime: start.remote_workspace.lifetime.clone(),
+            },
             disconnected,
-            remote_trade: None,
+            workspace_guard: None,
             connections: self.connections.clone(),
             conn_id: self.conn_id.clone(),
             store,
@@ -1399,11 +1584,13 @@ pub(super) async fn dispatch_for_peer(
         let Some(origin) = peer.workbench_origin(start, &req.method).await else {
             return viewer_denied_response(req.id.clone());
         };
-        let sheets = features.contains(&Feature::WorkspaceSheetV1);
+        let crate::workbench::SourceAccess {
+            sheets,
+            documents,
+            trade,
+        } = origin.source_access();
         let design = features.contains(&Feature::WorkspaceDesignV1);
-        let documents = features.contains(&Feature::WorkspaceDocumentV1);
-        let trade = features.contains(&Feature::WorkspaceTradeV1);
-        let catalog = features.contains(&Feature::WorkspaceCatalogV1);
+        let catalog = origin.catalog_access();
         let trade_time = features.contains(&Feature::WorkspaceTradeTimeV1);
         return crate::gateway::handlers::workbench::PANEL
             .scope(
@@ -1416,15 +1603,15 @@ pub(super) async fn dispatch_for_peer(
     }
     if matches!(
         req.method.as_str(),
-        "exec.approvals.pending" | "exec.approval.resolve"
+        "chat.history" | "research.get" | "exec.approvals.pending" | "exec.approval.resolve"
     ) || req.method.starts_with("exec.native.")
     {
         return PANEL_SHELL_ORIGIN
-            .scope(peer.panel_shell_origin(start).await, dispatch)
+            .scope(peer.chat_origin(start, mc).await, dispatch)
             .await;
     }
     if req.method == "chat.send" {
-        let origin = peer.panel_shell_origin(start).await;
+        let origin = peer.chat_origin(start, mc).await;
         if req
             .params
             .as_ref()
@@ -1440,7 +1627,15 @@ pub(super) async fn dispatch_for_peer(
             };
             return crate::gateway::handlers::workbench::PANEL
                 .scope(
-                    (origin.clone(), false, false, false, false, false, true),
+                    (
+                        origin.clone(),
+                        false,
+                        false,
+                        false,
+                        false,
+                        false,
+                        crate::gateway::panel_project_context::catalog_access(features),
+                    ),
                     PANEL_SHELL_ORIGIN.scope(Some(origin), dispatch),
                 )
                 .await;

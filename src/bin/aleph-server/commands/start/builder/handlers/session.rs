@@ -23,7 +23,13 @@ pub(in crate::commands::start) fn register_session_handlers(
 ) {
     use alephcore::gateway::handlers::{research, workbench};
 
-    for method in ["workbench.list", "workbench.create"] {
+    for method in [
+        "workbench.list",
+        "workbench.create",
+        "workbench.get",
+        "workbench.application",
+        "workbench.apply",
+    ] {
         let sessions = Arc::clone(session_store);
         let canvases = canvases.clone();
         server.handlers_mut().register(method, move |req| {
@@ -35,9 +41,7 @@ pub(in crate::commands::start) fn register_session_handlers(
     register_handler!(server, "workbench.import", workbench::handle, session_store);
     register_handler!(server, "workbench.export", workbench::handle, session_store);
     register_handler!(server, "workbench.trade", workbench::handle, session_store);
-    register_handler!(server, "workbench.get", workbench::handle, session_store);
     register_handler!(server, "workbench.review", workbench::handle, session_store);
-    register_handler!(server, "workbench.apply", workbench::handle, session_store);
     register_handler!(
         server,
         "workbench.receipt",

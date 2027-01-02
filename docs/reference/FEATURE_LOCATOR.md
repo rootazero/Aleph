@@ -4644,6 +4644,20 @@ Linux 自动化等待连接超时时，用 [GTK 连接标签判断](../../qa/nsh
 
 ### 对话右栏工作台
 
+[消息内的结构化回答](INTELLIGENT_UI_ANSWERS.md)可在原消息中调整倍率、翻页核对数据和查看折线。入口在 `TranscriptList.tsx` 和 `ChatAnswer.tsx`，试算不会把参数写入右栏成果。
+
+[从回答进入表格](INTELLIGENT_UI_ANSWERS.md)时，“继续分析”列出关联成果。“打开最新表格”保留已有编辑，“另存为新表格”按当前试算创建独立快照。保存后可回到原消息。选区和说明先进入草稿，发送后历史只读显示当时的引用计数。入口见[关联与定位](../../interfaces/panel/modules/chat/AnswerSheets.tsx)、[选区与说明](../../interfaces/panel/modules/chat/SheetEditor.tsx)和[历史注记](../../interfaces/panel/modules/chat/TranscriptList.tsx)。
+
+在“打开”选“表单” → [模拟应用](INTELLIGENT_UI_APPLICATIONS.md)，只读查看摘要和版本，或从含原实例的完整发布回执打开原版。详情正文点“返回应用列表”，点“返回目录”切回表单，窄屏标题栏的“返回”回到对话。本机和远程均不能运行应用。
+
+[专业工作空间](INTELLIGENT_UI_WORKSPACE.md)说明如何切回原表、查看模拟风险、核对周报引用与副本、从研究结论返回证据、选择历史差异行及反馈设计稿。[组合视图](../../interfaces/panel/modules/chat/CatalogView.tsx)呈现获准来源，[Core](../../src/workbench/composition.rs)按来源取值。在“设计稿”点“比较方案”，按[三稿评审](INTELLIGENT_UI_WORKSPACE.md#三稿评审)完成取舍、批注、交互与合成。要将段落、模拟行情或单条研究证据带回对话，先核对[选区版本和来源授权](INTELLIGENT_UI_WORKSPACE.md#目录与发送边界)。
+
+[研究证据四连接复测](../../qa/workbench/MACOS.md#研究证据四连接复测)用 `--case research-feedback` 从 IPC 和 Web 分别发送，核对新旧连接历史。[原生研究选区回传复测](../../qa/workbench/MACOS.md#原生研究选区回传复测)检查同名证据是否只发送选中项。[滚动与职责复核](INTELLIGENT_UI_MACOS.md#滚动与职责复核)列出历史前插漂移和规模复算方法。[模式职责](MODE_SYSTEM.md#工作空间与模式)说明切换模式后如何核对来源与权限。
+
+[macOS M0 交接记录](INTELLIGENT_UI_MACOS.md)列出组合输入修复、各入口验证范围及待补实测。系统输入法逐键检查与 CDP 复验分列。[实测流程](../../qa/workbench/MACOS.md)的“Web 重连与会话草稿”一节可复现起点和候选重配对后同一会话输入框为空。[Windows-test 预检与测试](../../qa/workbench/MACOS.md)说明如何在独立工作树复核桌面、显卡与 Chrome。SSH 下自动化已通过的项目不计入性能验收。
+
+在 Web 对话中用输入法选字时，点击“展开工作区”会显示“请先完成输入，再打开工作区。”[对话输入框](../../interfaces/panel/modules/Chat.tsx)保留焦点和草稿，工作区保持关闭。确认选字或取消后提示消失，再点入口即可打开。关闭工作区返回时应保留确认后的文字或取消前的原稿。参见 [macOS 双端采集与 Web 组合输入复核](../../qa/workbench/MACOS.md)。
+
 在对话中选择“打开成果”可继续编辑原对象。“查看证据”打开原工具调用，活动视图用那次调用保存的差异。历史消息的“查看成果”按会话、运行和调用读取获准输出。等待期间若手动切换对象、取消选择或关闭工作区，迟到的结果不会打断当前操作。只有完整且唯一的来源才能打开，缺失时可查看原工具记录。对象按原键读取最新获准版本，引用版本已知且变化时同时显示两版编号。文件中的“打开来源”沿用导出记录，导出文件仍是当时的快照。
 
 [引用解析](../../interfaces/panel/modules/chat/workspaceReferences.ts) · [对话集成](../../interfaces/panel/modules/Chat.tsx) · [会话附件](../../interfaces/panel/modules/chat/ConversationFiles.tsx) · [选区草稿](../../interfaces/panel/modules/chat/draftAttachments.ts)。表格、画布、网页和原型选区都须由用户主动发送。
@@ -5300,7 +5314,7 @@ round-2 结尾留了三条，本轮全部收掉。共同形状：**三条都不�
 
 ### 6.10 白板画布 (Whiteboard Canvas · 2026-08-17，画廊入左栏轮同日 · 2026-09-12 画布入右栏 + 手绘/矢量/动画基础设施)
 
-- **Design 评审 / Design review** — 原生 NSH 的 `CanvasEditor.tsx` 与模型的 `canvas` 工具共用 Core 的 CanvasStore 和修订冲突检查。 / The active NSH editor and the model’s canvas tool share Core’s CanvasStore and revision checks. [Editor](../../interfaces/panel/modules/chat/CanvasEditor.tsx) · [Store](../../src/canvas/store.rs)
+- **单稿编辑与多稿评审 / Canvas editing and multi-draft review** — 原生 NSH 的 `CanvasEditor.tsx` 与模型的 `canvas` 工具共用 Core 的 CanvasStore 和修订冲突检查。[多稿评审](CANVAS.md#设计稿选区与评审边界)由工作台独立保存。 / The active NSH editor and the model’s canvas tool share Core’s CanvasStore and revision checks. Workbench stores multi-draft reviews separately. [Editor](../../interfaces/panel/modules/chat/CanvasEditor.tsx) · [Store](../../src/canvas/store.rs)
 
 > 子系统参考（架构/数据模型/并发协议/安全边界/刻意不做清单的全文）在 [CANVAS.md](CANVAS.md)；spec 母本与逐条偏差记录在 `docs/superpowers/specs/2026-08-16-panel-canvas-whiteboard-design.md`，第二轮 spec 在 `2026-09-12-canvas-right-pane-and-drawing-infra-design.md`（D0–D10）。本节只做落点索引。
 

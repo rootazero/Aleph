@@ -639,14 +639,41 @@ async fn queue_refuses_a_failed_write_and_repeated_run_without_starting_a_worker
     assert!(emitter.get_events().await.is_empty());
 }
 
+fn panel_test_owners(
+    temp: &tempfile::TempDir,
+    agents: Arc<crate::gateway::agent_instance::AgentRegistry>,
+) -> crate::gateway::busy_queue::PanelShellOwners {
+    use crate::gateway::session_store::file_backend::{FileSessionStore, FileSessionStoreConfig};
+    crate::gateway::busy_queue::PanelShellOwners {
+        config: Arc::new(tokio::sync::RwLock::new(crate::Config::default())),
+        agents,
+        agent_manager: Arc::new(crate::AgentManager::new(
+            temp.path().join("aleph.toml"),
+            temp.path().join("workspaces"),
+            temp.path().join("agents"),
+            temp.path().join("trash"),
+        )),
+        sessions: Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: temp.path().join("sessions"),
+                ..Default::default()
+            })
+            .unwrap(),
+        ),
+        sandbox: Arc::new(crate::sandbox::NoopSandbox),
+    }
+}
+
+#[cfg(any(unix, windows))]
+mod workbench_catalog;
+
 pub(crate) async fn assert_exact_chat_worker_origin(expect_paired: bool) {
     use crate::gateway::agent_instance::AgentRegistry;
     use crate::gateway::busy_queue::{
-        paired_shell_owners_for_run, spawn_queued_chat_run, BusyQueueConfig, PanelShellOwners,
+        paired_shell_owners_for_run, spawn_queued_chat_run, BusyQueueConfig,
     };
     use crate::gateway::event_bus::GatewayEventBus;
     use crate::gateway::handlers::agent::AgentRunManager;
-    use crate::gateway::session_store::file_backend::{FileSessionStore, FileSessionStoreConfig};
 
     struct OriginEmitter {
         request: RunRequest,
@@ -686,24 +713,7 @@ pub(crate) async fn assert_exact_chat_worker_origin(expect_paired: bool) {
         agents.clone(),
         Arc::new(SimpleExecutionEngine::new(ExecutionEngineConfig::default())),
     );
-    let owners = PanelShellOwners {
-        config: Arc::new(tokio::sync::RwLock::new(crate::Config::default())),
-        agents,
-        agent_manager: Arc::new(crate::AgentManager::new(
-            temp.path().join("aleph.toml"),
-            temp.path().join("workspaces"),
-            temp.path().join("agents"),
-            temp.path().join("trash"),
-        )),
-        sessions: Arc::new(
-            FileSessionStore::new(FileSessionStoreConfig {
-                base_dir: temp.path().join("sessions"),
-                ..Default::default()
-            })
-            .unwrap(),
-        ),
-        sandbox: Arc::new(crate::sandbox::NoopSandbox),
-    };
+    let owners = panel_test_owners(&temp, agents);
     let (observed, mut observations) = tokio::sync::mpsc::unbounded_channel();
     spawn_queued_chat_run(
         Arc::new(test_engine()),
@@ -4654,6 +4664,7 @@ fn execute_holds_the_run_slot_through_the_meta_stamp_and_releases_it_on_both_arm
     };
     let result_match = at("let final_result = match result {");
     let ok_arm = at("Ok(_response) => {");
+    let answer = at("crate::gateway::handlers::workbench::answer_stamp(");
     let stamp = at("super::helpers::stamp_run_meta(");
     let continuation = at("super::goal_continuation::post_run(");
     let err_first_statement = at("let task_status = match e {");
@@ -4666,7 +4677,7 @@ fn execute_holds_the_run_slot_through_the_meta_stamp_and_releases_it_on_both_arm
         panic!("expected fast and ordinary steering rescue calls");
     };
     assert!(
-        result_match < ok_arm && ok_arm < stamp && stamp < continuation,
+        result_match < ok_arm && ok_arm < answer && answer < stamp && stamp < continuation,
         "the Ok-arm anchors are in the order the source has them"
     );
     assert!(

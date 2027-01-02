@@ -102,6 +102,12 @@ async fn desktop_ipc_uses_gateway_and_releases_its_connection() {
     let mut gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
     let store = Arc::new(SecurityStore::in_memory().unwrap());
     gateway.set_security_store(store.clone());
+    for method in ["workbench.list", "workbench.application"] {
+        let sessions = sessions.clone();
+        gateway.handlers_mut().register(method, move |req| {
+            crate::gateway::handlers::workbench::handle_directory(req, sessions.clone(), None)
+        });
+    }
     gateway
         .handlers_mut()
         .register("sessions.list", move |req| {
@@ -210,6 +216,20 @@ async fn desktop_ipc_uses_gateway_and_releases_its_connection() {
             0o700
         );
 
+        {
+            use aleph_protocol::system_hello::Feature::*;
+            let mut apps = connect(&endpoint).await;
+            let mut request = hello(1, 1);
+            request["params"]["features"] = json!([
+                WorkspaceV1, WorkspaceCatalogV1, WorkspaceCatalogV2, LiveEvents, WorkspaceAppsV1
+            ]);
+            send(&mut apps, request).await;
+            let reply = receive(&mut apps).await;
+            assert!(reply["result"]["features"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(WorkspaceAppsV1)));
+        }
         let mut stream = connect(&endpoint).await;
         send(&mut stream, hello(1, 1)).await;
         let response = receive(&mut stream).await;
@@ -224,6 +244,32 @@ async fn desktop_ipc_uses_gateway_and_releases_its_connection() {
             assert!(row.verified_user.is_none());
         }
         assert_eq!(response["result"]["limits"]["max_inflight_requests"], 8);
+        let limit = aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES as usize;
+        let evidence_requests = ["workbench.create", "workbench.get", "workbench.apply"].map(|method| {
+            let evidence = if method == "workbench.create" {
+                json!([{"session":"session","run":"run","message":"request","call":"call"}])
+            } else {
+                json!(true)
+            };
+            (method, json!({"evidence": evidence}))
+        });
+        let review_requests = ["workbench.list", "workbench.create", "workbench.get", "workbench.apply"]
+            .map(|method| (method, json!({"presentation":"design_review","session":"s","session_instance":"i"})));
+        let application_request = ("workbench.application", json!({"action":"summary"}));
+        for (method, params) in evidence_requests.into_iter().chain(review_requests).chain([application_request]) {
+            let mut text = json!({
+                "jsonrpc":"2.0", "method":method, "id":method, "params":params
+            }).to_string();
+            text.push_str(&" ".repeat(limit + 1 - text.len()));
+            write_frame(&mut stream, &text).await.unwrap();
+            let rejected = receive(&mut stream).await;
+            assert_eq!(rejected["id"], method);
+            assert_eq!(rejected["error"]["code"], INVALID_PARAMS);
+            assert_eq!(
+                rejected["error"]["message"],
+                crate::workbench::WorkbenchError::TooLarge.to_string()
+            );
+        }
         send(
             &mut stream,
             json!({"jsonrpc":"2.0","method":"health","id":"large","params":{"large":true}}),

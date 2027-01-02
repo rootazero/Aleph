@@ -426,6 +426,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "chat.abort",
     "workbench.list",
     "workbench.get",
+    "workbench.application",
     "workbench.review",
     "workbench.create",
     "workbench.import",
@@ -661,6 +662,7 @@ fn workbench_v1_keeps_admin_workspace_separate() {
     for (method, lane) in [
         ("workbench.list", Lane::Query),
         ("workbench.get", Lane::Query),
+        ("workbench.application", Lane::Query),
         ("workbench.review", Lane::Query),
         ("workbench.receipt", Lane::Query),
         ("workbench.create", Lane::Mutate),
@@ -949,6 +951,253 @@ fn v1_trace_reads_are_limited_to_one_settled_thought_run() {
     )));
 }
 
+#[test]
+fn application_hello_requires_mount_and_client_dependencies() {
+    use aleph_protocol::system_hello::{negotiate_features, Feature::*};
+    let requested = [
+        WorkspaceAppsV1,
+        WorkspaceV1,
+        WorkspaceCatalogV1,
+        WorkspaceCatalogV2,
+        LiveEvents,
+    ];
+    let request = JsonRpcRequest::with_id(
+        "connect",
+        Some(serde_json::json!({"workspace_hello": {
+            "protocol":{"major":1,"minor":0},
+            "client":{"name":"test","version":"1","platform":"macos","ui_runtime":"nsh"},
+            "features":requested,
+        }})),
+        serde_json::json!(1),
+    );
+    let (_, legacy) = remote_workspace_hello(&request, "remote");
+    assert!(legacy.contains(&WorkspaceV1));
+    assert!(!legacy.contains(&WorkspaceAppsV1));
+    for desktop in [false, true] {
+        let absent = mounted_v1_features(false, false, false, false, desktop);
+        let ready = mounted_v1_features(false, false, false, true, desktop);
+        assert_eq!(negotiate_features(&requested, &absent), requested[1..]);
+        assert_eq!(negotiate_features(&requested, &ready), requested);
+        for missing in 0..requested.len() {
+            let mut subset = requested.to_vec();
+            subset.remove(missing);
+            assert_eq!(
+                negotiate_features(&subset, &ready),
+                negotiate_features(&subset, &absent)
+            );
+        }
+    }
+}
+
+#[test]
+fn design_review_handshake_on_both_transports() {
+    use aleph_protocol::system_hello::{negotiate_features, Feature::*};
+    let requested = [
+        WorkspaceDesignReviewV1,
+        WorkspaceV1,
+        WorkspaceDesignV1,
+        WorkspaceCatalogV1,
+        WorkspaceCatalogV2,
+        LiveEvents,
+    ];
+    let params = serde_json::json!({"workspace_hello": {
+        "protocol":{"major":1,"minor":0},
+        "client":{"name":"test","version":"1","platform":"macos","ui_runtime":"nsh"},
+        "features":requested,
+    }});
+    let remote = JsonRpcRequest::with_id("connect", Some(params), serde_json::json!(1));
+    let (_, granted) = remote_workspace_hello(&remote, "remote");
+    assert!(granted.contains(&WorkspaceDesignV1));
+    assert!(!granted.contains(&WorkspaceDesignReviewV1));
+    for desktop in [false, true] {
+        for selection in [false, true] {
+            let current = mounted_v1_features(selection, false, false, false, desktop);
+            assert!(!current.contains(&WorkspaceDesignReviewV1));
+            let ready = mounted_v1_features(selection, false, true, false, desktop);
+            let mut offered = requested.to_vec();
+            offered.push(Unknown("workspace_design_review_v2".into()));
+            let (_, granted) = crate::gateway::handlers::system_hello::negotiate(
+                JsonRpcRequest::with_id(
+                    "system.hello",
+                    Some(serde_json::json!({
+                        "protocol":{"major":1,"minor":0},
+                        "client":{"name":"test","version":"1","platform":"macos","ui_runtime":"nsh"},
+                        "features":offered,
+                    })),
+                    serde_json::json!(1),
+                ),
+                "test".into(),
+                aleph_protocol::system_hello::HelloLimits {
+                    max_message_bytes: 1024,
+                    max_inflight_requests: 1,
+                },
+                None,
+                &ready,
+                false,
+            );
+            assert_eq!(granted, requested);
+            assert_eq!(negotiate_features(&requested[1..], &ready), requested[1..]);
+        }
+    }
+}
+
+#[test]
+fn research_selection_hello_fits_wire_budget_on_both_transports() {
+    use aleph_protocol::system_hello::{Feature::*, HelloLimits};
+    use serde_json::json;
+    for desktop in [false, true] {
+        let mut offered = V1_FEATURES.to_vec();
+        offered.extend([
+            WorkspaceSelectionV2,
+            WorkspaceSelectionV3,
+            WorkspaceSelectionV4,
+            WorkspaceDesignReviewV1,
+            WorkspaceAppsV1,
+            DesktopLongHistory,
+        ]);
+        let (normal, inflight) = if desktop {
+            (aleph_protocol::framing::DEFAULT_MAX_PAYLOAD_BYTES, 8)
+        } else {
+            (aleph_protocol::framing::WEB_MAX_PAYLOAD_BYTES, 1)
+        };
+        for budget in [1024, normal as usize] {
+            let request = JsonRpcRequest::with_id(
+                "system.hello",
+                Some(json!({
+                    "protocol":{"major":1,"minor":0},
+                    "client":{"name":"aleph-panel","version":"1","platform":"macos","ui_runtime":"nsh"},
+                    "features":offered,
+                })),
+                json!("a".repeat(36)),
+            );
+            assert!(serde_json::to_vec(&request).unwrap().len() <= budget);
+            let (reply, granted) = crate::gateway::handlers::system_hello::negotiate(
+                request,
+                format!("ipc-{}", "a".repeat(36)),
+                HelloLimits {
+                    max_message_bytes: budget as u64,
+                    max_inflight_requests: inflight,
+                },
+                Some("b".repeat(32)),
+                &mounted_v1_features(true, true, true, true, desktop),
+                true,
+            );
+            let bytes = serde_json::to_vec(&reply).unwrap();
+            assert!(bytes.len() <= budget, "{} bytes", bytes.len());
+            assert_eq!(reply.result.unwrap()["features"], json!(granted));
+            assert!(granted.contains(&WorkspaceSelectionV4));
+            assert!(granted.contains(&WorkspaceSelectionV3));
+            assert!(granted.contains(&WorkspaceDesignReviewV1));
+            assert!(granted.contains(&WorkspaceAppsV1));
+            assert_eq!(granted.contains(&DesktopLongHistory), desktop);
+        }
+    }
+}
+
+#[test]
+fn selection_hello_requires_live_methods_on_both_transports() {
+    use aleph_protocol::system_hello::{Feature::*, HelloLimits};
+    for (mounted, research) in [(false, false), (false, true), (true, false), (true, true)] {
+        for desktop in [false, true] {
+            for requested in [false, true] {
+                let mut features = vec![
+                    WorkspaceV1,
+                    WorkspaceCatalogV1,
+                    WorkspaceCatalogV2,
+                    LiveEvents,
+                    ChatTranscript,
+                    DesktopLongHistory,
+                    WorkspaceDocumentV1,
+                ];
+                if requested {
+                    features.extend([
+                        WorkspaceSelectionV2,
+                        WorkspaceSelectionV3,
+                        WorkspaceSelectionV4,
+                    ]);
+                }
+                let params = serde_json::json!({
+                    "protocol":{"major":1,"minor":0},
+                    "client":{"name":"test","version":"1","platform":"macos","ui_runtime":"nsh"},
+                    "features":features,
+                });
+                let (reply, granted) = crate::gateway::handlers::system_hello::negotiate(
+                    JsonRpcRequest::with_id("system.hello", Some(params), serde_json::json!(1)),
+                    "test".into(),
+                    HelloLimits {
+                        max_message_bytes: 1024,
+                        max_inflight_requests: 1,
+                    },
+                    None,
+                    &mounted_v1_features(mounted, research, false, false, desktop),
+                    false,
+                );
+                assert_eq!(
+                    reply.result.unwrap()["features"],
+                    serde_json::json!(granted)
+                );
+                assert_eq!(
+                    granted.contains(&WorkspaceSelectionV2),
+                    mounted && requested
+                );
+                assert_eq!(
+                    granted.contains(&WorkspaceSelectionV3),
+                    mounted && requested
+                );
+                assert_eq!(
+                    granted.contains(&WorkspaceSelectionV4),
+                    mounted && research && requested
+                );
+                assert_eq!(granted.contains(&DesktopLongHistory), desktop);
+                assert!(granted.contains(&WorkspaceCatalogV2));
+            }
+        }
+    }
+}
+
+#[test]
+fn workbench_catalog_v2_requires_both_base_features_on_each_transport() {
+    use aleph_protocol::system_hello::{Feature::*, HelloLimits};
+    for workspace in [false, true] {
+        for v1 in [false, true] {
+            for v2 in [false, true] {
+                let mut features = Vec::new();
+                if workspace {
+                    features.push(WorkspaceV1);
+                }
+                if v1 {
+                    features.push(WorkspaceCatalogV1);
+                }
+                if v2 {
+                    features.push(WorkspaceCatalogV2);
+                }
+                let hello = serde_json::json!({"protocol":{"major":1,"minor":0}, "client":{"name":"test","version":"1","platform":"macos","ui_runtime":"nsh"}, "features":features});
+                let request = |params| {
+                    JsonRpcRequest::with_id("system.hello", Some(params), serde_json::json!(1))
+                };
+                let (_, local) = crate::gateway::handlers::system_hello::negotiate(
+                    request(hello.clone()),
+                    "test".into(),
+                    HelloLimits {
+                        max_message_bytes: 1024,
+                        max_inflight_requests: 1,
+                    },
+                    None,
+                    V1_FEATURES,
+                    false,
+                );
+                let (_, remote) = remote_workspace_hello(
+                    &request(serde_json::json!({"workspace_hello":hello})),
+                    "test",
+                );
+                for granted in [local, remote] {
+                    assert_eq!(granted.contains(&WorkspaceCatalogV2), workspace && v1 && v2);
+                }
+            }
+        }
+    }
+}
+
 /// A nested hello leaves the legacy connect response and credential exchange intact.
 fn remote_workspace_hello(
     request: &JsonRpcRequest,
@@ -979,6 +1228,7 @@ fn remote_workspace_hello(
             Feature::WorkspaceDesignV1,
             Feature::WorkspaceDocumentV1,
             Feature::WorkspaceCatalogV1,
+            Feature::WorkspaceCatalogV2,
             Feature::WorkspaceTradeV1,
             Feature::WorkspaceTradeTimeV1,
         ],
@@ -1003,9 +1253,37 @@ pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
     aleph_protocol::system_hello::Feature::WorkspaceDesignV1,
     aleph_protocol::system_hello::Feature::WorkspaceDocumentV1,
     aleph_protocol::system_hello::Feature::WorkspaceCatalogV1,
+    aleph_protocol::system_hello::Feature::WorkspaceCatalogV2,
     aleph_protocol::system_hello::Feature::WorkspaceTradeV1,
     aleph_protocol::system_hello::Feature::WorkspaceTradeTimeV1,
 ];
+
+fn mounted_v1_features(
+    selection_methods_mounted: bool,
+    research_queries_mounted: bool,
+    design_review_methods_mounted: bool,
+    application_queries_mounted: bool,
+    desktop: bool,
+) -> Vec<aleph_protocol::system_hello::Feature> {
+    use aleph_protocol::system_hello::Feature;
+    let mut features = V1_FEATURES.to_vec();
+    if selection_methods_mounted {
+        features.extend([Feature::WorkspaceSelectionV2, Feature::WorkspaceSelectionV3]);
+        if research_queries_mounted {
+            features.push(Feature::WorkspaceSelectionV4);
+        }
+    }
+    if design_review_methods_mounted {
+        features.push(Feature::WorkspaceDesignReviewV1);
+    }
+    if application_queries_mounted {
+        features.push(Feature::WorkspaceAppsV1);
+    }
+    if desktop {
+        features.push(Feature::DesktopLongHistory);
+    }
+    features
+}
 
 /// The event topics a v1 connection may receive once it negotiated
 /// `live_events`. This list only NARROWS: a frame must first pass the shared
@@ -1052,6 +1330,7 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "pr.delegation.changed",
     aleph_protocol::subagent_tree::TOPIC,
     aleph_protocol::chat_transcript::CHAT_TOOL_TOPIC,
+    aleph_protocol::workbench::answer::CHAT_ANSWER_TOPIC,
     aleph_protocol::pty::PTY_SCREEN_TOPIC,
     aleph_protocol::pty::PTY_EXIT_TOPIC,
     aleph_protocol::canvas::TOPIC,
@@ -1139,6 +1418,11 @@ pub(super) fn v1_event_admitted(wire: &str, has_session_store: bool) -> bool {
 
 fn v1_frame_admitted(frame: &serde_json::Value, has_session_store: bool) -> bool {
     let (topic, data) = extract_topic_and_data(frame);
+    if topic == aleph_protocol::workbench::answer::CHAT_ANSWER_TOPIC {
+        return has_session_store
+            && frame["method"] == topic
+            && frame["params"]["type"] == "chat_answer";
+    }
     if topic == "tools.changed" {
         return data
             .and_then(|payload| payload.get("scope"))
@@ -2505,7 +2789,7 @@ pub async fn handle_connection(
                         )
                         .await
                         {
-                            EventVerdict::Skip | EventVerdict::ToolPresentation(_) => continue,
+                            EventVerdict::Skip | EventVerdict::ChatPresentation(_) | EventVerdict::DirectoryInvalidation(..) => continue,
                             EventVerdict::Send(wire_json) => {
                                 if let Err(e) = write.send(WsMessage::Text(wire_json.into())).await {
                                     error!("Failed to send event to {}: {}", conn_id, e);

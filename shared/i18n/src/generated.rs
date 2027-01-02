@@ -2363,6 +2363,13 @@ pub mod notifications {
         }
     }
 
+    pub fn resume_workspace_feedback(locale: crate::Locale) -> String {
+        match locale {
+            crate::Locale::En => "Select the workspace content again and resend your message.".to_owned(),
+            crate::Locale::ZhHans => "请重新选择工作区内容并发送消息。".to_owned(),
+        }
+    }
+
     pub fn router_help(locale: crate::Locale) -> String {
         match locale {
             crate::Locale::En => "\n/btw <question> — ask a read-only side question without disturbing this conversation\n/question — show the current question again\n/cancel-question — cancel the current questionnaire".to_owned(),
@@ -2756,6 +2763,122 @@ pub mod settings {
         match locale {
             crate::Locale::En => "The outcome is unknown. Refresh before retrying.".to_owned(),
             crate::Locale::ZhHans => "操作结果未知，请先刷新再重试。".to_owned(),
+        }
+    }
+}
+
+pub mod workbench {
+    pub mod application {
+        pub fn empty(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "No applications available".to_owned(),
+                crate::Locale::ZhHans => "暂无可用应用".to_owned(),
+            }
+        }
+
+        pub fn error(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Could not load application summaries".to_owned(),
+                crate::Locale::ZhHans => "无法加载应用摘要".to_owned(),
+            }
+        }
+
+        pub fn history(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Version history".to_owned(),
+                crate::Locale::ZhHans => "版本历史".to_owned(),
+            }
+        }
+
+        pub fn missing(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "This version is no longer available".to_owned(),
+                crate::Locale::ZhHans => "此版本已失效或不可访问".to_owned(),
+            }
+        }
+
+        pub fn more(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "More applications".to_owned(),
+                crate::Locale::ZhHans => "更多应用".to_owned(),
+            }
+        }
+
+        pub fn name(locale: crate::Locale, arg_id: &str) -> String {
+            match locale {
+                crate::Locale::En => format!("Application · {}", arg_id),
+                crate::Locale::ZhHans => format!("应用 · {}", arg_id),
+            }
+        }
+
+        pub fn no_history(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "No other versions available".to_owned(),
+                crate::Locale::ZhHans => "暂无其他可用版本".to_owned(),
+            }
+        }
+
+        pub fn older(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Older versions".to_owned(),
+                crate::Locale::ZhHans => "更早版本".to_owned(),
+            }
+        }
+
+        pub fn open(locale: crate::Locale, arg_id: &str) -> String {
+            match locale {
+                crate::Locale::En => format!("View {}", arg_id),
+                crate::Locale::ZhHans => format!("查看 {}", arg_id),
+            }
+        }
+
+        pub fn readonly(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Read-only summary".to_owned(),
+                crate::Locale::ZhHans => "只读摘要".to_owned(),
+            }
+        }
+
+        pub fn remote(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Read-only on remote connections".to_owned(),
+                crate::Locale::ZhHans => "远程连接只读".to_owned(),
+            }
+        }
+
+        pub fn result(locale: crate::Locale, arg_revision: &str) -> String {
+            match locale {
+                crate::Locale::En => format!("View simulated application · Original version {}", arg_revision),
+                crate::Locale::ZhHans => format!("查看模拟应用 · 原版本 {}", arg_revision),
+            }
+        }
+
+        pub fn title(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Simulated applications".to_owned(),
+                crate::Locale::ZhHans => "模拟应用".to_owned(),
+            }
+        }
+
+        pub fn unavailable(locale: crate::Locale) -> String {
+            match locale {
+                crate::Locale::En => "Read-only · Runtime unavailable".to_owned(),
+                crate::Locale::ZhHans => "只读 · 运行环境不可用".to_owned(),
+            }
+        }
+
+        pub fn version(locale: crate::Locale, arg_revision: &str) -> String {
+            match locale {
+                crate::Locale::En => format!("Version {}", arg_revision),
+                crate::Locale::ZhHans => format!("版本 {}", arg_revision),
+            }
+        }
+
+        pub fn view(locale: crate::Locale, arg_revision: &str) -> String {
+            match locale {
+                crate::Locale::En => format!("View version {}", arg_revision),
+                crate::Locale::ZhHans => format!("查看版本 {}", arg_revision),
+            }
         }
     }
 }

@@ -7,7 +7,8 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use aleph_protocol::{
-    jsonrpc::AUTH_REQUIRED, JsonRpcError, JsonRpcRequest, JsonRpcResponse, StreamEvent,
+    jsonrpc::AUTH_REQUIRED, system_hello::Feature, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
+    StreamEvent,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::{de::DeserializeOwned, Serialize};
@@ -23,6 +24,7 @@ use crate::config::CliConfig;
 use crate::credential::{ensure_credential_transport, DeviceCredential, VerifiedIdentity};
 use crate::error::{CliError, CliResult};
 use crate::tls;
+use aleph_protocol::workbench::answer::CHAT_ANSWER_TOPIC;
 
 mod local_gateway;
 pub use local_gateway::LocalGatewayProof;
@@ -32,6 +34,53 @@ use requests::RequestState;
 
 #[cfg(all(test, any(unix, windows)))]
 mod local_ipc_tests;
+
+/// Source permissions from one validated, ready Panel connection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorkspaceSelectionV3 {
+    pub paragraph: bool,
+    pub time: bool,
+}
+
+impl WorkspaceSelectionV3 {
+    fn from_features(features: &[Feature]) -> Self {
+        use aleph_protocol::{system_hello::admits_selection_v3, workbench::selection::Component};
+        Self {
+            paragraph: admits_selection_v3(features, &Component::Paragraph),
+            time: admits_selection_v3(features, &Component::Chart),
+        }
+    }
+
+    pub fn granted(self) -> bool {
+        self.paragraph || self.time
+    }
+}
+
+fn valid_feature_grant(requested: &[Feature], granted: &[Feature]) -> bool {
+    granted
+        .iter()
+        .enumerate()
+        .all(|(index, feature)| requested.contains(feature) && !granted[..index].contains(feature))
+        && (!granted.contains(&Feature::WorkspaceDesignReviewV1)
+            || aleph_protocol::system_hello::admits_design_review(granted))
+        && (!granted.contains(&Feature::WorkspaceSelectionV4)
+            || aleph_protocol::system_hello::admits_selection_v4(granted))
+        && (!granted.contains(&Feature::WorkspaceAppsV1)
+            || aleph_protocol::system_hello::admits_workspace_apps(granted))
+        && (!granted.contains(&Feature::WorkspaceSelectionV3)
+            || WorkspaceSelectionV3::from_features(granted).granted())
+        && (!granted.contains(&Feature::WorkspaceSelectionV2)
+            || [
+                Feature::WorkspaceV1,
+                Feature::WorkspaceCatalogV2,
+                Feature::LiveEvents,
+                Feature::ChatTranscript,
+            ]
+            .iter()
+            .all(|feature| granted.contains(feature)))
+        && (!granted.contains(&Feature::WorkspaceCatalogV2)
+            || granted.contains(&Feature::WorkspaceCatalogV1))
+}
 
 type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type WsReader = futures_util::stream::SplitStream<WsStream>;
@@ -109,7 +158,24 @@ struct Socket {
     requests: Arc<RequestState>,
     retain_sent_requests: bool,
     hello_workspace_v1: std::sync::OnceLock<bool>,
+    hello_workspace_selection_v2: std::sync::OnceLock<bool>,
+    hello_workspace_selection_v4: std::sync::OnceLock<bool>,
+    hello_workspace_apps_v1: std::sync::OnceLock<bool>,
+    hello_workspace_selection_v3: std::sync::OnceLock<WorkspaceSelectionV3>,
+    hello_workspace_design_review_v1: std::sync::OnceLock<bool>,
+    hello_chat_answer: std::sync::OnceLock<bool>,
     stop_io: watch::Sender<bool>,
+}
+
+fn transport_error(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        error.kind(),
+        ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::TimedOut
+            | ErrorKind::BrokenPipe
+    )
 }
 
 impl Socket {
@@ -134,6 +200,12 @@ impl Socket {
             requests: Arc::new(RequestState::new()),
             retain_sent_requests,
             hello_workspace_v1: std::sync::OnceLock::new(),
+            hello_workspace_selection_v2: std::sync::OnceLock::new(),
+            hello_workspace_selection_v4: std::sync::OnceLock::new(),
+            hello_workspace_apps_v1: std::sync::OnceLock::new(),
+            hello_workspace_selection_v3: std::sync::OnceLock::new(),
+            hello_workspace_design_review_v1: std::sync::OnceLock::new(),
+            hello_chat_answer: std::sync::OnceLock::new(),
             stop_io: watch::channel(false).0,
         })
     }
@@ -372,6 +444,30 @@ fn classify_value(value: Value) -> Inbound {
                 reason: "notification carried no params".to_string(),
             };
         };
+        if method == CHAT_ANSWER_TOPIC
+            || params["type"] == "chat_answer"
+            || params["topic"] == CHAT_ANSWER_TOPIC
+        {
+            if method == CHAT_ANSWER_TOPIC && params["type"] == "chat_answer" {
+                if let Ok(StreamEvent::ChatAnswer {
+                    session_key,
+                    answer,
+                }) = serde_json::from_value(params.clone())
+                {
+                    if answer.is_valid_for(&session_key) {
+                        return Inbound::Event(Box::new(StreamEvent::ChatAnswer {
+                            session_key,
+                            answer,
+                        }));
+                    }
+                }
+            }
+            return Inbound::UnhandledNotification {
+                method: method.into(),
+                loud: true,
+                reason: "invalid chat answer".into(),
+            };
+        }
         // This connection-scoped snapshot belongs on the Panel topic plane,
         // where it cannot affect run transcript continuity or replay.
         if method == RUNNING_SET_TOPIC {
@@ -570,8 +666,12 @@ impl AlephClient {
         url: &str,
         config: &CliConfig,
         credential: ConnectionCredential,
-        hello: aleph_protocol::system_hello::HelloParams,
+        mut hello: aleph_protocol::system_hello::HelloParams,
     ) -> CliResult<(Self, mpsc::Receiver<StreamEvent>)> {
+        // Device authentication shares the desktop offer, but lacks managed review authority.
+        hello
+            .features
+            .retain(|feature| *feature != Feature::WorkspaceDesignReviewV1);
         let hello = (!matches!(credential, ConnectionCredential::SharedToken(_))).then_some(hello);
         Self::connect_authenticated(url, config, credential, hello).await
     }
@@ -645,7 +745,7 @@ impl AlephClient {
         expected_pid: Option<u32>,
         hello: &aleph_protocol::system_hello::HelloParams,
     ) -> CliResult<(Self, mpsc::Receiver<StreamEvent>)> {
-        use aleph_protocol::system_hello::{Feature, HelloResult};
+        use aleph_protocol::system_hello::HelloResult;
 
         #[cfg(unix)]
         let (read, write) = local_ipc::unix::connect_for_pid(endpoint, expected_pid)
@@ -677,15 +777,32 @@ impl AlephClient {
             .await?;
         if result.protocol.major != hello.protocol.major
             || result.protocol.minor > hello.protocol.minor
-            || result.connection_id.is_empty()
-            // Accept only implemented V1 features that the client requested.
-            || !result
-                .features
-                .iter()
-                .all(|feature| {
-                    matches!(feature, Feature::LiveEvents | Feature::ChatTranscript | Feature::WorkspaceTray | Feature::DesktopLongHistory | Feature::WorkspaceV1 | Feature::WorkspaceSheetV1 | Feature::WorkspaceDesignV1 | Feature::WorkspaceDocumentV1 | Feature::WorkspaceCatalogV1 | Feature::WorkspaceTradeV1 | Feature::WorkspaceTradeTimeV1)
-                        && hello.features.contains(feature)
-                })
+            || result.connection_id.trim().is_empty()
+            || result.server.name.trim().is_empty()
+            || result.server.version.trim().is_empty()
+            || !valid_feature_grant(&hello.features, &result.features)
+            || !result.features.iter().all(|feature| {
+                matches!(
+                    feature,
+                    Feature::LiveEvents
+                        | Feature::ChatTranscript
+                        | Feature::WorkspaceTray
+                        | Feature::DesktopLongHistory
+                        | Feature::WorkspaceV1
+                        | Feature::WorkspaceSheetV1
+                        | Feature::WorkspaceDesignV1
+                        | Feature::WorkspaceDesignReviewV1
+                        | Feature::WorkspaceDocumentV1
+                        | Feature::WorkspaceCatalogV1
+                        | Feature::WorkspaceCatalogV2
+                        | Feature::WorkspaceSelectionV2
+                        | Feature::WorkspaceSelectionV3
+                        | Feature::WorkspaceSelectionV4
+                        | Feature::WorkspaceAppsV1
+                        | Feature::WorkspaceTradeV1
+                        | Feature::WorkspaceTradeTimeV1
+                )
+            })
             || result.limits.max_message_bytes != u64::from(local_ipc::MAX_FRAME_BYTES)
             || !(1..=local_ipc::MAX_INFLIGHT).contains(&result.limits.max_inflight_requests)
         {
@@ -704,7 +821,28 @@ impl AlephClient {
         let _ = socket
             .hello_workspace_v1
             .set(result.features.contains(&Feature::WorkspaceV1));
-        let _ = grant_tx.send(live_events && result.features.contains(&Feature::ChatTranscript));
+        let _ = socket
+            .hello_workspace_selection_v2
+            .set(result.features.contains(&Feature::WorkspaceSelectionV2));
+        let _ = socket.hello_workspace_selection_v4.set(
+            aleph_protocol::system_hello::admits_selection_v4(&result.features),
+        );
+        let _ = socket.hello_workspace_apps_v1.set(
+            aleph_protocol::system_hello::admits_workspace_apps(&result.features),
+        );
+        let _ = socket
+            .hello_workspace_selection_v3
+            .set(WorkspaceSelectionV3::from_features(&result.features));
+        let _ = socket
+            .hello_workspace_design_review_v1
+            .set(result.features.contains(&Feature::WorkspaceDesignReviewV1));
+        let transcript = live_events && result.features.contains(&Feature::ChatTranscript);
+        let _ = socket.hello_chat_answer.set(
+            transcript
+                && result.features.contains(&Feature::WorkspaceV1)
+                && result.features.contains(&Feature::WorkspaceCatalogV2),
+        );
+        let _ = grant_tx.send(transcript);
         let _ = client
             .hello_workspace_tray
             .set(result.features.contains(&Feature::WorkspaceTray));
@@ -917,7 +1055,16 @@ impl AlephClient {
             } => {
                 let mut received_response = false;
                 let mut chat_allowed = None;
-                while let Ok(Some(text)) = local_ipc::read_frame(&mut read).await {
+                loop {
+                    let text = match local_ipc::read_frame(&mut read).await {
+                        Ok(Some(text)) => text,
+                        // A clean IPC EOF has no close code and cannot prove network loss.
+                        Ok(None) => break,
+                        Err(error) => {
+                            socket.requests.retire(transport_error(&error));
+                            break;
+                        }
+                    };
                     let Ok(value) = parse_desktop_reply(&text, &socket.requests) else {
                         break;
                     };
@@ -933,12 +1080,15 @@ impl AlephClient {
                         let params = value.get("params");
                         let tool_type = params.and_then(|p| p.get("type")).and_then(Value::as_str);
                         let topic = params.and_then(|p| p.get("topic")).and_then(Value::as_str);
-                        if method == Some("stream.chat_tool")
+                        let answer = method == Some(CHAT_ANSWER_TOPIC);
+                        if answer
+                            || method == Some("stream.chat_tool")
                             || tool_type == Some("chat_tool")
                             || (method == Some(TOPIC_EVENT_METHOD)
                                 && topic == Some("stream.chat_tool"))
                         {
-                            if method != Some("stream.chat_tool") || !received_response {
+                            if !received_response || (!answer && method != Some("stream.chat_tool"))
+                            {
                                 continue;
                             }
                             // A frame can follow the hello response before the
@@ -985,6 +1135,13 @@ impl AlephClient {
                     break;
                 }
                 Err(error) => {
+                    use tokio_tungstenite::tungstenite::{error::ProtocolError, Error};
+                    let interrupted = match &error {
+                        Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => true,
+                        Error::Io(error) => transport_error(error),
+                        _ => false,
+                    };
+                    socket.requests.retire(interrupted);
                     error!("WebSocket error: {error}");
                     break;
                 }
@@ -1005,6 +1162,12 @@ impl AlephClient {
                 Self::handle_server_request(&method, id, socket).await;
             }
             Inbound::Event(event) => {
+                // Legacy WebSocket never negotiates the V1 transcript feed.
+                if matches!(&*event, StreamEvent::ChatAnswer { .. })
+                    && socket.hello_chat_answer.get() != Some(&true)
+                {
+                    return;
+                }
                 // Backpressure on a UI must not block RPC responses.
                 let dropped = delivery.with_current(socket, |continuity| {
                     let dropped = delivery.stream.try_send(*event).is_err();
@@ -1298,27 +1461,45 @@ impl AlephClient {
             }
         }
         if let Some(request) = &self.remote_hello {
-            use aleph_protocol::system_hello::{Feature, HelloResult};
+            use aleph_protocol::system_hello::HelloResult;
             // Missing or malformed extensions must not lose a newly issued device token.
             let verified = self
                 .verified_identity()
                 .and_then(|identity| identity.user_id)
                 .is_some_and(|user| !user.trim().is_empty());
-            let granted = verified
-                && result
-                    .workspace_hello
-                    .and_then(|value| serde_json::from_value::<HelloResult>(value).ok())
-                    .is_some_and(|hello| {
-                        hello.protocol.major == request.protocol.major
-                            && hello.protocol.minor <= request.protocol.minor
-                            && !hello.connection_id.trim().is_empty()
-                            && hello.features.contains(&Feature::WorkspaceV1)
-                            && hello
-                                .features
-                                .iter()
-                                .all(|feature| request.features.contains(feature))
-                    });
-            let _ = socket.hello_workspace_v1.set(granted);
+            let granted = result
+                .workspace_hello
+                .and_then(|value| serde_json::from_value::<HelloResult>(value).ok())
+                .filter(|hello| {
+                    verified
+                        && hello.protocol.major == request.protocol.major
+                        && hello.protocol.minor <= request.protocol.minor
+                        && !hello.connection_id.trim().is_empty()
+                        && hello.features.contains(&Feature::WorkspaceV1)
+                        && valid_feature_grant(&request.features, &hello.features)
+                });
+            let _ = socket.hello_workspace_v1.set(granted.is_some());
+            if let Some(hello) = &granted {
+                if !hello.server.name.trim().is_empty()
+                    && !hello.server.version.trim().is_empty()
+                    && hello.limits.max_message_bytes > 0
+                    && hello.limits.max_inflight_requests > 0
+                {
+                    let _ = socket.hello_workspace_selection_v4.set(
+                        aleph_protocol::system_hello::admits_selection_v4(&hello.features),
+                    );
+                    let _ = socket.hello_workspace_apps_v1.set(
+                        aleph_protocol::system_hello::admits_workspace_apps(&hello.features),
+                    );
+                    let _ = socket
+                        .hello_workspace_selection_v3
+                        .set(WorkspaceSelectionV3::from_features(&hello.features));
+                }
+            }
+            let _ = socket.hello_workspace_selection_v2.set(
+                granted
+                    .is_some_and(|hello| hello.features.contains(&Feature::WorkspaceSelectionV2)),
+            );
         }
         Ok(result.role)
     }
@@ -1361,6 +1542,51 @@ impl AlephClient {
         self.socket().hello_workspace_v1.get().copied()
     }
 
+    /// Review is restricted to the current, ready Desktop IPC connection.
+    pub fn hello_workspace_design_review_v1(&self) -> bool {
+        let socket = self.socket();
+        socket
+            .requests
+            .with_ready(|| socket.hello_workspace_design_review_v1.get() == Some(&true))
+            .unwrap_or(false)
+    }
+
+    /// Only the current socket's validated hello can grant line selections.
+    pub fn hello_workspace_selection_v2(&self) -> bool {
+        self.socket()
+            .hello_workspace_selection_v2
+            .get()
+            .copied()
+            .unwrap_or(false)
+    }
+
+    pub fn hello_workspace_selection_v3(&self) -> WorkspaceSelectionV3 {
+        let socket = self.socket();
+        socket
+            .requests
+            .with_ready(|| socket.hello_workspace_selection_v3.get().copied())
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    pub fn hello_workspace_selection_v4(&self) -> bool {
+        let socket = self.socket();
+        socket
+            .requests
+            .with_ready(|| socket.hello_workspace_selection_v4.get().copied())
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    pub fn hello_workspace_apps_v1(&self) -> bool {
+        let socket = self.socket();
+        socket
+            .requests
+            .with_ready(|| socket.hello_workspace_apps_v1.get().copied())
+            .flatten()
+            .unwrap_or_default()
+    }
+
     pub fn hello_first_ai_required(&self) -> bool {
         self.hello_first_ai_required
             .load(std::sync::atomic::Ordering::Acquire)
@@ -1378,6 +1604,11 @@ impl AlephClient {
     /// Whether the current socket is live and has completed its handshake.
     pub fn is_connected(&self) -> bool {
         self.socket().requests.is_ready()
+    }
+
+    /// True only for an unexpected transport loss of this socket after handshake.
+    pub fn transport_interrupted(&self) -> bool {
+        self.socket().requests.transport_interrupted()
     }
 
     /// Run a short, synchronous side effect only while this Desktop IPC
@@ -1503,6 +1734,120 @@ mod tests {
     use super::*;
     use tokio::{net::TcpListener, sync::oneshot};
 
+    #[test]
+    fn selection_v3_requires_explicit_request_and_at_least_one_complete_source() {
+        use aleph_protocol::system_hello::Feature::*;
+        let request = [
+            LiveEvents,
+            ChatTranscript,
+            WorkspaceV1,
+            WorkspaceCatalogV1,
+            WorkspaceCatalogV2,
+            WorkspaceSelectionV3,
+            WorkspaceDocumentV1,
+            WorkspaceTradeV1,
+            WorkspaceTradeTimeV1,
+        ];
+        let mut admitted = 0;
+        for mask in 0..1024 {
+            let mut grant: Vec<_> = request
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| mask & (1 << index) != 0)
+                .map(|(_, feature)| feature.clone())
+                .collect();
+            if mask >= 512 {
+                grant.extend([WorkspaceSelectionV3, WorkspaceSelectionV3]);
+            }
+            if !grant.contains(&WorkspaceSelectionV3) {
+                continue;
+            }
+            let expected = mask < 512 && mask & 63 == 63 && (mask & 64 != 0 || mask & 384 == 384);
+            assert_eq!(valid_feature_grant(&request, &grant), expected, "{mask}");
+            assert!(!valid_feature_grant(&request[..5], &grant));
+            admitted += usize::from(expected);
+        }
+        assert_eq!(admitted, 5);
+    }
+
+    #[test]
+    fn workspace_apps_grant_requires_explicit_request_and_catalogs() {
+        use aleph_protocol::system_hello::Feature::*;
+        let features = [
+            WorkspaceV1,
+            WorkspaceCatalogV1,
+            WorkspaceCatalogV2,
+            LiveEvents,
+            WorkspaceAppsV1,
+        ];
+        assert!(valid_feature_grant(&features, &features));
+        assert!(valid_feature_grant(&features, &features[..4]));
+        assert!(!valid_feature_grant(&features[..4], &features));
+        let duplicate = [features.as_slice(), &features[4..]].concat();
+        assert!(!valid_feature_grant(&features, &duplicate));
+        for i in 0..4 {
+            let mut incomplete = features.to_vec();
+            incomplete.remove(i);
+            assert!(!valid_feature_grant(&features, &incomplete));
+        }
+    }
+
+    #[test]
+    fn selection_v4_grant_requires_explicit_request_and_history() {
+        use aleph_protocol::system_hello::Feature::*;
+        let features = [
+            WorkspaceV1,
+            WorkspaceCatalogV1,
+            WorkspaceCatalogV2,
+            LiveEvents,
+            ChatTranscript,
+            WorkspaceSelectionV4,
+        ];
+        assert!(valid_feature_grant(&features, &features));
+        assert!(valid_feature_grant(&features, &features[..5]));
+        assert!(!valid_feature_grant(&features[..5], &features));
+        let duplicate = [features.as_slice(), &features[5..]].concat();
+        assert!(!valid_feature_grant(&features, &duplicate));
+        for i in 0..5 {
+            let mut incomplete = features.to_vec();
+            incomplete.remove(i);
+            assert!(!valid_feature_grant(&features, &incomplete));
+        }
+    }
+
+    #[test]
+    fn selection_grant_requires_explicit_request_and_history() {
+        use aleph_protocol::system_hello::Feature::*;
+        let features = [
+            WorkspaceV1,
+            WorkspaceCatalogV1,
+            WorkspaceCatalogV2,
+            LiveEvents,
+            ChatTranscript,
+            WorkspaceSelectionV2,
+        ];
+        assert!(valid_feature_grant(&features, &features));
+        assert!(valid_feature_grant(&features, &features[..5]));
+        assert!(!valid_feature_grant(&features[..5], &features));
+        for i in 0..5 {
+            let mut incomplete = features.to_vec();
+            incomplete.remove(i);
+            assert!(!valid_feature_grant(&features, &incomplete));
+        }
+    }
+
+    #[test]
+    fn catalog_grant_requires_explicit_request_and_both_versions() {
+        use aleph_protocol::system_hello::Feature::{
+            WorkspaceCatalogV1 as V1, WorkspaceCatalogV2 as V2,
+        };
+        assert!(valid_feature_grant(&[V1, V2], &[V1, V2]));
+        assert!(valid_feature_grant(&[V1, V2], &[V1]));
+        assert!(!valid_feature_grant(&[V1], &[V1, V2]));
+        assert!(!valid_feature_grant(&[V1, V2], &[V2]));
+        assert!(!valid_feature_grant(&[V2], &[V2]));
+    }
+
     #[tokio::test]
     async fn remote_workspace_grant_requires_verified_subject_and_current_socket_reply() {
         use serde_json::json;
@@ -1511,18 +1856,25 @@ mod tests {
         let hello = json!({
             "protocol": {"major": 1, "minor": 0},
             "client": {"name": "test", "version": "1", "platform": "test", "ui_runtime": "nsh"},
-            "features": ["workspace_v1"]
+            "features": ["workspace_v1", "workspace_catalog_v1", "workspace_catalog_v2",
+                         "live_events", "chat_transcript", "workspace_selection_v2",
+                         "workspace_selection_v3", "workspace_document_v1", "workspace_trade_v1", "workspace_trade_time_v1", "workspace_selection_v4", "workspace_apps_v1"]
         });
-        let request = serde_json::from_value(hello.clone()).unwrap();
+        let mut desktop = hello.clone();
+        desktop["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("workspace_design_review_v1"));
+        let request = serde_json::from_value(desktop).unwrap();
         let server = tokio::spawn(async move {
-            for attempt in 0..5 {
+            for attempt in 0..14 {
                 let (stream, _) = listener.accept().await.unwrap();
                 let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
                 let frame = ws.next().await.unwrap().unwrap();
                 let req: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
                 assert_eq!(req["params"]["workspace_hello"], hello);
                 let mut result = json!({"role":"member", "authorized":true, "device_id":"device", "user_id":"alice"});
-                if attempt != 1 {
+                if attempt != 3 {
                     result["workspace_hello"] = json!({
                         "protocol": hello["protocol"], "features": hello["features"], "connection_id":"conn",
                         "server":{"name":"test", "version":"1"},
@@ -1530,12 +1882,52 @@ mod tests {
                     });
                 }
                 match attempt {
-                    2 => result["user_id"] = Value::Null,
-                    3 => {
-                        result["workspace_hello"]["features"] =
-                            json!(["workspace_v1", "workspace_trade_v1"])
+                    1 | 2 => {
+                        let duplicate = if attempt == 1 {
+                            "workspace_selection_v2"
+                        } else {
+                            "live_events"
+                        };
+                        result["workspace_hello"]["features"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!(duplicate));
                     }
-                    4 => result["workspace_hello"] = json!({}),
+                    4 => result["user_id"] = Value::Null,
+                    5 => {
+                        result["workspace_hello"]["features"] =
+                            json!(["workspace_v1", "workspace_sheet_v1"])
+                    }
+                    6 => result["workspace_hello"] = json!({}),
+                    7 => result["workspace_hello"]["features"]
+                        .as_array_mut()
+                        .unwrap()
+                        .truncate(8),
+                    8 => {
+                        result["workspace_hello"]["features"]
+                            .as_array_mut()
+                            .unwrap()
+                            .remove(7);
+                    }
+                    9 => result["workspace_hello"]["features"]
+                        .as_array_mut()
+                        .unwrap()
+                        .truncate(6),
+                    10 => result["workspace_hello"]["features"]
+                        .as_array_mut()
+                        .unwrap()
+                        .truncate(7),
+                    11 => result["workspace_hello"]["server"]["name"] = json!(" "),
+                    13 => {
+                        result["workspace_hello"]["features"] = json!([
+                            "workspace_v1",
+                            "workspace_catalog_v1",
+                            "workspace_catalog_v2",
+                            "live_events",
+                            "workspace_apps_v1"
+                        ])
+                    }
+                    12 => result["workspace_hello"]["limits"]["max_inflight_requests"] = json!(0),
                     _ => {}
                 }
                 let reply = json!({"jsonrpc":"2.0", "id":req["id"], "result":result});
@@ -1555,10 +1947,26 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(client.hello_workspace_v1(), Some(true));
-        for _ in 1..5 {
+        assert!(client.hello_workspace_selection_v2());
+        assert!(!client.hello_workspace_design_review_v1());
+        let selection = client.hello_workspace_selection_v3();
+        assert!(selection.paragraph && selection.time);
+        assert!(client.hello_workspace_selection_v4());
+        assert!(client.hello_workspace_apps_v1());
+        for attempt in 1..14 {
             client.close().await.unwrap();
+            assert_eq!(client.hello_workspace_selection_v3(), Default::default());
+            assert!(!client.hello_workspace_selection_v4());
+            assert!(!client.hello_workspace_apps_v1());
             client.reconnect(&config).await.unwrap();
-            assert_eq!(client.hello_workspace_v1(), Some(false));
+            assert_eq!(client.hello_workspace_selection_v4(), attempt == 8);
+            assert_eq!(client.hello_workspace_apps_v1(), matches!(attempt, 8 | 13));
+            let legacy = matches!(attempt, 7..=9 | 11 | 12);
+            assert_eq!(client.hello_workspace_v1(), Some(legacy || attempt == 13));
+            assert_eq!(client.hello_workspace_selection_v2(), legacy);
+            let selection = client.hello_workspace_selection_v3();
+            assert_eq!(selection.paragraph, attempt == 7);
+            assert_eq!(selection.time, attempt == 8);
         }
         client.close().await.unwrap();
         server.await.unwrap();

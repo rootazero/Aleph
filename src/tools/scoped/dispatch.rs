@@ -216,6 +216,40 @@ fn ingress_failed_outcome() -> crate::tool_output::ingress::IngressOutcome {
     }
 }
 
+fn finish_ingress(
+    name: &str,
+    out: &mut ToolOutput,
+    joined: Result<
+        std::thread::Result<(crate::tool_output::ingress::IngressOutcome, bool)>,
+        tokio::task::JoinError,
+    >,
+) -> (crate::tool_output::ingress::IngressOutcome, bool) {
+    match joined {
+        Ok(Ok(outcome)) => return outcome,
+        Ok(Err(panic)) => {
+            let detail = panic
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("<non-string payload>");
+            tracing::error!(
+                tool = name,
+                panic = detail,
+                "ingress worker panicked; tool output omitted"
+            );
+        }
+        Err(join_error) => {
+            tracing::error!(
+                tool = name,
+                error = %join_error,
+                "ingress worker failed to join; tool output omitted"
+            );
+        }
+    }
+    out.metadata.code_check = None;
+    (ingress_failed_outcome(), false)
+}
+
 fn rebind_cold_plugin_capture(
     registry: &ToolHandlerRegistry,
     facade: &crate::capability::zahir_facade::ZahirFacade,
@@ -590,7 +624,13 @@ impl ScopedToolService {
             .hook_executor_for_memo(HookEvent::PermissionDenied, "permission_denied")
             .map(|executor| (executor, input.clone()));
         let mut capture: Option<Value> = None;
-        let result = self.execute_gated(name, input, cancel, &mut capture).await;
+        let mut result = self.execute_gated(name, input, cancel, &mut capture).await;
+        // The gate resolves aliases. Evidence requires the original spelling too.
+        if name != "code_check" {
+            if let Ok(output) = &mut result {
+                output.metadata.code_check = None;
+            }
+        }
         if let (
             Err(ToolError::PermissionDenied {
                 name: denied,
@@ -2048,9 +2088,15 @@ impl ScopedToolService {
                     crate::tools::retry::execute_with_one_shot_backoff(idempotent, invoke).await
                 };
                 match raw_outcome {
-                    Ok(output) => Ok(self
-                        .apply_layer_two_with_budget(name, output, deadline, explicit)
-                        .await),
+                    Ok(mut output) => {
+                        if name != "code_check" || !matches!(&target, RoutingTarget::Canonical(..))
+                        {
+                            output.metadata.code_check = None;
+                        }
+                        Ok(self
+                            .apply_layer_two_with_budget(name, output, deadline, explicit)
+                            .await)
+                    }
                     // Attribute anything that came back after the run was
                     // stopped to the stop, whatever the tool said. The tool
                     // adapters that detect mid-execution cancel (`RegistryToolAdapter`,
@@ -2206,7 +2252,9 @@ impl ScopedToolService {
                                 ),
                             )
                             .await;
-                            let result = result?;
+                            let mut result = result?;
+                            // Memory handlers cannot attest builtin code checks.
+                            result.metadata.code_check = None;
                             let release = (|| {
                                 Self::validate_execution_capture(registry.as_deref(), &lease)?;
                                 Self::validate_output_authority(
@@ -2574,7 +2622,7 @@ impl ScopedToolService {
                             .as_deref()
                             .map(|source| source as &dyn crate::sandbox::context::ShellSubmission);
                         let deadline = tokio::time::Instant::from_std(deadline);
-                        let result = ExecutionJournal::invoke_with_async_validation(
+                        let mut result = ExecutionJournal::invoke_with_async_validation(
                             journal,
                             target,
                             evidence,
@@ -2623,6 +2671,14 @@ impl ScopedToolService {
                             Box::pin(invocation),
                         )
                         .await?;
+                        crate::tools::result_processing::code_check::attach(
+                            &mut result,
+                            &entry.descriptor.name,
+                            matches!(
+                                entry.descriptor.source,
+                                crate::tools::service::ToolSource::Builtin
+                            ),
+                        );
                         Self::release_shell_output(
                             &entry.descriptor.name,
                             journaled,
@@ -3699,6 +3755,7 @@ impl ScopedToolService {
                         crate::tools::result_processing::delivery::replacement(&text);
                         output.metadata.images.clear();
                         output.metadata.presentation = None;
+                        output.metadata.code_check = None;
                         output.value = Value::String(text);
                     }
                     all_contexts.extend(hr.additional_contexts);
@@ -3791,7 +3848,10 @@ impl ScopedToolService {
         deadline: std::time::Instant,
         explicit: Option<usize>,
     ) -> ToolOutput {
+        // Keep the builtin capture on the output so an ingress failure can revoke it.
+        let check = out.metadata.code_check.take();
         out.metadata.clear_sources();
+        out.metadata.code_check = check;
         // Rescue any inline image payload (e.g. a `desktop` screenshot) into the
         // out-of-band metadata channel BEFORE the structured value is flattened
         // to text and truncated below. Otherwise the base64 is destroyed by the
@@ -3922,9 +3982,7 @@ impl ScopedToolService {
                 processed,
             )
         } else {
-            let (outcome, allowed) = self
-                .run_ingress(name, &mut out.value, budget, &call_id)
-                .await;
+            let (outcome, allowed) = self.run_ingress(name, &mut out, budget, &call_id).await;
             let processed = crate::tools::result_processing::apply_result_budget(
                 &call_id,
                 name,
@@ -4066,10 +4124,11 @@ impl ScopedToolService {
     async fn run_ingress(
         &self,
         name: &str,
-        value: &mut Value,
+        out: &mut ToolOutput,
         budget: Option<usize>,
         call_id: &str,
     ) -> (crate::tool_output::ingress::IngressOutcome, bool) {
+        let value = &mut out.value;
         let allowed = crate::context::fabric::tool_admission::native_ingress_allowed().await;
         let clean = move |name: &str, value: &mut Value, call_id: &str| {
             if !allowed() {
@@ -4115,30 +4174,7 @@ impl ScopedToolService {
             }))
         })
         .await;
-        match joined {
-            Ok(Ok(outcome)) => outcome,
-            Ok(Err(panic)) => {
-                let detail = panic
-                    .downcast_ref::<&str>()
-                    .copied()
-                    .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-                    .unwrap_or("<non-string payload>");
-                tracing::error!(
-                    tool = name,
-                    panic = detail,
-                    "ingress worker panicked; tool output omitted"
-                );
-                (ingress_failed_outcome(), false)
-            }
-            Err(join_error) => {
-                tracing::error!(
-                    tool = name,
-                    error = %join_error,
-                    "ingress worker failed to join; tool output omitted"
-                );
-                (ingress_failed_outcome(), false)
-            }
-        }
+        finish_ingress(name, out, joined)
     }
 
     /// Wrap a `ToolError` text payload with the standard external-content
@@ -4454,6 +4490,45 @@ mod tests {
         assert_eq!(wrap_value_with_hook_contexts(v.clone(), &[]), v);
     }
 
+    #[tokio::test]
+    async fn code_check_ingress_worker_failure_revokes_summary_but_budget_keeps_it() {
+        let mut output = ToolOutput {
+            value: serde_json::json!({
+                "command":"cargo check", "raw_tail":"x".repeat(INGRESS_BLOCKING_THRESHOLD + 1),
+                "ok":true,"error_count":0,"warning_count":0,"diagnostics":[],
+                "execution":{"kind":"test","process":{"status":"exited","exit_code":0},
+                    "output_truncated":false,"drain_incomplete":false}
+            }),
+            metadata: Default::default(),
+        };
+        output.metadata.code_check =
+            crate::tools::result_processing::code_check::summary(&output.value);
+        assert!(output.metadata.code_check.is_some());
+        assert!(crate::tool_output::ingress::size_hint(&output.value) > INGRESS_BLOCKING_THRESHOLD);
+        let mut failed = output.clone();
+        let joined =
+            tokio::task::spawn_blocking(|| panic!("worker terminated outside cleaner")).await;
+        let (omitted, allowed) = finish_ingress("code_check", &mut failed, joined);
+        assert!(!allowed);
+        assert_eq!(omitted.model_facing, ingress_failed_outcome().model_facing);
+        assert!(failed.metadata.code_check.is_none());
+        let mut panicked = output.clone();
+        finish_ingress(
+            "code_check",
+            &mut panicked,
+            Ok(Err(Box::new("cleaner panic"))),
+        );
+        assert!(panicked.metadata.code_check.is_none());
+        // A successful worker may legitimately deliver the same text.
+        finish_ingress("code_check", &mut output, Ok(Ok((omitted, false))));
+        assert!(output.metadata.code_check.is_some());
+        let budgeted = bare_service()
+            .apply_layer_two_with_budget("code_check", output, soon(), Some(256))
+            .await;
+        assert!(budgeted.value.as_str().unwrap().len() < INGRESS_BLOCKING_THRESHOLD);
+        assert!(budgeted.metadata.code_check.is_some());
+    }
+
     #[test]
     fn ingress_reductions_summary_absent_when_ingress_untouched() {
         let outcome = crate::tool_output::ingress::IngressOutcome {
@@ -4517,6 +4592,7 @@ mod tests {
             }],
             added: 1,
             removed: 0,
+            versions: None,
             unavailable: None,
         };
         let value = serde_json::json!({"success": true, "message": "ok",

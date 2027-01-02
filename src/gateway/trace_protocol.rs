@@ -18,6 +18,21 @@ use crate::harness::trace::{
     LoopTraceTurnMetrics, LoopTraceTurnOutcome,
 };
 
+// Answer bodies and application bundles must not travel through tool telemetry.
+pub(super) fn visible_tool_input(name: &str, input: serde_json::Value) -> serde_json::Value {
+    if name != "workspace_document" {
+        return input;
+    }
+    match input.get("action").and_then(serde_json::Value::as_str) {
+        Some(action @ ("present_answer" | "publish_application")) => {
+            serde_json::json!({"action": action})
+        }
+        // Even rejected calls may carry a bundle and an untrusted action string.
+        _ if input.get("bundle").is_some() => serde_json::json!({}),
+        _ => input,
+    }
+}
+
 impl From<LoopTraceEvent> for aleph_protocol::AgentTraceEvent {
     fn from(event: LoopTraceEvent) -> Self {
         match event {
@@ -39,8 +54,8 @@ impl From<LoopTraceEvent> for aleph_protocol::AgentTraceEvent {
                 iteration,
                 call: aleph_protocol::AgentTraceToolCallStart {
                     tool_id: call.tool_id,
+                    input: visible_tool_input(&call.tool_name, call.input),
                     tool_name: call.tool_name,
-                    input: call.input,
                 },
             },
             LoopTraceEvent::ToolCallCompleted {
@@ -51,8 +66,8 @@ impl From<LoopTraceEvent> for aleph_protocol::AgentTraceEvent {
                 iteration,
                 call: aleph_protocol::AgentTraceToolCallEnd {
                     tool_id: call.tool_id,
+                    input: visible_tool_input(&call.tool_name, call.input),
                     tool_name: call.tool_name,
-                    input: call.input,
                     duration_ms: call.duration_ms,
                     scratchpad_completion_seq: call.scratchpad_completion_seq,
                     // `LoopTraceEvent` carries no presentation, so a trace row
@@ -279,6 +294,83 @@ mod tests {
     use crate::orchestrator::dispatch::TerminateReason;
 
     #[test]
+    fn publication_inputs_are_private_in_serialized_trace_frames() {
+        use serde_json::json;
+        let publish = json!({"action":"publish_application"});
+        let ordinary = json!({"action":"list", "session":"s"});
+        let other = json!({"action":"publish_application", "bundle":"other-tool"});
+        for (name, input, expected) in [
+            (
+                "workspace_document",
+                json!({
+                    "action": "publish_application",
+                    "bundle": {"summary":"private-284", "sources":["private-284"]},
+                    "config": "private-284",
+                }),
+                publish.clone(),
+            ),
+            (
+                "workspace_document",
+                json!({"action":"publish_application", "summary":"private-284"}),
+                publish,
+            ),
+            (
+                "workspace_document",
+                json!({"action":"private-284", "bundle":null}),
+                json!({}),
+            ),
+            (
+                "workspace_document",
+                json!({"action":"list", "bundle":"private-284"}),
+                json!({}),
+            ),
+            (
+                "workspace_document",
+                json!({"bundle":"private-284"}),
+                json!({}),
+            ),
+            (
+                "workspace_document",
+                json!({"action":"present_answer", "block":"private-284"}),
+                json!({"action":"present_answer"}),
+            ),
+            ("workspace_document", ordinary.clone(), ordinary),
+            ("other", other.clone(), other),
+        ] {
+            let start = LoopTraceEvent::ToolCallStarted {
+                iteration: 2,
+                call: ToolCallStartEvent {
+                    tool_id: "id".into(),
+                    tool_name: name.into(),
+                    input: input.clone(),
+                },
+            };
+            let end = LoopTraceEvent::ToolCallCompleted {
+                iteration: 2,
+                call: ToolCallEndEvent {
+                    tool_id: "id".into(),
+                    tool_name: name.into(),
+                    input,
+                    duration_ms: 42,
+                    scratchpad_completion_seq: None,
+                },
+                result: crate::tools::runtime::ToolResult::Error {
+                    error: "invalid arguments".into(),
+                    retryable: false,
+                },
+            };
+            for event in [start, end] {
+                let frame =
+                    serde_json::to_value(aleph_protocol::AgentTraceEvent::from(event)).unwrap();
+                assert!(!frame.to_string().contains("private-284"));
+                assert_eq!(frame["call"]["input"], expected);
+                assert_eq!(frame["call"]["tool_id"], "id");
+                assert_eq!(frame["call"]["tool_name"], name);
+            }
+        }
+    }
+
+    #[test]
     fn reasoning_emitted_converts_field_for_field() {
         let wire: aleph_protocol::AgentTraceEvent = LoopTraceEvent::ReasoningEmitted {
             iteration: 7,
@@ -423,4 +515,19 @@ mod tests {
         assert!(wire.productive);
         assert_eq!(wire.total_tokens, 42);
     }
+}
+
+#[test]
+fn present_answer_tool_input_never_broadcasts_the_block() {
+    let input = serde_json::json!({"action":"present_answer", "block":{"fallback":"private"}});
+    assert_eq!(
+        visible_tool_input("workspace_document", input.clone()),
+        serde_json::json!({"action":"present_answer"})
+    );
+    assert_eq!(visible_tool_input("other", input.clone()), input);
+    let ordinary = serde_json::json!({"action":"create","document":{}});
+    assert_eq!(
+        visible_tool_input("workspace_document", ordinary.clone()),
+        ordinary
+    );
 }

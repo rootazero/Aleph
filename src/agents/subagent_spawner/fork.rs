@@ -586,6 +586,7 @@ fn rebind_results(
             unreachable!()
         };
         output.metadata.model_delivery = None;
+        output.metadata.code_check = None;
         match source {
             Some(ToolResultSource::Archived(raw)) => {
                 output.metadata.source = Some(ToolResultSource::Archived(raw))

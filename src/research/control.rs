@@ -20,7 +20,25 @@ impl Study {
 pub(crate) fn rpc(actor: &str, method: &str, params: Value) -> Result<Value, String> {
     handle(&mut Store::open(&super::path()?)?, actor, method, params)
 }
+pub(crate) fn get_with_selection(actor: &str, params: Value) -> Result<Value, String> {
+    handle_with_selection(
+        &mut Store::open(&super::path()?)?,
+        actor,
+        "research.get",
+        params,
+        true,
+    )
+}
 fn handle(db: &mut Store, actor: &str, method: &str, params: Value) -> Result<Value, String> {
+    handle_with_selection(db, actor, method, params, false)
+}
+pub(super) fn handle_with_selection(
+    db: &mut Store,
+    actor: &str,
+    method: &str,
+    params: Value,
+    selection: bool,
+) -> Result<Value, String> {
     let field = |key: &str| {
         params[key]
             .as_str()
@@ -55,13 +73,36 @@ fn handle(db: &mut Store, actor: &str, method: &str, params: Value) -> Result<Va
         return Ok(json!({"items":items}));
     }
     let id = field("study_id")?;
-    let study = db.get::<Study>(session, id)?;
+    let project = selection && method == "research.get";
+    let (study, mut private) = if project {
+        db.get_with_privacy::<Study>(session, id)?
+    } else {
+        (db.get::<Study>(session, id)?, true)
+    };
     if study.owner != actor {
         return Err("study unavailable".into());
     }
-    let study = recover(db, study)?;
+    let recovered = study.interrupted();
+    let mut study = recover(db, study)?;
     if method == "research.get" {
-        return Ok(study.snapshot());
+        if !project {
+            return Ok(study.snapshot());
+        }
+        if recovered {
+            // Recovery committed a new revision outside the initial read transaction.
+            (study, private) = db.get_with_privacy(session, id)?;
+            if study.owner != actor {
+                return Err("study unavailable".into());
+            }
+        }
+        let mut snapshot = study.snapshot();
+        let ids = if private {
+            Vec::new()
+        } else {
+            super::selection::source_ids(actor, session, id, &study)
+        };
+        snapshot["selection_source_ids"] = json!(ids);
+        return Ok(snapshot);
     }
     if method != "research.update" {
         return Err("unsupported operation".into());

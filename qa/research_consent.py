@@ -3,7 +3,6 @@
 import argparse
 import base64
 from contextlib import contextmanager
-from functools import partial
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import ipaddress
 import json
@@ -100,9 +99,8 @@ def fixture(binary, out, model):
     with patch.dict(os.environ, routes), Provider((host, 0), SearchHandler) as server:
         Thread(target=server.serve_forever, daemon=True).start()
         try:
-            install = partial(dual.gateway.install, tool_turn=model.tool_turn)
-            with patch.object(dual.gateway, 'install', install), patch.object(dual.gateway, 'write_config', setup), \
-                    dual.dual.desktop_core(binary, out, model.reply) as (rpc, *_):
+            with patch.object(dual.gateway, 'write_config', setup), \
+                    dual.dual.desktop_core(binary, out, model.reply, tool_turn=model.tool_turn) as (rpc, *_):
                 yield rpc, seen
         finally:
             server.shutdown()

@@ -337,6 +337,8 @@ impl ResumeLaunch {
 /// only the cases where something was wrong enough to stop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResumeRefusal {
+    /// A fresh selection must be authorized on the original interactive path.
+    WorkspaceFeedbackRequiresResubmission,
     Policy(HoldReason),
     /// The log was refused ([`LogContradiction::rejects`]) — by the reducer,
     /// or by the store's decoder before the reducer ever saw it
@@ -399,6 +401,9 @@ impl ResumeRefusal {
     #[must_use]
     pub fn reason(&self) -> &'static str {
         match self {
+            Self::WorkspaceFeedbackRequiresResubmission => {
+                "workspace_feedback_requires_resubmission"
+            }
             Self::Policy(reason) => reason.as_str(),
             Self::LogInconsistent(_) => "log_inconsistent",
             Self::AgentMissing => "agent_missing",
@@ -418,6 +423,9 @@ impl ResumeRefusal {
     #[must_use]
     pub fn detail(&self) -> String {
         match self {
+            Self::WorkspaceFeedbackRequiresResubmission => {
+                aleph_i18n::notifications::resume_workspace_feedback(crate::gateway::i18n::delivery_locale())
+            }
             Self::Policy(HoldReason::Unverified) => "外部操作可能已经生效。请先核实原操作，继续不会重发。如需另发，请明确确认重复执行的风险。".into(),
             Self::Policy(reason) => reason.as_str().to_string(),
             Self::LogInconsistent(c) => c.to_string(),
@@ -830,6 +838,32 @@ pub(crate) fn plan_resume(
     plan.degrade = degrade_note(sentences);
 
     plan
+}
+
+// For an unanswered seed the anchor is the user row itself. For an interrupted
+// run it is RunStarted, even if tools or synthetic messages have since landed.
+pub(super) fn selection_refusal(
+    events: &[SessionEventRecord],
+    anchor: EventSeq,
+) -> Option<ResumeRefusal> {
+    events
+        .iter()
+        .rev()
+        .skip_while(|row| row.seq > anchor)
+        .take_while(|row| !matches!(row.event, SessionEvent::RunFinished { .. }))
+        .find_map(|row| match &row.event {
+            SessionEvent::UserMessage {
+                content,
+                synthetic: false,
+                ..
+            } => Some(content.blocks.iter().any(|block| {
+                block.get("type").and_then(serde_json::Value::as_str)
+                    == Some(crate::session::events::WORKSPACE_FEEDBACK_BLOCK)
+            })),
+            _ => None,
+        })
+        .unwrap_or(false)
+        .then_some(ResumeRefusal::WorkspaceFeedbackRequiresResubmission)
 }
 
 fn unanswered_run(
@@ -2069,6 +2103,10 @@ impl ResumeCoordinator {
             return;
         };
 
+        if let Some(refusal) = selection_refusal(&events.events, run_started.seq) {
+            report.refused.push((session_id.clone(), refusal));
+            return;
+        }
         let plan = plan_resume(
             reduction.open_run.as_ref(),
             crate::providers::session_model_handle::pinnable_providers().as_ref(),
@@ -3036,6 +3074,10 @@ impl ResumeCoordinator {
         manual: bool,
         report: &mut ResumeReport,
     ) {
+        if let Some(refusal) = selection_refusal(bearing, user_seq) {
+            report.refused.push((session_id.clone(), refusal));
+            return;
+        }
         let marker = crate::session::reduction::unanswered_seed_marker(bearing, user_seq);
         if matches!(marker, Some(SessionEvent::SeedProvenance { loop_wakeup: Some(origin), .. })
             if origin.key.session_id == session_id.to_key_string())
@@ -3981,6 +4023,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn feedback_recovery_scopes_the_guard_to_the_anchored_user_row() {
+        let user = |wire| SessionEvent::UserMessage {
+            turn_id: TurnId::new_v4(),
+            content: serde_json::from_value(wire).unwrap(),
+            at: 1,
+            synthetic: false,
+            author_user_id: None,
+        };
+        let legacy = || user(serde_json::json!({"text":"legacy"}));
+        // Even an unreadable locator must fail closed. A later user row does
+        // not change the input of an already-started run.
+        let selected =
+            || user(serde_json::json!({"text":"check", "blocks":[{"type":"workspace_feedback"}]}));
+        let events = [
+            rec(1, selected(), 1),
+            rec(2, run_started(2), 2),
+            rec(3, tool_requested("call"), 3),
+            rec(4, legacy(), 4),
+            rec(5, run_finished(2), 5),
+            rec(6, run_started(6), 6),
+            rec(7, selected(), 7),
+            rec(8, legacy(), 8),
+            rec(9, run_started(9), 9),
+        ];
+        for anchor in [1, 2, 7] {
+            assert!(selection_refusal(&events, anchor).is_some());
+        }
+        for anchor in [4, 6, 8, 9] {
+            assert!(selection_refusal(&events, anchor).is_none());
+        }
+    }
+
     fn tool_requested(call_id: &str) -> SessionEvent {
         SessionEvent::ToolCallRequested {
             identity: None,
@@ -4177,6 +4252,7 @@ mod tests {
             ResumeRefusal::AuthorityUnknown("users store read failed".into()),
             ResumeRefusal::TelecomProvenanceUnreadable("marker corrupt".into()),
             ResumeRefusal::TelecomProvenanceLegacy("pre-marker record".into()),
+            ResumeRefusal::WorkspaceFeedbackRequiresResubmission,
         ];
         let words: std::collections::HashSet<&str> = all.iter().map(|r| r.reason()).collect();
         assert_eq!(words.len(), all.len(), "two refusals share one word");

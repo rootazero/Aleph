@@ -52,6 +52,42 @@ pub enum FlowHistoryTurn {
 }
 
 impl FlowInput {
+    /// Seed only the current marked turn. Earlier turns are already in the log.
+    pub(crate) fn marked_turn(
+        text: &str,
+        attachments: &[serde_json::Value],
+        feedback: Option<serde_json::Value>,
+        media: Option<&std::sync::Arc<crate::media::processor::PendingMedia>>,
+    ) -> Option<Self> {
+        if media.is_none() && attachments.is_empty() && feedback.is_none() {
+            return None;
+        }
+        let mut blocks = attachments.to_vec();
+        blocks.extend(feedback);
+        let message = MessageContent {
+            text: text.to_owned(),
+            blocks,
+            thinking: None,
+            thinking_signature: None,
+        };
+        Some(match media {
+            Some(media) => Self::PendingAttachments {
+                message,
+                media: media.clone(),
+            },
+            None => Self::Multimodal(vec![message]),
+        })
+    }
+
+    pub(crate) fn resolved_media(
+        mut message: MessageContent,
+        mut blocks: Vec<serde_json::Value>,
+    ) -> Self {
+        blocks.append(&mut message.blocks);
+        message.blocks = blocks;
+        Self::Multimodal(vec![message])
+    }
+
     /// True when this run's replayed history already carries at least one
     /// `<session_context>` compaction-summary block (injected upstream by
     /// `memory::session_compactor::prepare_history` when raw history exceeds

@@ -70,6 +70,40 @@ const hello = (maxInflight = 1, featuresOrConnectionId = ["live_events"]) => ({
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
+for (const limit of [16, 1024]) {
+  test(`reconnect negotiates both frame directions independently after a ${limit}-byte limit`, async () => {
+    const { player, env, socket } = harness();
+    const host = await createHost(player, env);
+    const first = socket();
+    first.open();
+    const greeting = hello();
+    greeting.result.limits.max_message_bytes = limit;
+    first.reply(greeting);
+    const largeRequest = () => host.call("aleph.rpc", { method: "chat.send", params: { message: "a".repeat(1024) } });
+    assert.ok((await largeRequest()).error);
+    assert.equal(first.sent.length, 1);
+    const lateReply = first.onmessage;
+    first.drop();
+    await host.call("aleph.connect", null);
+    const next = socket();
+    next.open();
+    assert.equal(JSON.parse(next.sent[0]).method, "system.hello");
+    lateReply({ data: encodeFrame(JSON.stringify(greeting), golden.max_payload).buffer });
+    assert.equal((await host.call("aleph.connection")).state, "connecting");
+    const fresh = hello();
+    fresh.result.extension = "x".repeat(1024);
+    fresh.result.limits.max_message_bytes = 512;
+    next.reply(fresh);
+    const state = await host.call("aleph.connection");
+    assert.equal(state.state, "connected");
+    assert.equal(state.max_message_bytes, 512);
+    assert.ok((await largeRequest()).error);
+    assert.equal(next.sent.length, 1);
+    next.reply({ jsonrpc: "2.0", method: "stream.chat_tool", params: { data: "x".repeat(512) } });
+    assert.equal(next.closed, true);
+  });
+}
+
 test("the document and host errors follow the resolved browser and panel languages", async () => {
   const { player, env, socket } = harness();
   const document = { documentElement: { lang: "en" } };
@@ -285,14 +319,14 @@ test("first_frame_is_hello", async () => {
   socket().open();
   assert.deepEqual(socket().sent, [helloPayload(1)]);
   const expected = JSON.parse(frame("hello").payload);
-  expected.params.features.push("chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_trade_v1", "workspace_trade_time_v1");
+  expected.params.features.push("chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_design_review_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_selection_v2", "workspace_selection_v3", "workspace_selection_v4", "workspace_apps_v1", "workspace_trade_v1", "workspace_trade_time_v1");
   assert.deepEqual(JSON.parse(helloPayload(1)), expected);
   socket().reply(hello(1, ["live_events", "workspace_tray"]));
   await tick();
   assert.deepEqual(events.at(-1), {
     name: "aleph.connection",
     data: { state: "connected", endpoint: "https://aleph.test:18790", subject: "0123abcd", pairing: false,
-      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, max_message_bytes: golden.max_payload, workspace_v1: false, can_disconnect: true },
+      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, max_message_bytes: golden.max_payload, workspace_v1: false, workspace_selection_v2: false, workspace_selection_v3: false, workspace_selection_v3_paragraph: false, workspace_selection_v3_time: false, workspace_selection_v4: false, workspace_apps_v1: false, workspace_design_review_v1: false, can_disconnect: true },
   });
   socket().close();
   assert.equal((await host.call("aleph.connection")).workspace_tray, undefined);
@@ -471,6 +505,59 @@ test("pushed_frames_reach_the_panel_as_aleph_event", async () => {
   // A notification without a topic is unreadable and ends the connection.
   socket().reply({ jsonrpc: "2.0", method: "event", params: {} });
   assert.equal(socket().closed, true);
+});
+
+test("chat_answer requires every grant on the current socket and a direct typed notification", async () => {
+  const { player, env, events, socket } = harness();
+  const host = await createHost(player, env);
+  const grants = ["live_events", "chat_transcript", "workspace_v1", "workspace_catalog_v1", "workspace_catalog_v2"];
+  const params = {
+    type: "chat_answer", session_key: "agent:main:main", run_id: "r-1", session_instance: "s", revision: "1",
+    block: { catalog_version: 2, id: "a", fallback: "text", complete: true, layout: [{ id: "t" }],
+      components: [{ type: "text", id: "t", text: "text" }], inputs: {}, series: [] },
+  };
+  const method = "stream.chat_answer";
+  const direct = { jsonrpc: "2.0", method, params };
+  const delivered = () => events.filter(({ name }) => name === "aleph.event").map(({ data }) => data);
+  const old = socket();
+  old.open();
+  old.reply(hello(1, grants));
+  old.reply({ ...direct, method: "event", params: { topic: method, data: params } });
+  old.reply({ ...direct, method: "event", params: { topic: "stream.response_chunk", data: params } });
+  old.reply({ ...direct, method: "stream.response_chunk" });
+  old.reply({ ...direct, params: { ...params, type: "response_chunk" } });
+  old.reply({ ...direct, params: { ...params, topic: "stream.response_chunk" } });
+  for (const jsonrpc of [undefined, "1.0", 2, null]) old.reply({ ...direct, jsonrpc });
+  assert.equal(delivered().length, 0);
+  old.reply(direct);
+  assert.deepEqual(delivered(), [{ topic: method, data: params }]);
+  old.drop();
+  for (const id of [null, 77]) {
+    await host.call("aleph.connect", null);
+    socket().open();
+    socket().reply(hello(1, grants));
+    socket().reply({ ...direct, id });
+    assert.equal(delivered().length, 1);
+    socket().drop();
+  }
+  for (const missing of grants) {
+    await host.call("aleph.connect", null);
+    socket().open();
+    const greeting = hello(1, grants.filter(feature => feature !== missing));
+    greeting.result.subject = "another-device";
+    socket().reply(greeting);
+    old.reply(direct);
+    socket().reply(direct);
+    assert.equal(delivered().length, 1, missing);
+    socket().drop();
+  }
+  await host.call("aleph.connect", null);
+  socket().open();
+  socket().reply({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "revoked" } });
+  old.reply(direct);
+  socket().reply(direct);
+  assert.equal((await host.call("aleph.connection")).pairing, true);
+  assert.equal(delivered().length, 1);
 });
 
 test("live_events_only_does_not_deliver_rich_tool_frames", async () => {
@@ -1754,6 +1841,35 @@ test("Chat activity reports browser focus and visibility independently of voice"
   assert.equal(active(), false);
 });
 
+test("selection v2 requires the full hello grant on this connection", async () => {
+  const features = ["live_events", "chat_transcript", "workspace_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_selection_v2"];
+  const { player, env, socket } = harness();
+  const host = await createHost(player, env);
+  const state = () => host.call("aleph.connection");
+  socket().open();
+  socket().reply(hello(1, features));
+  await tick();
+  assert.equal((await state()).workspace_selection_v2, true);
+  for (const missing of features) {
+    const old = socket();
+    old.close();
+    assert.equal((await state()).workspace_selection_v2, undefined);
+    await host.call("aleph.connect", null);
+    socket().open();
+    socket().reply(hello(1, features.filter(feature => feature !== missing)));
+    old.reply(hello(1, features));
+    await tick();
+    assert.equal((await state()).workspace_selection_v2, false, missing);
+    if (missing === "workspace_selection_v2") assert.equal((await state()).workspace_v1, true);
+  }
+  socket().close();
+  await host.call("aleph.connect", null);
+  socket().open();
+  socket().reply(hello(1, [...features, "workspace_selection_v2"]));
+  await tick();
+  assert.equal((await state()).workspace_selection_v2, false, "duplicate grant");
+});
+
 test("workspace denies downgrade on reconnect", async () => {
   const { player, env, socket } = harness();
   const host = await createHost(player, env);
@@ -1847,4 +1963,273 @@ test("only a composing chat input blocks workspace pointerdown before NSH and br
   assert.equal(fire("pointerdown", toggle), false);
   fire("compositionstart", env.document.activeElement);
   assert.equal(fire("pointerdown", toggle), false);
+});
+
+test("transportInterrupted belongs only to the authenticated socket on abnormal loss", async () => {
+  const { player, env, socket } = harness({ fetch: async () => ({ status: 403 }) });
+  const host = await createHost(player, env);
+  const state = () => host.call("aleph.connection");
+  const start = async (subject = "device") => {
+    await host.call("aleph.connect", null);
+    assert.equal((await state()).transportInterrupted, undefined);
+    socket().open();
+    const greeting = hello();
+    greeting.result.subject = subject;
+    socket().reply(greeting);
+    return socket();
+  };
+  socket().open();
+  socket().drop();
+  assert.equal((await state()).transportInterrupted, undefined);
+  for (const greeting of [{ ...hello(), jsonrpc: "1.0" }, { ...hello(), method: "event" }]) {
+    await host.call("aleph.connect", null);
+    socket().open();
+    socket().reply(greeting);
+    socket().drop();
+    assert.equal((await state()).transportInterrupted, undefined);
+  }
+  await host.call("aleph.connect", null);
+  socket().open();
+  await host.call("aleph.pair", { device_token: "invalid" });
+  socket().reply(hello());
+  socket().drop();
+  assert.equal((await state()).transportInterrupted, undefined);
+  for (const code of [1000, 1008, 4001, 4999, undefined]) {
+    (await start()).onclose({ code });
+    assert.equal((await state()).transportInterrupted, undefined);
+  }
+  for (const subject of [null, " ", 1]) {
+    (await start(subject)).drop();
+    assert.equal((await state()).transportInterrupted, undefined);
+  }
+  for (const code of [-32000, -32001, -32008]) {
+    const peer = await start();
+    const rpc = host.call("aleph.rpc", { method: "chat.history", params: {} });
+    peer.reply({ jsonrpc: "2.0", id: 2, error: { code, message: "denied" } });
+    assert.equal((await rpc).error.code, code);
+    peer.drop();
+    assert.equal((await state()).transportInterrupted, undefined);
+  }
+  const old = await start();
+  const before = await state();
+  old.drop();
+  assert.equal((await state()).transportInterrupted, true);
+  assert.equal((await state()).subject, before.subject);
+  assert.equal((await state()).endpoint, before.endpoint);
+  await host.call("aleph.pair", { device_token: "invalid" });
+  assert.equal((await state()).transportInterrupted, undefined);
+  const current = await start("another");
+  old.drop();
+  assert.equal((await state()).state, "connected");
+  current.drop();
+  assert.equal((await state()).transportInterrupted, true);
+  await host.call("aleph.disconnect", null);
+  assert.equal((await state()).transportInterrupted, undefined);
+  (await start()).drop();
+  await host.call("aleph.connect", null);
+  socket().drop();
+  assert.equal((await state()).transportInterrupted, undefined);
+});
+
+test("transportInterrupted requires a complete compatible system.hello result", async () => {
+  const unexpected = [];
+  const check = async (name, change, eligible = false) => {
+    const { player, env, socket } = harness();
+    const host = await createHost(player, env);
+    const peer = socket();
+    peer.open();
+    const greeting = hello();
+    change(greeting.result);
+    peer.reply(greeting);
+    peer.drop();
+    const state = await host.call("aleph.connection");
+    if ((state.transportInterrupted === true) !== eligible) unexpected.push(name);
+  };
+  for (const field of Object.keys(hello().result)) {
+    await check(`missing ${field}`, result => delete result[field]);
+  }
+  for (const [field, values] of Object.entries({
+    server: [null, {}, { name: 1, version: "v" }, { name: " ", version: "v" }, { name: "s", version: "" }, { name: "s", version: false }],
+    connection_id: [null, 1, " "],
+    protocol: [null, {}, { major: 2, minor: 0 }, { major: "1", minor: 0 }, ...[1, -1, 0.5, "0", null].map(minor => ({ major: 1, minor }))],
+    features: [null, [null], ["future"], ["live_events", "live_events"], ["chat_transcript"], ["workspace_v1", "workspace_catalog_v2"], ["workspace_catalog_v1", "workspace_catalog_v2"]],
+    first_ai_required: [null, 1, "true"],
+  })) {
+    for (const value of values) await check(`${field} ${JSON.stringify(value)}`, result => { result[field] = value; });
+  }
+  for (const field of ["max_message_bytes", "max_inflight_requests"]) {
+    const overflow = field === "max_message_bytes" ? 2 ** 53 : 2 ** 32;
+    for (const value of [undefined, null, "2048", 0, -1, 0.5, overflow]) {
+      await check(`${field} ${value}`, result => { result.limits[field] = value; });
+    }
+  }
+  await check("empty grant", result => { result.features = []; }, true);
+  await check("compatible extensions", result => {
+    result.features = JSON.parse(helloPayload(1)).params.features;
+    result.first_ai_required = true;
+    result.future = { optional: true };
+    result.server.future = true;
+  }, true);
+  assert.deepEqual(unexpected, []);
+});
+
+test("a late valid hello cannot qualify a legacy online connection for offline retention", async () => {
+  const { player, env, socket } = harness();
+  const host = await createHost(player, env);
+  socket().open();
+  const lateHello = socket().onmessage;
+  const lateClose = socket().onclose;
+  await host.call("aleph.connect", null);
+  const current = socket();
+  current.open();
+  lateHello({ data: encodeFrame(JSON.stringify(hello()), golden.max_payload).buffer });
+  const legacy = hello();
+  delete legacy.result.server;
+  current.reply(legacy);
+  lateClose({ code: 1006 });
+  assert.equal((await host.call("aleph.connection")).state, "connected");
+  current.drop();
+  assert.equal((await host.call("aleph.connection")).transportInterrupted, undefined);
+});
+
+test("design review requires this socket's complete grant without transcript or selection", async () => {
+  const review = ["live_events", "workspace_v1", "workspace_design_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_design_review_v1"];
+  const { player, env, socket } = harness();
+  const host = await createHost(player, env);
+  const state = () => host.call("aleph.connection");
+  for (const features of [review, ...review.map(missing => review.filter(f => f !== missing)),
+    [...review, review[5]], [...review, "unrequested"], [...review, "workspace_selection_v2"]]) {
+    socket().open();
+    socket().reply(hello(1, features));
+    await tick();
+    assert.equal((await state()).workspace_design_review_v1 === true, features === review, features.join(","));
+    const old = socket();
+    old.close();
+    assert.equal((await state()).workspace_design_review_v1, undefined);
+    await host.call("aleph.connect", null);
+    old.reply(hello(1, review));
+    await tick();
+    assert.equal((await state()).workspace_design_review_v1, undefined);
+  }
+});
+
+test("selection v4 full hello fits the 1024-byte budget in both directions", async () => {
+  const { player, env, socket } = harness();
+  const host = await createHost(player, env);
+  socket().open();
+  const request = socket().sent[0];
+  const reply = hello(1, JSON.parse(request).params.features);
+  reply.result.limits.max_message_bytes = 1024;
+  reply.result.connection_id = "web-v1-" + "a".repeat(36);
+  reply.result.subject = "b".repeat(32);
+  assert.ok(Buffer.byteLength(request) <= 1024);
+  assert.ok(Buffer.byteLength(JSON.stringify(reply)) <= 1024);
+  socket().reply(reply);
+  const current = await host.call("aleph.connection");
+  assert.equal(current.workspace_selection_v4, true);
+  assert.equal(current.workspace_apps_v1, true);
+  assert.equal(current.workspace_selection_v3_paragraph, true);
+  assert.equal(current.workspace_selection_v3_time, true);
+  assert.equal(current.workspace_selection_v2, true);
+});
+
+test("selection v4 requires the complete current grant independently of v2 and v3", async () => {
+  const features = ["live_events", "chat_transcript", "workspace_v1", "workspace_catalog_v1", "workspace_catalog_v2",
+    "workspace_selection_v4"];
+  const { player, env, socket } = harness();
+  const host = await createHost(player, env);
+  const state = () => host.call("aleph.connection");
+  const offers = [features, ...features.map((_, i) => features.filter((_, j) => i !== j)),
+    [...features, "workspace_selection_v4"], [...features, "unknown"], [...features, "workspace_selection_v3"]];
+  for (const offered of offers) {
+    const current = socket();
+    current.open();
+    assert.equal((await state()).workspace_selection_v4, undefined);
+    current.reply(hello(1, offered));
+    const connected = await state();
+    assert.equal(connected.workspace_selection_v4, offered === features, offered.join(","));
+    assert.equal(connected.workspace_selection_v2, false);
+    assert.equal(connected.workspace_selection_v3, false);
+    current.close();
+    await host.call("aleph.connect", null);
+    current.reply(hello(1, features));
+    assert.equal((await state()).workspace_selection_v4, undefined);
+  }
+});
+
+test("workspace app summaries require the complete current grant without chat or selection", async () => {
+  const features = ["live_events", "workspace_v1", "workspace_catalog_v1", "workspace_catalog_v2",
+    "workspace_apps_v1"];
+  const { player, env, socket } = harness();
+  const host = await createHost(player, env);
+  const state = () => host.call("aleph.connection");
+  const offers = [features, ...features.map((_, i) => features.filter((_, j) => i !== j)),
+    [...features, "workspace_apps_v1"], [...features, "unknown"], [...features, "workspace_selection_v3"]];
+  const replies = offers.map(offered => hello(1, offered));
+  for (const patch of [{ subject: " " }, { connection_id: "" }, { server: { name: "", version: "1" } }]) {
+    const reply = hello(1, features);
+    Object.assign(reply.result, patch);
+    replies.push(reply);
+  }
+  for (const reply of replies) {
+    const current = socket();
+    current.open();
+    assert.equal((await state()).workspace_apps_v1, undefined);
+    current.reply(reply);
+    const connected = await state();
+    assert.equal(connected.workspace_apps_v1, reply === replies[0], JSON.stringify(reply.result));
+    assert.equal(connected.workspace_selection_v2, false);
+    assert.equal(connected.workspace_selection_v3, false);
+    current.close();
+    await host.call("aleph.connect", null);
+    current.reply(hello(1, features));
+    assert.equal((await state()).workspace_apps_v1, undefined);
+  }
+});
+
+test("selection v3 grants paragraph and time independently on the current socket", async () => {
+  const features = ["live_events", "chat_transcript", "workspace_v1", "workspace_catalog_v1", "workspace_catalog_v2",
+    "workspace_selection_v3", "workspace_document_v1", "workspace_trade_v1", "workspace_trade_time_v1"];
+  const { player, env, socket } = harness();
+  const host = await createHost(player, env);
+  const state = () => host.call("aleph.connection");
+  let admitted = 0;
+  for (let mask = 0; mask < 1024; mask++) {
+    const previous = socket();
+    if (mask) {
+      previous.close();
+      previous.reply(hello(1, features));
+      const lost = await state();
+      assert.equal(lost.workspace_selection_v3, undefined);
+      assert.equal(lost.workspace_selection_v3_paragraph, undefined);
+      assert.equal(lost.workspace_selection_v3_time, undefined);
+      await host.call("aleph.connect", null);
+    }
+    socket().open();
+    const offered = features.filter((_, i) => mask & (1 << i));
+    if (mask >= 512) offered.push("workspace_selection_v3", "workspace_selection_v3");
+    if (mask) previous.reply(hello(1, features));
+    socket().reply(hello(1, offered.reverse()));
+    const current = await state();
+    const base = mask < 512 && (mask & 63) === 63;
+    const paragraph = base && !!(mask & 64);
+    const time = base && (mask & 384) === 384;
+    assert.equal(current.workspace_selection_v3, paragraph || time, `mask ${mask}`);
+    assert.equal(current.workspace_selection_v3_paragraph, paragraph, `mask ${mask}`);
+    assert.equal(current.workspace_selection_v3_time, time, `mask ${mask}`);
+    if (current.workspace_selection_v3) admitted++;
+  }
+  assert.equal(admitted, 5);
+  for (const patch of [{ subject: " " }, { connection_id: "" }, { features: [...features, "unknown"] }]) {
+    socket().close();
+    await host.call("aleph.connect", null);
+    socket().open();
+    const reply = hello(1, features);
+    Object.assign(reply.result, patch);
+    socket().reply(reply);
+    const current = await state();
+    assert.equal(current.workspace_selection_v3, false);
+    assert.equal(current.workspace_selection_v3_paragraph, false);
+    assert.equal(current.workspace_selection_v3_time, false);
+  }
 });

@@ -331,6 +331,8 @@ const DEFAULT_MAX_PAYLOAD = 1024 * 1024;
 // `aleph_protocol::panel::PANEL_HOST_UNAVAILABLE`: produced here, never by the Gateway.
 const HOST_UNAVAILABLE = -32090;
 const AUTH_REQUIRED = -32000;
+const AUTH_FAILED = -32001;
+const PERMISSION_DENIED = -32008;
 const INVALID_PARAMS = -32602;
 const INVALID_REQUEST = -32600;
 const HELLO_ID = 1;
@@ -363,17 +365,42 @@ export function decodeFrame(bytes, maxPayload) {
 }
 
 /** The first request on every socket. Key order is part of the golden vector. */
+const HELLO_PROTOCOL = { major: 1, minor: 0 };
+const HELLO_FEATURES = ["live_events", "chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_design_review_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_catalog_v2", "workspace_selection_v2", "workspace_selection_v3", "workspace_selection_v4", "workspace_apps_v1", "workspace_trade_v1", "workspace_trade_time_v1"];
+
 export function helloPayload(id) {
   return JSON.stringify({
     jsonrpc: "2.0",
     id,
     method: "system.hello",
     params: {
-      protocol: { major: 1, minor: 0 },
+      protocol: HELLO_PROTOCOL,
       client: { name: "aleph-panel", version: "0.1.0", platform: "web", ui_runtime: "nsh" },
-      features: ["live_events", "chat_transcript", "workspace_tray", "workspace_v1", "workspace_sheet_v1", "workspace_design_v1", "workspace_document_v1", "workspace_catalog_v1", "workspace_trade_v1", "workspace_trade_time_v1"],
+      features: HELLO_FEATURES,
     },
   });
+}
+
+// Offline retention, design review and selections require a complete grant. The live connection accepts legacy replies.
+function validHello(message, chatAnswerGranted, selectionSourceGranted) {
+  const { protocol, server, connection_id, features, limits, subject, first_ai_required } = message.result;
+  const nonblank = value => typeof value === "string" && value.trim().length > 0;
+  const granted = new Set(features);
+  return message.jsonrpc === "2.0" && !("method" in message) && !("error" in message) &&
+    protocol?.major === HELLO_PROTOCOL.major && Number.isInteger(protocol.minor) &&
+    protocol.minor >= 0 && protocol.minor <= HELLO_PROTOCOL.minor &&
+    nonblank(server?.name) && nonblank(server.version) && nonblank(connection_id) && nonblank(subject) &&
+    (first_ai_required === undefined || typeof first_ai_required === "boolean") &&
+    Number.isSafeInteger(limits.max_message_bytes) && limits.max_message_bytes > 0 &&
+    Number.isInteger(limits.max_inflight_requests) && limits.max_inflight_requests > 0 && limits.max_inflight_requests <= 0xffffffff &&
+    granted.size === features.length && features.every(feature => HELLO_FEATURES.includes(feature)) &&
+    (!granted.has("workspace_apps_v1") || (granted.has("live_events") && granted.has("workspace_catalog_v2"))) &&
+    (!granted.has("workspace_design_review_v1") ||
+      (granted.has("live_events") && granted.has("workspace_design_v1") && granted.has("workspace_catalog_v2"))) &&
+    (!(granted.has("workspace_selection_v2") || granted.has("workspace_selection_v4")) || chatAnswerGranted) &&
+    (!granted.has("workspace_selection_v3") || (chatAnswerGranted && selectionSourceGranted)) &&
+    (!granted.has("chat_transcript") || granted.has("live_events")) &&
+    (!granted.has("workspace_catalog_v2") || (granted.has("workspace_v1") && granted.has("workspace_catalog_v1")));
 }
 
 const failure = (code, message, data) => ({ error: { code, message, ...(data === undefined ? {} : { data }) } });
@@ -736,10 +763,18 @@ async function initializeHost(player, env) {
 
   const publish = (next) => {
     state = { ...state, ...next };
+    if (next.transportInterrupted !== true) delete state.transportInterrupted;
     if (state.state !== "connected") {
       delete state.voice_binding;
       delete state.workspace_tray;
       delete state.workspace_v1;
+      delete state.workspace_selection_v2;
+      delete state.workspace_selection_v3;
+      delete state.workspace_selection_v3_paragraph;
+      delete state.workspace_selection_v3_time;
+      delete state.workspace_selection_v4;
+      delete state.workspace_apps_v1;
+      delete state.workspace_design_review_v1;
       delete state.max_message_bytes;
       delete state.live_events;
       delete state.can_disconnect;
@@ -815,6 +850,8 @@ async function initializeHost(player, env) {
   // A pushed frame: a notification (no id) after hello. Anything without a
   // topic is unreadable and ends the connection, like any other bad frame.
   let toolPresentationGranted = false;
+  let chatAnswerGranted = false;
+  let interruptionBlocked = false;
   const deliver = (message) => {
     const params = message.params;
     const event =
@@ -822,6 +859,12 @@ async function initializeHost(player, env) {
         ? { topic: params?.topic, data: params?.data ?? null }
         : { topic: message.method, data: params ?? null };
     if (typeof event.topic !== "string") throw new Error("event without a topic");
+    if (message.method === "stream.chat_answer") {
+      if (message.jsonrpc !== "2.0" || !chatAnswerGranted || params?.type !== "chat_answer" || "topic" in params) return;
+    } else if (params?.topic === "stream.chat_answer" || params?.type === "chat_answer" ||
+               event.data?.type === "chat_answer") {
+      return;
+    }
     if (event.topic === "stream.chat_tool" && !toolPresentationGranted) return;
     player.hostEvent("aleph.event", event);
   };
@@ -845,17 +888,31 @@ async function initializeHost(player, env) {
       if (!Array.isArray(features) || !features.every(feature => typeof feature === "string")) throw new Error("invalid hello features");
       const live_events = features.includes("live_events");
       toolPresentationGranted = live_events && features.includes("chat_transcript");
+      chatAnswerGranted = toolPresentationGranted && features.includes("workspace_v1") &&
+        features.includes("workspace_catalog_v1") && features.includes("workspace_catalog_v2");
+      const paragraph = features.includes("workspace_document_v1");
+      const time = features.includes("workspace_trade_v1") && features.includes("workspace_trade_time_v1");
+      const valid = validHello(message, chatAnswerGranted, paragraph || time);
+      if (!valid) interruptionBlocked = true;
+      const workspace_design_review_v1 = valid && features.includes("workspace_design_review_v1");
+      const workspace_selection_v2 = valid && features.includes("workspace_selection_v2");
+      const workspace_apps_v1 = valid && features.includes("workspace_apps_v1");
+      const workspace_selection_v4 = valid && features.includes("workspace_selection_v4");
+      const workspace_selection_v3 = valid && features.includes("workspace_selection_v3");
       const connectionId = message.result.connection_id;
       // Gateway v1 issues a fresh ID per socket. This binding never enters RPC params.
       const voiceBinding = typeof connectionId === "string" && connectionId ? { voice_binding: connectionId } : {};
       const workspaceTray = Array.isArray(features) && features.includes("workspace_tray") ? { workspace_tray: true } : {};
-      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, live_events, ...voiceBinding, ...workspaceTray, max_message_bytes: maxPayload, workspace_v1: features.includes("workspace_v1"), can_disconnect: true });
+      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, live_events, ...voiceBinding, ...workspaceTray, max_message_bytes: maxPayload, workspace_v1: features.includes("workspace_v1"), workspace_selection_v2,
+        workspace_selection_v3, workspace_selection_v3_paragraph: workspace_selection_v3 && paragraph,
+        workspace_selection_v3_time: workspace_selection_v3 && time, workspace_selection_v4, workspace_apps_v1, workspace_design_review_v1, can_disconnect: true });
       pump();
       return;
     }
     const control = cancelling?.id === message.id;
     const call = control ? cancelling : inflight.get(message.id);
     if (!call) throw new Error(`answer to unknown request ${message.id}`);
+    if ([AUTH_REQUIRED, AUTH_FAILED, PERMISSION_DENIED].includes(message.error?.code)) interruptionBlocked = true;
     if (control) cancelling = null;
     else inflight.delete(message.id);
     call.resolve(message.error ? failure(message.error.code, message.error.message, message.error.data) : { result: message.result });
@@ -884,6 +941,7 @@ async function initializeHost(player, env) {
   };
 
   const retireSocket = (message) => {
+    interruptionBlocked = false;
     const retired = socket;
     socket = null;
     if (retired) {
@@ -893,16 +951,18 @@ async function initializeHost(player, env) {
     voice.close(message);
     failAll(message);
     toolPresentationGranted = false;
+    chatAnswerGranted = false;
   };
 
   const disconnect = () => {
-    if (state.state === "disconnected" && !socket) return;
+    if (state.state === "disconnected" && !socket && !state.transportInterrupted) return;
     retireSocket(t("web.user_disconnect"));
     publish({ state: "disconnected", subject: null, pairing: false });
   };
 
   const connect = (allowLegacyHandoff = false) => {
     retireSocket(t("web.reconnecting"));
+    maxPayload = DEFAULT_MAX_PAYLOAD;
     nextId = HELLO_ID + 1;
     if (!supported) {
       publish({ state: "unavailable", subject: null, pairing: false });
@@ -925,12 +985,16 @@ async function initializeHost(player, env) {
       } catch {
         // A frame this client cannot read ends the connection, as the Gateway does.
         voice.close("voice disconnected");
+        interruptionBlocked = true;
         current.close();
       }
     };
-    current.onclose = () => {
+    current.onclose = (event) => {
       if (socket !== current) return;
+      const interrupted = event?.code === 1006 && state.state === "connected" && !interruptionBlocked;
       socket = null;
+      toolPresentationGranted = false;
+      chatAnswerGranted = false;
       voice.close("voice disconnected");
       failAll(t("web.disconnected"));
       if (state.state === "unavailable") return;
@@ -942,7 +1006,8 @@ async function initializeHost(player, env) {
           return;
         }
       }
-      publish(opened ? { state: "disconnected" } : { state: "unavailable", subject: null, pairing: true });
+      if (interrupted) publish({ state: "disconnected", transportInterrupted: true });
+      else publish(opened ? { state: "disconnected" } : { state: "unavailable", subject: null, pairing: true });
     };
     socket = current;
   };
@@ -1040,6 +1105,8 @@ async function initializeHost(player, env) {
     if ((kind !== "bootstrap_ticket" && kind !== "device_token") || typeof data[kind] !== "string") {
       return failure(INVALID_PARAMS, t("web.pair_params"), { key: "web.pair_params" });
     }
+    interruptionBlocked = true;
+    if (state.transportInterrupted) publish({ state: "disconnected", subject: null });
     const pairingState = state;
     let response;
     try {
