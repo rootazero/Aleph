@@ -335,6 +335,36 @@ fn workspace_detects_flag_only_change() -> io::Result<()> {
 }
 
 #[test]
+fn workspace_reads_dacl_protection_from_disk() -> io::Result<()> {
+    use windows_sys::Win32::Security::SE_DACL_PROTECTED;
+
+    let root = tempfile::tempdir()?;
+    let child = Path::new("private-copy");
+    fs::create_dir(root.path().join(child))?;
+    let before = snapshot(root.path())?;
+    assert_eq!(before[child].control & SE_DACL_PROTECTED, 0);
+    let result = super::fixture_powershell()
+        .env("TEST_COPY", root.path().join(child))
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"
+            $ErrorActionPreference = 'Stop'
+            $acl = Get-Acl -LiteralPath $env:TEST_COPY
+            $acl.SetAccessRuleProtection($true, $true)
+            Set-Acl -LiteralPath $env:TEST_COPY -AclObject $acl
+            "#,
+        ])
+        .output()?;
+    assert!(result.status.success(), "failed to protect private DACL");
+    let after = snapshot(root.path())?;
+    assert_ne!(after[child].control & SE_DACL_PROTECTED, 0);
+    assert!(compare(&before, &after).contains(&Difference::Control));
+    Ok(())
+}
+
+#[test]
 fn workspace_detects_inherited_deny() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     std::fs::create_dir(root.path().join(".git"))?;
