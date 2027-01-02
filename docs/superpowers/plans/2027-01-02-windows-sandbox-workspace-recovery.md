@@ -43,7 +43,7 @@
 
 每个任务只暂存该任务实际变动的文件。先执行 `git diff --check` 和变更文件格式检查，按清单执行 `git add -- <文件>`、`git diff --cached --check`、`git commit -m "<该任务提交名>" -- <相同文件>`。红测证据归档，不把预期失败伪装为通过，不将未闭合的试验路径接入生产。
 
-## 任务 1　让现有进程测试捕获修前失败
+### Task 1: 让现有进程测试捕获修前失败
 
 **文件**　`P/tests/process.rs`、新增 `P/tests/process/workspace.rs`，复用 `P/tests/windows_input.rs` 的独立进程输入方式。
 
@@ -54,7 +54,7 @@
 - [ ] 增加 `workspace_restore_matrix`，复用正常、取消、父断连、超预算用例，空目录及已有 `.git/own` 各跑一次。正常样本用输入管道保持目标活动，强制退出用实际输出和进程句柄。开始前、运行中、退出后及新进程复查。先收全八份结果再 `assert!(failures.is_empty(), "{failures:?}")`。按每个目标令牌完整 SID 归属，单列没有证明的项。
 - [ ] 运行 `cargo test --locked --offline -j 1 -p aleph-sandbox-provider --test process workspace_restore_matrix -- --nocapture`，预期当前正常组发现拒绝项或标志差异，强制组发现允许项和空目录。该红测与任务 5、6 的修复一起交付。独立可复跑的红测副本先存本地归档，不向正式测试加入忽略标记。
 
-## 任务 2　证明权限更新能保留外部写入
+### Task 2: 证明权限更新能保留外部写入
 
 **文件**　`I/src/windows_workspace/{mod,acl}.rs`、`I/src/lib.rs`、`I/Cargo.toml`，测试在 `I/tests/windows_workspace.rs`。实验先放私有 QA 根，不改变生产分支执行路径。
 
@@ -66,7 +66,7 @@
 - [ ] 单独验证系统提供的对象更新机制是否能保护最后读写窗口。以打开同一对象的第二进程实际完成权限写入为判据，分别检查普通共享方式、受限共享方式和原有已打开句柄。不把进程内互斥、文件共享标志或回读相同当成排他证明。以 `workspace_acl_concurrent_writer` 重放根和后代，要求合法变更完整且原有访问仍可用。
 - [ ] **放行条件**。必须有可说明的系统语义及实测支持。若写入仍能丢失，保留失败，禁止接入该写法。继续任务 3、4 的独立实验，并按设计提交避免改写共享描述符或可验证排他的取舍，未获批准不得缩减对并发的承诺。审阅通过的独立增量和测试提交 `test(sandbox): 验证权限增量及外部并发写入`。
 
-## 任务 3　证明占位目录的身份和最后使用者
+### Task 3: 证明占位目录的身份和最后使用者
 
 **文件**　`I/src/windows_workspace/objects.rs`、`I/tests/windows_workspace.rs`、`W/policy.rs`。使用任务 2 的 `RestoreError`。
 
@@ -77,7 +77,7 @@
 - [ ] 仅通过已核验根和目录对象定位，独占创建时取得实际对象身份，保持引用，删除时核对原父目录和同一对象，通过同一文件句柄请求空目录删除。缺少唯一使用者证明时 `assert!(result.is_err() && stub.exists())`，不启用跨进程删除。
 - [ ] 重跑本组并复查外部哨兵。提交 `fix(sandbox): 绑定占位目录身份并仅删除已核验空目录`。
 
-## 任务 4　最小实验验证现有进程接手
+### Task 4: 最小实验验证现有进程接手
 
 **文件**　`I/src/windows_workspace/witness.rs`、`I/src/windows_workspace/objects.rs`、`I/tests/windows_workspace.rs`、`D/job.rs`、`P/tests/process/workspace.rs`。仅测试进程验证后才在任务 5、6 接入正式启动。
 
@@ -91,7 +91,7 @@
 - [ ] 在 `I/src/windows_workspace/objects.rs` 增加 `StubLease::transfer(&mut self, peer: &mut Witness) -> Result<(), RestoreError>`。仅通过已核验连接交接原始创建证据和对象引用，并由接收方复查。共享内存只提示可能的参与者。运行 `cargo test --locked --offline -j 1 -p aleph-sandbox-provider-ipc --test windows_workspace workspace_stub_`，确认所有退出顺序、并发和证据缺失均符合预期。
 - [ ] 原输入复测，逐个核对进程结束、句柄不延长存活、证据不足时未操作文件。提交 `test(sandbox): 验证进程间恢复交接与作业退出观察`。通道或 Job 证据不可靠时不接入正式运行。
 
-## 任务 5　恢复正常退出和部分失败
+### Task 5: 恢复正常退出和部分失败
 
 **文件**　`W/mod.rs`、`W/imp/mod.rs`、`W/imp/app_container.rs`、`D/driver.rs`、`P/tests/windows_input.rs`、`P/tests/process/workspace.rs`。前置为任务 2 至 4 对应放行条件已满足。
 
@@ -102,7 +102,7 @@
 - [ ] 建立 Job 接管屏障，首次变更前等待上级确认。互斥量获取失败不得继续写入，异常释放后重新核验。正常收尾仅在 Provider 确认只剩 init 且不会再启动目标后放行，否则交给 Provider。逆序撤回已确认项，移除被替代的仅路径列表和宽泛撤权逻辑，析构只做可重复的兜底。
 - [ ] 重跑 `windows_input`、正常组、非零、超时、部分失败、合法回退，核对有效访问、原始标志、文件落点和拒绝零副作用。提交 `fix(sandbox): 恢复正常退出和部分初始化的工作区状态`。
 
-## 任务 6　接入 Provider 和 Core 补偿
+### Task 6: 接入 Provider 和 Core 补偿
 
 **文件**　`P/src/main.rs`、`P/src/session.rs`、`D/driver.rs`、`D/job.rs`、`P/src/sandbox/platforms/common.rs`、`src/sandbox/provider/transport.rs`、新增 `src/sandbox/provider/transport/windows.rs`、`P/tests/process.rs`、`P/tests/process/workspace.rs`。
 
@@ -113,7 +113,7 @@
 - [ ] 按代次完成握手，按执行编号登记作用域。Core 断连走现有 Provider 终止路径。Provider 退出后 Core 核实原进程与作业结束再接手。扣除已正常恢复的项，仍有任务使用时保留占位并传递责任。进程已回收但权限恢复失败时禁止把整个清理报告为成功。
 - [ ] 重跑八组和补充场景，验证空目录数量、根与后代、其他任务可用性、并发退出两种顺序、超预算全部作业、重复清理和首因。确认公共协议仍为 5。提交 `fix(sandbox): 在上级进程确认退出后接手工作区恢复`。
 
-## 任务 7　第一阶段验收与后续独立阶段
+### Task 7: 第一阶段验收与后续独立阶段
 
 **文件**　`qa/sandbox/windows_verify.py`、`qa/sandbox/windows_diagnostics.ps1`、`qa/sandbox/test_windows_qa_profiles.py`、`docs/reference/SANDBOX.md`、`docs/reference/FEATURE_LOCATOR.md` 及实际受影响的参考文档。
 

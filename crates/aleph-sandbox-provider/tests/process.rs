@@ -1,3 +1,7 @@
+#[cfg(windows)]
+#[path = "process/workspace.rs"]
+mod workspace;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};

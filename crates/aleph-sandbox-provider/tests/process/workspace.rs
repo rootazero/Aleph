@@ -1,0 +1,249 @@
+//! Read-only comparisons for small, private Windows process fixtures.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, OpenOptions},
+    io::{self, Read},
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
+    path::{Path, PathBuf},
+    ptr, slice,
+};
+use windows_sys::Win32::{
+    Foundation::{LocalFree, ERROR_SUCCESS},
+    Security::{
+        Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
+        GetAce, GetLengthSid, GetSecurityDescriptorControl, ACE_HEADER, DACL_SECURITY_INFORMATION,
+        GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSID,
+    },
+    Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
+    },
+};
+
+type Snapshot = BTreeMap<PathBuf, Object>;
+
+#[derive(Clone, PartialEq)]
+struct Object {
+    identity: (u64, [u8; 16]),
+    owner: Vec<u8>,
+    group: Vec<u8>,
+    control: u16,
+    null_dacl: bool,
+    aces: Vec<Vec<u8>>,
+    reparse: bool,
+    // Compare the exact small fixture bytes. Never print their contents.
+    content: Option<Vec<u8>>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Difference {
+    Added,
+    Removed,
+    Identity,
+    Ownership,
+    Control,
+    Entries,
+    Content,
+}
+
+fn compare(before: &Snapshot, after: &Snapshot) -> Vec<Difference> {
+    use Difference::*;
+    let mut changes = Vec::new();
+    for path in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
+        match (before.get(path), after.get(path)) {
+            (Some(a), Some(b)) => {
+                if a.identity != b.identity || a.reparse != b.reparse {
+                    changes.push(Identity);
+                }
+                if a.owner != b.owner || a.group != b.group {
+                    changes.push(Ownership);
+                }
+                if a.control != b.control || a.null_dacl != b.null_dacl {
+                    changes.push(Control);
+                }
+                if a.aces != b.aces {
+                    changes.push(Entries);
+                }
+                if a.content != b.content {
+                    changes.push(Content);
+                }
+            }
+            (None, Some(_)) => changes.push(Added),
+            (Some(_), None) => changes.push(Removed),
+            (None, None) => unreachable!(),
+        }
+    }
+    changes
+}
+
+fn snapshot(root: &Path) -> io::Result<Snapshot> {
+    let mut entries = Snapshot::new();
+    capture(root, Path::new(""), &mut entries)?;
+    Ok(entries)
+}
+
+fn capture(root: &Path, relative: &Path, entries: &mut Snapshot) -> io::Result<()> {
+    let path = if relative.as_os_str().is_empty() {
+        root.to_owned()
+    } else {
+        root.join(relative)
+    };
+    // Hold parent handles without delete sharing until all children have been read.
+    let mut file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(&path)?;
+    let meta = file.metadata()?;
+    let mut object = read_security(&file)?;
+    object.reparse = meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    if !object.reparse {
+        if meta.is_dir() {
+            for entry in fs::read_dir(&path)? {
+                capture(root, &relative.join(entry?.file_name()), entries)?;
+            }
+        } else {
+            let mut bytes = Vec::new();
+            (&mut file).take(65537).read_to_end(&mut bytes)?;
+            if bytes.len() > 65536 {
+                return Err(io::Error::other("unexpected large fixture"));
+            }
+            object.content = Some(bytes);
+        }
+    }
+    entries.insert(relative.to_owned(), object);
+    Ok(())
+}
+
+fn read_security(file: &File) -> io::Result<Object> {
+    let mut id = FILE_ID_INFO::default();
+    let mut owner = ptr::null_mut();
+    let mut group = ptr::null_mut();
+    let mut dacl = ptr::null_mut();
+    let mut descriptor = ptr::null_mut();
+    // SAFETY: The file stays open and all out parameters point to live local storage.
+    unsafe {
+        if GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            ptr::from_mut(&mut id).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let status = GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            &mut group,
+            &mut dacl,
+            ptr::null_mut(),
+            &mut descriptor,
+        );
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+    }
+    struct Guard(*mut std::ffi::c_void);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            // SAFETY: GetSecurityInfo transferred this single allocation to the guard.
+            unsafe {
+                LocalFree(self.0);
+            }
+        }
+    }
+    let _guard = Guard(descriptor);
+    let mut control = 0;
+    let mut revision = 0;
+    let mut aces = Vec::new();
+    // SAFETY: Windows returned a valid descriptor. All SIDs and ACEs are copied
+    // while the descriptor is live, including opaque ACE types in their original order.
+    unsafe {
+        if GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if !dacl.is_null() {
+            for index in 0..(*dacl).AceCount {
+                let mut entry = ptr::null_mut();
+                if GetAce(dacl, index.into(), &mut entry) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let len = (*entry.cast::<ACE_HEADER>()).AceSize;
+                aces.push(slice::from_raw_parts(entry.cast::<u8>(), len.into()).to_vec());
+            }
+        }
+        let copy_sid = |sid: PSID| {
+            if sid.is_null() {
+                Vec::new()
+            } else {
+                slice::from_raw_parts(sid.cast::<u8>(), GetLengthSid(sid) as usize).to_vec()
+            }
+        };
+        Ok(Object {
+            identity: (id.VolumeSerialNumber, id.FileId.Identifier),
+            owner: copy_sid(owner),
+            group: copy_sid(group),
+            control,
+            null_dacl: dacl.is_null(),
+            aces,
+            reparse: false,
+            content: None,
+        })
+    }
+}
+
+#[test]
+fn workspace_detects_junction_without_following_it() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let outside = tempfile::tempdir()?;
+    let sentinel = outside.path().join("sentinel");
+    fs::write(&sentinel, b"untouched")?;
+    let link = root.path().join("junction");
+    let result = std::process::Command::new("pwsh.exe")
+        .env("TEST_LINK",&link)
+        .env("TEST_DEST",outside.path())
+        .args(["-NoProfile","-NonInteractive","-Command",
+            "$ErrorActionPreference='Stop'; New-Item -Type Junction -Path $env:TEST_LINK -Target $env:TEST_DEST | Out-Null"])
+        .output()?;
+    assert!(result.status.success(), "junction fixture failed");
+    let observed = snapshot(root.path())?;
+    assert!(observed[Path::new("junction")].reparse);
+    assert_eq!(observed.len(), 2);
+    fs::remove_dir(&link)?;
+    assert_eq!(fs::read(sentinel)?, b"untouched");
+    Ok(())
+}
+
+#[test]
+fn workspace_detects_flag_only_change() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let before = snapshot(root.path())?;
+    let mut flag_only = before.clone();
+    flag_only.get_mut(Path::new("")).unwrap().control ^= 0x0400;
+    assert!(!compare(&before, &flag_only).is_empty());
+    assert!(compare(&before, &snapshot(root.path())?).is_empty());
+    Ok(())
+}
+
+#[test]
+fn workspace_detects_inherited_deny() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir(root.path().join(".git"))?;
+    std::fs::write(root.path().join(".git/own"), b"known")?;
+    let before = snapshot(root.path())?;
+    let mut child_deny = before.clone();
+    child_deny
+        .get_mut(Path::new(".git/own"))
+        .unwrap()
+        .aces
+        .push(vec![1, 0x10, 4, 0]);
+    assert!(!compare(&before, &child_deny).is_empty());
+    Ok(())
+}
