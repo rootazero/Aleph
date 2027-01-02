@@ -1,6 +1,6 @@
 # Windows 原生沙箱私有工作区与延迟写回 Implementation Plan
 
-> **2027-01-02 进度**　任务 1–3 已完成一轮独立实验，仍未通过生产验收。逐文件写回缺少完整的断电和并发保证，低完整性目标未能在普通副本中创建预期文件，作业清空与映射清理尚无联合成功证明。任务 4–7 暂停。当前生产行为见 [Windows 分阶段复跑](../../reference/SANDBOX.md#windows-分阶段复跑)。
+> **2027-01-02 进度**　任务 1–3 已补测，仍未通过生产验收。固定直接父目录可阻止本机所测改名，未证明完整父链及断电保证。单独标记私有根和可编辑文件后，低完整性目标可以新建和编辑文件，原件拒读及跨任务隔离仍待验证。临时 Provider 已联合观测作业归零和映射清理，缺少真实 Core 认证回执。任务 4–7 暂停。当前生产行为见 [Windows 分阶段复跑](../../reference/SANDBOX.md#windows-分阶段复跑)。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
