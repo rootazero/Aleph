@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use aleph_sandbox_provider_ipc::linux_preflight::{ModeRequirements, GIT_PROGRAM};
 use async_trait::async_trait;
 use tokio::process::Command;
 use tracing::{debug, warn};
@@ -109,6 +110,17 @@ impl BubblewrapDriver {
     pub fn with_test_sandbox_init(mut self, path: PathBuf) -> Self {
         self.test_sandbox_init = Some(path);
         self
+    }
+
+    fn mode_requirements(&self) -> ModeRequirements {
+        ModeRequirements {
+            no_new_privs: self.options.no_new_privs,
+            include_platform_defaults: self.options.include_platform_defaults,
+            deny_read_globs_empty: self.deny_read_globs.is_empty(),
+            cgroup_enabled: self.options.cgroup_enabled,
+            cpu_quota_percent: self.options.cpu_quota_percent,
+            max_pids: self.options.max_pids,
+        }
     }
 
     fn check_wsl(&self) {
@@ -605,15 +617,7 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
     }
 
     fn git_object_type_preflight(&self) -> bool {
-        use aleph_sandbox_provider_ipc::linux_preflight::{
-            check_immutable_system_executable, BWRAP,
-        };
-        self.options.no_new_privs
-            && self.options.include_platform_defaults
-            && self.deny_read_globs.is_empty()
-            && aleph_sandbox_provider_ipc::linux_preflight::landlock_available()
-            && check_immutable_system_executable(BWRAP).is_ok()
-            && check_immutable_system_executable(GIT_PROGRAM).is_ok()
+        self.mode_requirements().git_available()
     }
 
     fn spawn_git_object_type(
@@ -968,8 +972,6 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
 }
 
 mod jsonl;
-
-const GIT_PROGRAM: &str = "/usr/bin/git";
 
 fn open_running_sandbox_init() -> std::io::Result<std::fs::File> {
     std::fs::File::open("/proc/self/exe")

@@ -325,9 +325,25 @@ impl PluginsConfig {
     /// parses as "no preferences", i.e. it silently re-enables everything the
     /// operator disabled.
     pub async fn save(&self, path: &Path) -> crate::error::Result<()> {
+        self.persist_preferences(path).await?;
+        crate::sandbox::community::CommunityRegistry::reconcile_plugins(path, Some(self)).map_err(
+            |error| {
+                crate::error::AlephError::config(format!(
+                    "Plugin preferences were saved, but sandbox reconciliation failed: {error}"
+                ))
+            },
+        )
+    }
+
+    /// After this succeeds the manager must publish the new preferences even
+    /// if the separate sandbox registry cannot be updated.
+    pub(super) async fn persist_preferences(&self, path: &Path) -> crate::error::Result<()> {
         let content = toml::to_string_pretty(self).map_err(|e| {
             crate::error::AlephError::config(format!("serialize plugins.toml: {e}"))
         })?;
+        crate::sandbox::community::CommunityRegistry::reconcile_plugins(path, None).map_err(
+            |error| crate::error::AlephError::config(format!("sandbox plugin state: {error}")),
+        )?;
         crate::utils::atomic_write::atomic_write_file(path, &content).await
     }
 
@@ -587,6 +603,14 @@ impl PluginsConfig {
 /// plugin, and wiping its history reports a long-serving plugin as brand new).
 pub async fn forget_plugin_sidecars(plugin_id: &str) {
     crate::tools::usage::forget_plugin(plugin_id);
+    let directory = crate::extension::default_plugins_dir().join(plugin_id);
+    if !directory.exists() {
+        if let Err(error) =
+            crate::sandbox::community::CommunityRegistry::uninstall_plugin(&directory)
+        {
+            tracing::warn!(plugin_id, %error, "Failed to withdraw sandbox plugin");
+        }
+    }
 
     // At most one manager exists per process, so exactly one writer touches
     // `plugins.toml`: the manager when it is up (it also owns the in-memory

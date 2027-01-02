@@ -3,6 +3,7 @@
 //! Provides async approval flow with timeout and event broadcasting.
 
 use crate::gateway::i18n::Locale;
+use crate::sandbox::exec_approval::budget::{self, ReplyTime};
 use crate::sync_primitives::{Arc, RwLock};
 use std::collections::HashMap;
 use std::future::Future;
@@ -208,21 +209,11 @@ impl ExecApprovalRecord {
         }
     }
 
-    /// Check if expired. `expires_at_ms == 0` is the NO-EXPIRY sentinel
-    /// (ruled 2026-08-28: an attended approval notifies and waits forever —
-    /// see [`approval_timeout_for_current_turn`]); such a record never
-    /// expires, and `list_pending`/`cleanup_expired` retire it only when its
-    /// waiter is gone (`PendingEntry::is_live`).
-    ///
-    /// [`approval_timeout_for_current_turn`]:
-    /// crate::approval::approval_timeout_for_current_turn
+    /// Standalone records and independent operator-once registrations keep
+    /// their wire expiry. The latter also check the caller deadline on use.
     #[must_use]
     pub(crate) fn is_expired(&self) -> bool {
-        if self.expires_at_ms == 0 {
-            return false;
-        }
-        let now = now_ms_or_warn();
-        now > self.expires_at_ms
+        self.expires_at_ms != 0 && now_ms_or_warn() >= self.expires_at_ms
     }
 }
 
@@ -241,14 +232,15 @@ pub struct ResolvedDecision {
 /// A refused duplicate has no token and can never clean up a pending entry.
 pub struct RegisteredApprovalReceiver {
     receiver: oneshot::Receiver<Option<ApprovalDecisionType>>,
-    generation: Option<Arc<()>>,
+    generation: Option<Arc<ReplyTime>>,
     cleanup: Option<PendingRegistration>,
+    deadline: Option<tokio::time::Instant>,
 }
 
 struct PendingRegistration {
     pending: Arc<RwLock<HashMap<String, PendingEntry>>>,
     id: String,
-    generation: Arc<()>,
+    generation: Arc<ReplyTime>,
     armed: bool,
 }
 
@@ -279,23 +271,27 @@ impl RegisteredApprovalReceiver {
     }
 }
 
+impl RegisteredApprovalReceiver {
+    pub(crate) fn reply_timing(&self) -> Option<(Arc<ReplyTime>, Option<tokio::time::Instant>)> {
+        Some((self.generation.clone()?, self.deadline))
+    }
+}
+
 impl Future for RegisteredApprovalReceiver {
     type Output = Result<Option<ApprovalDecisionType>, oneshot::error::RecvError>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         match Pin::new(&mut this.receiver).poll(cx) {
-            Poll::Ready(result) => {
-                // Normal completion is removed by `await_registered`, which
-                // must harvest the resolver's denial reason first. Cancellation
-                // remains armed so dropping the wait retires this registration.
-                if let Some(cleanup) = this.cleanup.as_mut() {
-                    cleanup.armed = false;
+            Poll::Pending => {
+                // Publication commits before the wake-up. At the command
+                // deadline the receiver may get just this one final poll.
+                match this.generation.as_ref().and_then(|stamp| stamp.get()) {
+                    Some((_, decision)) => Poll::Ready(Ok(*decision)),
+                    None => Poll::Pending,
                 }
-                this.cleanup = None;
-                Poll::Ready(result)
             }
-            Poll::Pending => Poll::Pending,
+            ready => ready,
         }
     }
 }
@@ -304,13 +300,16 @@ impl Future for RegisteredApprovalReceiver {
 struct PendingEntry {
     record: ExecApprovalRecord,
     sender: Option<oneshot::Sender<Option<ApprovalDecisionType>>>,
+    /// Preserve insertion order even when the Tokio clock is paused.
     created_at: Instant,
+    delivery_deadline: Option<tokio::time::Instant>,
+    deadline: Option<tokio::time::Instant>,
     /// Independent operator approvals reject unoffered decisions instead of
     /// downgrading them. Ordinary approvals retain their scope-clamping rule.
     operator_once: bool,
     /// Allocation identity captured under the registration lock. An old guard
     /// cannot own a later registration just because it reused the same id.
-    generation: Arc<()>,
+    generation: Arc<ReplyTime>,
 }
 
 /// Exact-registration cleanup for the independent operator approval only.
@@ -319,7 +318,7 @@ struct PendingEntry {
 pub(crate) struct OperatorApprovalRegistration<'a> {
     manager: &'a ExecApprovalManager,
     id: String,
-    generation: Arc<()>,
+    generation: Arc<ReplyTime>,
 }
 
 impl OperatorApprovalRegistration<'_> {
@@ -360,6 +359,13 @@ impl Drop for OperatorApprovalRegistration<'_> {
 }
 
 impl PendingEntry {
+    fn complete(&mut self, decision: Option<ApprovalDecisionType>) {
+        if let Some(sender) = self.sender.take() {
+            let _ = self.generation.set((tokio::time::Instant::now(), decision));
+            let _ = sender.send(decision);
+        }
+    }
+
     /// Shared boundary for owner text replies, originator metadata and channel
     /// callbacks. The internal independent flag and legacy wire flag both count.
     fn is_operator_only(&self) -> bool {
@@ -368,6 +374,16 @@ impl PendingEntry {
 
     fn accepts_decision(&self, decision: ApprovalDecisionType) -> bool {
         !self.operator_once || self.record.allowed_decisions.contains(&decision)
+    }
+
+    fn is_expired(&self, now: tokio::time::Instant) -> bool {
+        if self.operator_once {
+            return self.record.is_expired();
+        }
+        self.deadline.is_some_and(|deadline| now >= deadline)
+            || self
+                .delivery_deadline
+                .is_some_and(|deadline| now >= deadline)
     }
 
     /// Whether a waiter is still parked on this entry.
@@ -380,27 +396,17 @@ impl PendingEntry {
     /// win `resolve_for_session`'s FIFO, absorbing the user's `/approve` while
     /// the real card silently times out. Mirrors
     /// [`crate::clarification::session::PendingEntry::is_live`].
-    ///
-    /// Expiry is read off `record` (one wall clock), not `created_at`.
     fn is_live(&self) -> bool {
-        !self.record.is_expired() && self.sender.as_ref().is_some_and(|s| !s.is_closed())
+        !self.is_expired(tokio::time::Instant::now())
+            && self.sender.as_ref().is_some_and(|s| !s.is_closed())
     }
 }
 
-/// How many milliseconds remain on `entry`'s deadline, floored at 0.
-///
-/// Three readers (`get_pending`, `list_pending`, the expiry sweep) compute
-/// this from the same two fields; the helper is the one place the wall-clock
-/// vs `created_at` relationship is named.
-fn remaining_ms(entry: &PendingEntry, now: Instant) -> u64 {
-    let elapsed = now.duration_since(entry.created_at);
-    let timeout_ms = entry
-        .record
-        .expires_at_ms
-        .saturating_sub(entry.record.created_at_ms);
-    Duration::from_millis(timeout_ms)
-        .saturating_sub(elapsed)
-        .as_millis() as u64
+/// Zero also represents the no-expiry sentinel on the wire.
+fn remaining_ms(entry: &PendingEntry, now: tokio::time::Instant) -> u64 {
+    entry.deadline.map_or(0, |deadline| {
+        deadline.saturating_duration_since(now).as_millis() as u64
+    })
 }
 
 /// Pending approval info for external access
@@ -584,7 +590,7 @@ impl ExecApprovalManager {
         &self,
         record: ExecApprovalRecord,
     ) -> (String, RegisteredApprovalReceiver, Option<Duration>) {
-        let (id, rx, timeout, _) = self.register_pending_inner(record, false);
+        let (id, rx, timeout, _) = self.register_pending_inner(record, false, None);
         (id, rx, timeout)
     }
 
@@ -606,7 +612,7 @@ impl ExecApprovalManager {
         record.operator_only = true;
         record.allowed_decisions = crate::exec::allowed_decisions::once_only();
         record.grant_key = None;
-        let (id, rx, timeout, generation) = self.register_pending_inner(record, true);
+        let (id, rx, timeout, generation) = self.register_pending_inner(record, true, None);
         let guard = OperatorApprovalRegistration {
             manager: self,
             id: id.clone(),
@@ -615,21 +621,58 @@ impl ExecApprovalManager {
         Some((id, rx, timeout, guard))
     }
 
+    pub(crate) fn register_delivery(
+        &self,
+        record: ExecApprovalRecord,
+    ) -> (String, RegisteredApprovalReceiver, Option<Duration>) {
+        let (id, rx, timeout, _) = self.register_pending_inner(record, false, budget::deadline());
+        (id, rx, timeout)
+    }
+
+    // Serialize a transport result against resolution. A failed send can only
+    // withdraw an unanswered generation. An accepted answer always wins.
+    pub(crate) fn finish_delivery(
+        &self,
+        id: &str,
+        generation: &Arc<ReplyTime>,
+        sent: bool,
+    ) -> bool {
+        let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
+        if generation.get().is_some() {
+            return true;
+        }
+        let Some(entry) = pending
+            .get_mut(id)
+            .filter(|e| Arc::ptr_eq(&e.generation, generation))
+        else {
+            return false;
+        };
+        if sent && entry.is_live() {
+            entry.delivery_deadline = None;
+            true
+        } else {
+            pending.remove(id);
+            false
+        }
+    }
+
     fn register_pending_inner(
         &self,
         record: ExecApprovalRecord,
         operator_once: bool,
+        delivery_deadline: Option<tokio::time::Instant>,
     ) -> (
         String,
         RegisteredApprovalReceiver,
         Option<Duration>,
-        Option<Arc<()>>,
+        Option<Arc<ReplyTime>>,
     ) {
         // Use remaining time from now, not the full original timeout window.
         // This prevents granting a full timeout if the wait begins long after
         // the record was created. `expires_at_ms == 0` is the no-expiry
         // sentinel: the caller waits indefinitely (notify + wait, ruled
         // 2026-08-28).
+        let registered = tokio::time::Instant::now();
         let now_ms = now_ms_or_warn();
         let timeout = if record.expires_at_ms == 0 {
             None
@@ -638,39 +681,49 @@ impl ExecApprovalManager {
             Some(Duration::from_millis(remaining_ms))
         };
 
+        // Lock acquisition and prompt delivery consume the same card lifetime.
+        let deadline = timeout.map(|t| registered.checked_add(t).unwrap_or(registered));
         let (tx, rx) = oneshot::channel();
         let id = record.id.clone();
 
         // Opportunistic sweep performed under the same write lock as insertion:
         // a waiter whose future was dropped (aborted agent run) never reaches
         // `await_registered`'s removal, so its entry would otherwise linger forever.
-        // Each new registration evicts anything already past its deadline in a single lock cycle.
+        // Sweep unanswered expired cards without discarding a queued reply.
         let generation = {
             let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
             Self::cleanup_expired_locked(&mut pending, &self.session_listings);
-            if pending.contains_key(&id) {
+            let duplicate = pending.contains_key(&id);
+            if duplicate || budget::expired() {
+                // Check under the same lock as insertion, after the sweep:
+                // a timed-out caller must never become visible to a resolver.
                 // Preserve the original waiter. A closed receiver is the
                 // existing API's non-decision failure signal, not a panic or
                 // a new approval capability. The operator API returns None.
-                warn!(id = %id, "Duplicate approval id rejected; existing entry retained");
+                if duplicate {
+                    warn!(id = %id, "Duplicate approval id rejected; existing entry retained");
+                }
                 return (
                     id,
                     RegisteredApprovalReceiver {
                         receiver: rx,
                         generation: None,
                         cleanup: None,
+                        deadline,
                     },
                     timeout,
                     None,
                 );
             }
-            let generation = Arc::new(());
+            let generation = Arc::new(ReplyTime::new());
             pending.insert(
                 id.clone(),
                 PendingEntry {
                     record,
                     sender: Some(tx),
                     created_at: Instant::now(),
+                    delivery_deadline,
+                    deadline,
                     operator_once,
                     generation: generation.clone(),
                 },
@@ -691,10 +744,28 @@ impl ExecApprovalManager {
                 receiver: rx,
                 generation: Some(generation.clone()),
                 cleanup,
+                deadline,
             },
             timeout,
             Some(generation),
         )
+    }
+
+    /// Only trusted Core surfaces call this after delivery. The generic
+    /// registration API cannot suspend a command on behalf of a requester.
+    pub(crate) async fn await_human_reply(
+        &self,
+        id: String,
+        rx: RegisteredApprovalReceiver,
+        timeout: Option<Duration>,
+    ) -> ResolvedDecision {
+        let generation = rx.generation.clone();
+        let deadline = rx.deadline;
+        let wait = self.await_registered(id, rx, timeout);
+        match generation {
+            Some(id) => budget::wait_for_reply(&id, deadline, wait).await,
+            None => wait.await,
+        }
     }
 
     /// Await a previously [`register_pending`](Self::register_pending)ed
@@ -712,11 +783,24 @@ impl ExecApprovalManager {
     ) -> ResolvedDecision {
         let generation = rx.generation.clone();
         // `None` = the no-expiry sentinel: wait indefinitely (notify + wait).
-        let result = match timeout {
-            Some(t) => tokio::time::timeout(t, rx).await,
+        let deadline = match (rx.deadline, timeout) {
+            (Some(end), Some(t)) => Some(
+                tokio::time::Instant::now()
+                    .checked_add(t)
+                    .unwrap_or(end)
+                    .min(end),
+            ),
+            (end, None) => end,
+            (None, Some(t)) => tokio::time::Instant::now().checked_add(t),
+        };
+        // Keep the receiver's cleanup guard alive until we can harvest the
+        // reason. A directly awaited receiver still cleans up on drop.
+        let mut rx = rx;
+        let mut cleanup = rx.cleanup.take();
+        let result = match deadline {
+            Some(end) => tokio::time::timeout_at(end, rx).await,
             None => Ok(rx.await),
         };
-
         // Remove from pending, harvesting the record the resolver annotated.
         let deny_reason = {
             let mut pending = self.pending.write().unwrap_or_else(|e| e.into_inner());
@@ -726,6 +810,9 @@ impl ExecApprovalManager {
                     .is_some_and(|entry| Arc::ptr_eq(&entry.generation, generation))
             });
             if owned {
+                if let Some(cleanup) = cleanup.as_mut() {
+                    cleanup.armed = false;
+                }
                 pending.remove(&id).and_then(|e| e.record.deny_reason)
             } else {
                 None
@@ -1024,9 +1111,7 @@ impl ExecApprovalManager {
 
         // Callers proved the receiver is still open under this same lock
         // (`is_live`), so the send delivers — no silent drop to a zombie.
-        if let Some(sender) = entry.sender.take() {
-            let _ = sender.send(Some(decision));
-        }
+        entry.complete(Some(decision));
     }
 
     /// Cascade a **session-wide answer** — a standing grant or a refusal — to
@@ -1398,7 +1483,7 @@ impl ExecApprovalManager {
             .filter(|entry| entry.is_live())
             .map(|entry| PendingApproval {
                 record: entry.record.clone(),
-                remaining_ms: remaining_ms(entry, Instant::now()),
+                remaining_ms: remaining_ms(entry, tokio::time::Instant::now()),
             })
     }
 
@@ -1415,7 +1500,7 @@ impl ExecApprovalManager {
     #[must_use]
     pub fn list_pending(&self) -> Vec<PendingApproval> {
         let pending = self.pending.read().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
+        let now = tokio::time::Instant::now();
 
         let mut out: Vec<PendingApproval> = pending
             .values()
@@ -1465,9 +1550,7 @@ impl ExecApprovalManager {
         // "no decision" — semantically the same path a sweep would take,
         // with the cascade and the decision stamp suppressed.
         let mut entry = pending.remove(id).expect("just checked live");
-        if let Some(sender) = entry.sender.take() {
-            let _ = sender.send(None);
-        }
+        entry.complete(None);
         true
     }
 
@@ -1475,30 +1558,20 @@ impl ExecApprovalManager {
         pending: &mut HashMap<String, PendingEntry>,
         session_listings: &RwLock<HashMap<String, Vec<String>>>,
     ) {
-        let now = Instant::now();
+        let now = tokio::time::Instant::now();
 
         pending.retain(|id, entry| {
-            // No-expiry entries (attended approvals, notify + wait) are never
-            // time-swept; their one retirement is a dead waiter — an aborted
-            // run drops its receiver, and a card nobody waits on can never be
-            // answered usefully.
-            if entry.record.expires_at_ms == 0 {
+            if entry.deadline.is_none() && entry.delivery_deadline.is_none() {
                 return entry.sender.as_ref().is_some_and(|s| !s.is_closed());
             }
-            let elapsed = now.duration_since(entry.created_at);
-            let timeout_ms = entry
-                .record
-                .expires_at_ms
-                .saturating_sub(entry.record.created_at_ms);
-
-            let expired = elapsed > Duration::from_millis(timeout_ms) || entry.record.is_expired();
-            let dead_waiter = entry.sender.as_ref().is_some_and(|s| s.is_closed());
-
-            if expired || dead_waiter {
+            // A timely response owns its reason until the waiter consumes
+            // it or drops its registration, even if delivery ran long.
+            let Some(sender) = entry.sender.as_ref() else {
+                return true;
+            };
+            if entry.is_expired(now) || sender.is_closed() {
                 // Send None to waiter
-                if let Some(sender) = entry.sender.take() {
-                    let _ = sender.send(None);
-                }
+                entry.complete(None);
                 debug!(id = %id, "Cleaned up expired approval");
                 false
             } else {
@@ -1528,9 +1601,190 @@ mod tests {
     use crate::exec::analysis::CommandAnalysis;
     use crate::exec::decision::ApprovalRequest;
 
+    // Operator cards expire by their wire timestamp, independently of Tokio timers.
+    fn expire_operator_card(manager: &ExecApprovalManager, id: &str) {
+        let mut pending = manager.pending.write().unwrap();
+        let entry = pending.get_mut(id).unwrap();
+        assert!(entry.operator_once);
+        entry.record.expires_at_ms = 1;
+    }
+
     fn cleanup_expired(manager: &ExecApprovalManager) {
         let mut pending = manager.pending.write().unwrap_or_else(|e| e.into_inner());
         ExecApprovalManager::cleanup_expired_locked(&mut pending, &manager.session_listings);
+    }
+
+    #[tokio::test]
+    async fn committed_decision_is_readable_before_the_resolver_wakes_the_receiver() {
+        let manager = ExecApprovalManager::new();
+        let (id, mut rx, _) = manager.register_delivery(manager.create(&mock_request(), 10_000));
+        let (stamp, _) = rx.reply_timing().unwrap();
+        // Freeze completion after the commit but before the channel wake-up.
+        let denial = Some(ApprovalDecisionType::Deny);
+        stamp.set((tokio::time::Instant::now(), denial)).unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(matches!(Pin::new(&mut rx).poll(&mut cx), Poll::Ready(Ok(d)) if d == denial));
+        drop(rx);
+        assert!(manager.get_pending(&id).is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_delivery_cannot_discard_an_answer_or_accept_a_late_one() {
+        let manager = ExecApprovalManager::new();
+        for early in [true, false] {
+            let (id, rx, timeout) =
+                manager.register_delivery(manager.create(&mock_request(), 10_000));
+            let (generation, _) = rx.reply_timing().unwrap();
+            if early {
+                assert!(manager.resolve_with_reason(
+                    &id,
+                    ApprovalDecisionType::Deny,
+                    None,
+                    Some("declined".into())
+                ));
+            }
+            assert_eq!(manager.finish_delivery(&id, &generation, false), early);
+            assert!(!manager.resolve(&id, ApprovalDecisionType::AllowOnce, None));
+            let response = manager.await_registered(id, rx, timeout).await;
+            assert_eq!(
+                response.decision,
+                early.then_some(ApprovalDecisionType::Deny)
+            );
+            assert_eq!(response.deny_reason.as_deref(), early.then_some("declined"));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn approval_budget_only_delivered_requests_can_outlive_the_command_deadline() {
+        let manager = ExecApprovalManager::new();
+        for sent in [false, true] {
+            let start = tokio::time::Instant::now();
+            let elapsed = Duration::from_secs(1);
+            let mut call = std::pin::pin!(budget::measure(start, start + elapsed, async {
+                let (id, rx, timeout) =
+                    manager.register_delivery(manager.create(&mock_request(), 10_000));
+                let (generation, _) = rx.reply_timing().unwrap();
+                if sent {
+                    assert!(manager.finish_delivery(&id, &generation, true));
+                    manager.await_human_reply(id, rx, timeout).await.decision
+                } else {
+                    budget::during_delivery(&generation, manager.await_registered(id, rx, timeout))
+                        .await
+                        .decision
+                }
+            }));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(std::future::Future::poll(call.as_mut(), &mut cx).is_pending());
+            let id = manager.list_pending()[0].record.id.clone();
+            tokio::time::advance(elapsed).await;
+            assert_eq!(manager.resolve(&id, ApprovalDecisionType::Deny, None), sent);
+            if sent {
+                assert_eq!(call.await.unwrap().0, Some(ApprovalDecisionType::Deny));
+            } else {
+                assert_eq!(call.await.unwrap_err(), budget::Failure::Timeout(elapsed));
+            }
+            assert!(manager.list_pending().is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn approval_budget_slow_delivery_cannot_extend_a_finite_card() {
+        let manager = ExecApprovalManager::new();
+        for delivery in [2, 6] {
+            let (id, rx, timeout) =
+                manager.register_pending(manager.create(&mock_request(), 5_000));
+            let start = tokio::time::Instant::now();
+            tokio::time::advance(Duration::from_secs(delivery)).await;
+            let response = manager.await_human_reply(id.clone(), rx, timeout).await;
+            assert!(response.decision.is_none());
+            assert!(start.elapsed() <= Duration::from_millis(delivery.max(5) * 1000 + 2));
+            assert!(!manager.resolve(&id, ApprovalDecisionType::AllowOnce, None));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn approval_budget_rejects_replies_at_or_after_deadline_before_first_poll() {
+        let manager = ExecApprovalManager::new();
+        for late_by in [Duration::ZERO, Duration::from_secs(1)] {
+            let (id, rx, timeout) =
+                manager.register_pending(manager.create(&mock_request(), 5_000));
+            tokio::time::advance(timeout.unwrap() + late_by).await;
+            assert!(!manager.resolve(&id, ApprovalDecisionType::AllowOnce, None));
+            assert!(manager.get_pending(&id).is_none());
+            assert!(manager.list_pending().is_empty());
+            cleanup_expired(&manager);
+            assert!(!manager.pending.read().unwrap().contains_key(&id));
+            let response = manager.await_human_reply(id, rx, timeout).await;
+            assert_eq!(response.decision, None);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn approval_budget_sweep_preserves_timely_reply_until_consumed() {
+        let manager = ExecApprovalManager::new();
+        let (id, rx, timeout) = manager.register_pending(manager.create(&mock_request(), 5_000));
+        let remaining = Duration::from_millis(1);
+        tokio::time::advance(timeout.unwrap() - remaining).await;
+        assert_eq!(manager.get_pending(&id).unwrap().remaining_ms, 1);
+        assert!(manager.resolve_with_reason(
+            &id,
+            ApprovalDecisionType::Deny,
+            None,
+            Some("declined before expiry".to_string())
+        ));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        cleanup_expired(&manager);
+        assert!(manager.get_pending(&id).is_none());
+        let response = manager.await_human_reply(id.clone(), rx, timeout).await;
+        assert_eq!(response.decision, Some(ApprovalDecisionType::Deny));
+        assert_eq!(
+            response.deny_reason.as_deref(),
+            Some("declined before expiry")
+        );
+        assert!(!manager.pending.read().unwrap().contains_key(&id));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn approval_budget_sweep_retires_consumed_finite_receiver() {
+        let manager = ExecApprovalManager::new();
+        let (id, rx, timeout) = manager.register_pending(manager.create(&mock_request(), 5_000));
+        assert!(manager.resolve(&id, ApprovalDecisionType::AllowOnce, None));
+        assert_eq!(rx.await.unwrap(), Some(ApprovalDecisionType::AllowOnce));
+        tokio::time::advance(timeout.unwrap()).await;
+        cleanup_expired(&manager);
+        assert!(!manager.pending.read().unwrap().contains_key(&id));
+    }
+
+    #[tokio::test]
+    async fn approval_budget_expired_while_waiting_for_registry_is_never_inserted() {
+        let manager = ExecApprovalManager::new();
+        let record = manager.create(&mock_request(), 0);
+        let id = record.id.clone();
+        let (ready, locked) = std::sync::mpsc::channel();
+        let holder = manager.pending.clone();
+        let owner = std::thread::spawn(move || {
+            let _guard = holder.write().unwrap();
+            ready.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+        });
+        locked.recv().unwrap();
+        let start = tokio::time::Instant::now();
+        let mut attempted = false;
+        let result = budget::measure(start, start + Duration::from_millis(100), async {
+            let (_, rx, _) = manager.register_pending(record);
+            attempted = true;
+            assert!(rx.generation.is_none());
+            assert!(!manager.pending.read().unwrap().contains_key(&id));
+            assert!(!manager.resolve(&id, ApprovalDecisionType::AllowOnce, None));
+        })
+        .await;
+        owner.join().unwrap();
+        assert!(attempted);
+        assert!(matches!(result, Err(budget::Failure::Timeout(_))));
     }
 
     fn mock_request() -> ApprovalRequest {
@@ -1693,13 +1947,7 @@ mod tests {
                 if retirement == "retire" {
                     assert!(manager.retire_pending(&id));
                 } else {
-                    manager
-                        .pending
-                        .write()
-                        .unwrap()
-                        .get_mut(&id)
-                        .unwrap()
-                        .created_at = Instant::now() - Duration::from_secs(61);
+                    expire_operator_card(&manager, &id);
                     cleanup_expired(&manager);
                 }
                 assert!(!manager.pending.read().unwrap().contains_key(&id));
@@ -2019,14 +2267,8 @@ mod tests {
                     assert!(manager.resolve(&id, ApprovalDecisionType::AllowOnce, None));
                 }
                 "expired" => {
-                    manager
-                        .pending
-                        .write()
-                        .unwrap()
-                        .get_mut(&id)
-                        .unwrap()
-                        .record
-                        .expires_at_ms = 1;
+                    expire_operator_card(&manager, &id);
+                    assert!(manager.get_pending(&id).is_none());
                 }
                 _ => {}
             }

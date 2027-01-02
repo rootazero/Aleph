@@ -78,6 +78,7 @@ pub enum Language {
     /// Python (uses python3)
     Python,
     /// JavaScript (uses node)
+    #[serde(alias = "javascript")]
     JavaScript,
     /// Shell script (uses bash)
     Shell,
@@ -290,7 +291,47 @@ pub struct CodeExecTool {
     sandbox: Option<Arc<dyn Sandbox>>,
 }
 
+impl crate::sandbox::ForegroundCommand<'_> {
+    pub(crate) fn into_native(self) -> SandboxCommand {
+        let mut command = self.command;
+        let env = &mut command.env;
+        let session_id = &command.session_id;
+        for name in self.pass_env {
+            if name == "PATH" {
+                if let Ok(enhanced) = crate::runtimes::ledger::build_enhanced_path() {
+                    env.insert("PATH".to_string(), enhanced);
+                    continue;
+                }
+            }
+            if let Ok(value) = std::env::var(name) {
+                env.insert(name.clone(), value);
+            }
+        }
+
+        // Inject Aleph session context into the child environment so any
+        // shell / python / node script the model spawns can self-identify.
+        // `ALEPH_SESSION_ID` mirrors the per-session workspace key the
+        // sandbox already targets — same value, surfaced for the script.
+        // `ALEPH_TOOL_NAME` lets a script detect that it is running under
+        // Aleph (vs. a plain interactive shell) and opt into defensive
+        // paths (e.g. `[[ -n "$ALEPH_SESSION_ID" ]] && rm -rf build/`).
+        // Both are sourced from task-locals already on this stack, so there
+        // is no extra IPC cost; values are stable for the call.
+        env.insert(
+            "ALEPH_SESSION_ID".to_string(),
+            serde_json::to_string(&session_id).unwrap_or_else(|_| format!("{session_id:?}")),
+        );
+        env.insert("ALEPH_TOOL_NAME".to_string(), command.tool_name.clone());
+        command
+    }
+}
+
 impl CodeExecTool {
+    pub(super) fn check_native_mode(&self, mode: &'static str) -> Option<CodeExecOutput> {
+        let error = self.sandbox.as_ref()?.check_native_mode(mode).err()?;
+        Some(sandbox_result_to_output(Err(error), "shell".into(), 0))
+    }
+
     pub(super) async fn open_automation_log(
         &self,
         path: std::path::PathBuf,
@@ -458,37 +499,6 @@ out.
 
         let cwd = validate_working_dir(args.working_dir.as_deref());
 
-        let mut env = HashMap::new();
-        for name in &self.pass_env {
-            if name == "PATH" {
-                if let Ok(enhanced) = crate::runtimes::ledger::build_enhanced_path() {
-                    env.insert("PATH".to_string(), enhanced);
-                    continue;
-                }
-            }
-            if let Ok(value) = std::env::var(name) {
-                env.insert(name.clone(), value);
-            }
-        }
-
-        // Inject Aleph session context into the child environment so any
-        // shell / python / node script the model spawns can self-identify.
-        // `ALEPH_SESSION_ID` mirrors the per-session workspace key the
-        // sandbox already targets — same value, surfaced for the script.
-        // `ALEPH_TOOL_NAME` lets a script detect that it is running under
-        // Aleph (vs. a plain interactive shell) and opt into defensive
-        // paths (e.g. `[[ -n "$ALEPH_SESSION_ID" ]] && rm -rf build/`).
-        // Both are sourced from task-locals already on this stack, so there
-        // is no extra IPC cost; values are stable for the call.
-        env.insert(
-            "ALEPH_SESSION_ID".to_string(),
-            serde_json::to_string(&session_id).unwrap_or_else(|_| format!("{session_id:?}")),
-        );
-        // One derivation, two readers. The child script reads it out of its
-        // environment to self-identify; the sandbox admission hooks read it off
-        // `SandboxCommand::tool_name` to bucket and audit. Computing it twice
-        // would be two answers to "which tool is this", and the pair is already
-        // pinned by `bash_child_env_carries_aleph_session_and_tool_name`.
         let tool_name = if automation.is_some() {
             "automation"
         } else {
@@ -499,14 +509,13 @@ out.
             }
         }
         .to_string();
-        env.insert("ALEPH_TOOL_NAME".to_string(), tool_name.clone());
 
         let cmd = SandboxCommand {
             session_id,
             tool_name,
             program: invocation.program,
             args: invocation.args,
-            env,
+            env: HashMap::new(),
             stdin: invocation.stdin,
             cwd,
             capabilities: args.as_capabilities(),
@@ -520,10 +529,22 @@ out.
         // byte-identical to its pre-justification form. Setting it innermost
         // (right around `execute`) means the background path inherits it too,
         // since `spawn_background` re-enters this method inside its task.
+        let request = crate::sandbox::ForegroundCommand {
+            command: cmd,
+            mode: match args.language {
+                Language::Shell => aleph_slot_api::sandbox::Mode::Bash,
+                _ => aleph_slot_api::sandbox::Mode::CodeExec,
+            },
+            pass_env: &self.pass_env,
+        };
         let launch = async {
             match lifecycle {
-                Some(control) => sandbox.execute_controlled(cmd, control).await,
-                None => sandbox.execute(cmd).await,
+                Some(control) => sandbox
+                    .execute_controlled(request.into_native(), control)
+                    .await
+                    .into(),
+                None if automation.is_some() => sandbox.execute(request.into_native()).await.into(),
+                None => sandbox.execute_foreground(request).await,
             }
         };
         let result = match args
@@ -539,11 +560,9 @@ out.
             }
             None => launch.await,
         };
-        Ok(sandbox_result_to_output(
-            result,
-            language_label,
-            timeout_secs,
-        ))
+        let mut output = sandbox_result_to_output(result.output, language_label, timeout_secs);
+        output.advisory = merge_advisory(output.advisory.take(), result.report);
+        Ok(output)
     }
 }
 
@@ -888,6 +907,19 @@ fn drain_advisory(incomplete: bool) -> Option<String> {
     })
 }
 
+fn sandbox_error_advisory(error: &SandboxError) -> Option<String> {
+    let note = match error {
+        SandboxError::BackendUnavailable { .. } => {
+            "sandbox.backend_unavailable: The sandbox backend is unavailable."
+        }
+        SandboxError::UnsupportedPolicy { .. } => {
+            "sandbox.unsupported_policy: The sandbox backend cannot enforce the requested policy."
+        }
+        _ => return None,
+    };
+    Some(note.to_owned())
+}
+
 pub(crate) fn sandbox_result_to_output(
     result: std::result::Result<SandboxOutput, SandboxError>,
     language: String,
@@ -1016,7 +1048,7 @@ pub(crate) fn sandbox_result_to_output(
             truncated: None,
             stdout_truncated_bytes: 0,
             stderr_truncated_bytes: 0,
-            advisory: None,
+            advisory: sandbox_error_advisory(&err),
         },
     }
 }
@@ -1068,7 +1100,7 @@ impl AlephTool for CodeExecTool {
 /// things, and the field carrying only one of them is a silent loss.
 /// Production order — the note about this result first, the session-history
 /// note second.
-fn merge_advisory(first: Option<String>, second: Option<String>) -> Option<String> {
+pub(super) fn merge_advisory(first: Option<String>, second: Option<String>) -> Option<String> {
     match (first, second) {
         (Some(first), Some(second)) => Some(format!("{first}\n{second}")),
         (first, second) => first.or(second),
@@ -2169,6 +2201,85 @@ mod tests {
         SandboxDenialHint {
             platform: "macos/seatbelt".to_string(),
             signature: "operation not permitted".to_string(),
+        }
+    }
+
+    #[test]
+    fn sandbox_advisory_only_for_typed_failures() {
+        let map = |result| sandbox_result_to_output(result, "python".into(), 5);
+        let text = "sandbox.backend_unavailable sandbox.unsupported_policy /private/test";
+        let backend = map(Err(SandboxError::BackendUnavailable {
+            platform: "macos",
+            reason: text.into(),
+        }));
+        let policy = map(Err(SandboxError::UnsupportedPolicy {
+            platform: "macos",
+            feature: "private-feature".into(),
+            reason: text.into(),
+        }));
+        for out in [&backend, &policy] {
+            assert!(!out.success);
+            assert_eq!(out.exit_code, -1);
+            assert!(out.stderr.starts_with("Sandbox error: "));
+            assert!(out.stderr.ends_with(text));
+            let note = out.advisory.as_deref().unwrap_or_default();
+            assert!(!note.contains("/private/test"));
+            assert!(!note.contains("private-feature"));
+        }
+        assert!(backend
+            .advisory
+            .unwrap()
+            .starts_with("sandbox.backend_unavailable"));
+        assert!(policy
+            .advisory
+            .unwrap()
+            .starts_with("sandbox.unsupported_policy"));
+
+        let exited = map(Ok(SandboxOutput {
+            exit_code: Some(17),
+            stdout: b"kept".to_vec(),
+            stderr: text.as_bytes().to_vec(),
+            truncated: true,
+            stdout_truncated_bytes: 42,
+            stderr_truncated_bytes: 7,
+            denial_hint: Some(seatbelt_hint()),
+            ..Default::default()
+        }));
+        assert_eq!(exited.exit_code, 17);
+        assert_eq!(exited.stdout, "kept");
+        assert_eq!(exited.stderr, text);
+        assert_eq!(exited.truncated, Some(true));
+        assert_eq!(exited.stdout_truncated_bytes, 42);
+        assert_eq!(exited.stderr_truncated_bytes, 7);
+        assert!(exited
+            .advisory
+            .as_deref()
+            .unwrap()
+            .contains("macos/seatbelt"));
+        let other = map(Err(SandboxError::Other(text.into())));
+        assert_eq!(other.exit_code, -1);
+        assert_eq!(other.stderr, format!("Sandbox error: {text}"));
+        let denied = map(Err(SandboxError::CapabilityDenied {
+            reason: text.into(),
+        }));
+        assert_eq!(denied.exit_code, -1);
+        assert_eq!(denied.stderr, format!("Capability denied: {text}"));
+        let timeout = map(Err(SandboxError::Timeout {
+            elapsed_ms: 5000,
+            partial_stdout: b"partial".to_vec(),
+            partial_stderr: text.as_bytes().to_vec(),
+            drain_incomplete: false,
+        }));
+        assert_eq!(timeout.exit_code, 124);
+        assert_eq!(timeout.duration_ms, 5000);
+        assert_eq!(timeout.stdout, "partial");
+        assert!(timeout.stderr.ends_with(text));
+        for out in [exited, other, denied, timeout] {
+            assert!(!out.success);
+            let note = out.advisory.as_deref().unwrap_or_default();
+            let has_trusted_code = note.contains("sandbox.backend_unavailable")
+                || note.contains("sandbox.unsupported_policy");
+            assert!(!has_trusted_code);
         }
     }
 

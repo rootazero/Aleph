@@ -87,13 +87,14 @@ impl ApprovalGate {
     ///
     /// [`TurnContext`]: crate::tools::turn_context::TurnContext
     pub async fn request_approval_for_action(&self, action: &ApprovalAction) -> ApprovalResponse {
-        self.request_approval_at(action, None).await
+        self.request_approval_at(action, None, |_| async {}).await
     }
 
-    pub(crate) async fn request_approval_at(
+    pub(crate) async fn request_approval_at<F: std::future::Future<Output = ()> + Send>(
         &self,
         action: &ApprovalAction,
         publication: Option<&dyn ApprovalPublication>,
+        on_decision: impl FnOnce(ApprovalOutcome) -> F + Send,
     ) -> ApprovalResponse {
         if crate::tools::turn_context::current_turn_context().is_some_and(|t| t.unattended) {
             tracing::warn!(
@@ -112,7 +113,7 @@ impl ApprovalGate {
             .clone();
         // A parked call can lose its source before the requester is polled.
         use crate::sandbox::context::with_shell_submission;
-        if with_shell_submission(|| ()).is_none() {
+        if with_shell_submission(|| ()).is_none() || super::budget::expired() {
             return ApprovalOutcome::Unavailable.into();
         }
         let response = match requester {
@@ -132,7 +133,14 @@ impl ApprovalGate {
         let Some(response) = with_shell_submission(|| response) else {
             return ApprovalOutcome::Unavailable.into();
         };
-        record_gate_decision(action, &response).await;
+        // The first poll commits the decision and starts any breaker purge
+        // before the signed audit can block. Both remain on the command clock.
+        if response.outcome.is_approved() || response.outcome == ApprovalOutcome::Denied {
+            tokio::join!(biased;
+                on_decision(response.outcome),
+                record_gate_decision(action, &response),
+            );
+        }
         response
     }
 }

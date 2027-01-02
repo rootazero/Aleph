@@ -604,94 +604,145 @@ def baseline(args):
     return 0 if evidence["status"] == "complete" else 1
 
 
-async def capture_policy(server, evidence, *, gateway_only=False):
+async def capture_policy(server, evidence, *, gateway_only=False, journal=None, startup_order=None):
     from types import SimpleNamespace
     from gateway_shell_interaction import (GatewayProbeError, GitDialogueModel, check_unbound_shell, connect_socket,
                                            paired, start_gateway)
     from nsh_desktop_ipc_smoke import desktop_network_listeners, shell_policy_desktop
     from nsh_panel_gateway import (SHELL_ORIGINS, SHELL_TIERS, check_live_ingress,
                                    check_shell_policy, shell_policy_config, shell_policy_turn)
+    from policy_evidence import PolicyScope
 
     rows, listeners = evidence["turns"], evidence["desktop_tcp_samples"]
-    for deny in (*SHELL_ORIGINS, "global", "agent"):
-        async with AsyncExitStack() as stack:
-            clients = {}
-            for origin in (('gateway_panel',) if gateway_only else SHELL_ORIGINS):
-                root = Path(stack.enter_context(fixture_directory(prefix="shell-policy-"))).resolve()
-                model = GitDialogueModel()
-                fixture = await stack.enter_async_context(await asyncio.start_server(model.handle, HOST, 0))
-                port = socket_port()
-                config, env = configure(root, port, fixture.sockets[0].getsockname()[1])
-                with config.open("a", encoding="utf-8") as file:
-                    file.write(shell_policy_config(deny))
-                if origin == "desktop_ipc":
-                    rpc, child = stack.enter_context(shell_policy_desktop(
-                        server, root, config, env, expected=evidence["build"]["server_sha256"]))
+    origins = ('gateway_panel',) if gateway_only else SHELL_ORIGINS
+    order = origins if startup_order is None else tuple(startup_order)
+    if sorted(order) != sorted(origins):
+        raise ValueError('invalid_startup_order')
+    run = journal or PolicyScope(None)
 
-                    async def call(method, params):
-                        return await asyncio.to_thread(rpc, method, params)
-                else:
-                    operator, _ = await stack.enter_async_context(start_gateway(server, root, config, port, env))
-                    panel = Gateway(await stack.enter_async_context(await connect_socket(port)))
-                    enrollment = await operator.result("gateway.ticket.create")
-                    await paired(panel, bootstrap_ticket=enrollment["ticket"])
-                    call = panel.result
-                clients[origin] = call, model, root
+    def checked_call(rpc):
+        async def invoke(method, params):
+            if journal is not None and journal.recording_failed:
+                raise OSError('recording_failed')
+            return await rpc(method, params)
+        return invoke
 
-            async def exercise(origin):
-                layer = ("ingress" if deny == origin else None) if deny in SHELL_ORIGINS else deny
-                for tier in (("full",) if layer else SHELL_TIERS):
-                    rows.append(await shell_policy_turn(*clients[origin], origin, tier, layer))
-                if layer is None:
-                    call, model, _ = clients[origin]
-                    try:
-                        refused = await check_unbound_shell(SimpleNamespace(result=call), model)
-                    except GatewayProbeError as error:
-                        raise MeasurementError(f"{origin}_{error}") from None
-                    evidence.setdefault("unbound_refusals", {})[origin] = refused
-                    changes = await check_live_ingress(*clients[origin], origin)
-                    evidence.setdefault("live_changes", {})[origin] = changes
-                    approvals = evidence.setdefault("approval_checks", {}).setdefault(origin, [])
-                    for reason in (None, "restored"):
-                        approvals.append(await shell_policy_turn(
-                            *clients[origin], origin, "ask", reason, approve_fixture=True))
+    async def close_endpoint(scope, stack):
+        with scope.phase('cleanup'):
+            await stack.aclose()
 
-            async def check_desktop():
-                listeners.append(await asyncio.to_thread(desktop_network_listeners, child.pid))
-                if child.poll() is not None or listeners[-1]:
-                    raise MeasurementError("desktop_not_isolated")
+    for group, deny in enumerate((*SHELL_ORIGINS, 'global', 'agent'), 1):
+        resources = AsyncExitStack()
+        clients, scopes = {}, {}
+        group_scope = PolicyScope(journal, group=group)
+        try:
+            with group_scope.phase('group'):
+                for index, origin in enumerate(order, 1):
+                    scope = scopes[origin] = run.endpoint(group, origin, (group - 1) * len(order) + index)
+                    stack = AsyncExitStack()
+                    resources.push_async_callback(close_endpoint, scope, stack)
+                    with scope.phase('fixture'):
+                        root = Path(stack.enter_context(fixture_directory(prefix='shell-policy-'))).resolve()
+                        model = GitDialogueModel()
+                        fixture = await stack.enter_async_context(await asyncio.start_server(model.handle, HOST, 0))
+                        port = socket_port()
+                        config, env = configure(root, port, fixture.sockets[0].getsockname()[1])
+                        with config.open('a', encoding='utf-8') as file:
+                            file.write(shell_policy_config(deny))
+                    if origin == 'desktop_ipc':
+                        rpc, child = stack.enter_context(shell_policy_desktop(
+                            server, root, config, env, expected=evidence['build']['server_sha256'], journal=scope))
 
-            if not gateway_only:
-                await check_desktop()
-            async with asyncio.TaskGroup() as tasks:
-                for origin in clients:
-                    tasks.create_task(exercise(origin))
-            if not gateway_only:
-                await check_desktop()
-    evidence.update(check_shell_policy(rows, listeners, gateway_only=gateway_only))
+                        async def call(method, params):
+                            return await asyncio.to_thread(rpc, method, params)
+                    else:
+                        operator, _ = await stack.enter_async_context(
+                            start_gateway(server, root, config, port, env, journal=scope))
+                        with scope.phase('connect'):
+                            panel = Gateway(await stack.enter_async_context(await connect_socket(port)))
+                        with scope.phase('pair'):
+                            enrollment = await operator.result('gateway.ticket.create')
+                            await paired(panel, bootstrap_ticket=enrollment['ticket'])
+                        call = panel.result
+                    clients[origin] = checked_call(call), model, root
+
+                async def exercise(origin):
+                    scope = scopes[origin]
+                    layer = ('ingress' if deny == origin else None) if deny in SHELL_ORIGINS else deny
+                    for tier in (('full',) if layer else SHELL_TIERS):
+                        rows.append(await shell_policy_turn(*clients[origin], origin, tier, layer, journal=scope))
+                    if layer is None:
+                        call, model, _ = clients[origin]
+                        with scope.phase('unbound'):
+                            try:
+                                refused = await check_unbound_shell(SimpleNamespace(result=call), model, journal=scope)
+                            except GatewayProbeError as error:
+                                if journal is None:
+                                    raise MeasurementError(f'{origin}_{error}') from None
+                                if len(error.args) == 1 and type(error.args[0]) is str:
+                                    journal.remember_failure(f'{origin}_{error.args[0]}')
+                                raise
+                            evidence.setdefault('unbound_refusals', {})[origin] = refused
+                        changes = await check_live_ingress(*clients[origin], origin, journal=scope)
+                        evidence.setdefault('live_changes', {})[origin] = changes
+                        approvals = evidence.setdefault('approval_checks', {}).setdefault(origin, [])
+                        for reason in (None, 'restored'):
+                            approvals.append(await shell_policy_turn(
+                                *clients[origin], origin, 'ask', reason, approve_fixture=True, journal=scope))
+
+                async def observed_exercise(origin):
+                    with scopes[origin].phase('exercise'):
+                        await exercise(origin)
+
+                async def check_desktop():
+                    with scopes['desktop_ipc'].phase('listeners') as observed:
+                        listeners.append(await asyncio.to_thread(desktop_network_listeners, child.pid))
+                        observed['count'] = listeners[-1]
+                        if child.poll() is not None or listeners[-1]:
+                            raise MeasurementError('desktop_not_isolated')
+
+                if not gateway_only:
+                    await check_desktop()
+                async with asyncio.TaskGroup() as tasks:
+                    for origin in clients:
+                        tasks.create_task(observed_exercise(origin))
+                if not gateway_only:
+                    await check_desktop()
+        finally:
+            with run.phase('cleanup'):
+                await resources.aclose()
+    with run.phase('verify'):
+        evidence.update(check_shell_policy(rows, listeners, gateway_only=gateway_only))
 
 
 def policy(args):
+    from policy_evidence import PolicyJournal, RECEIPT
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    args.out.mkdir(parents=True, exist_ok=True)
-    receipt = args.out / "policy.json"
-    if receipt.exists():
-        raise FileExistsError(receipt)
-    evidence = {"status": "failed", "turns": [], "desktop_tcp_samples": [],
-                "native_consent": "not_measured", "shortcut_dispatch": "not_observed"}
+    journal = PolicyJournal(args.out)
+    evidence = {'status': 'failed', 'turns': [], 'desktop_tcp_samples': [],
+                'scope': 'gateway_only' if args.gateway_only else 'dual_transport',
+                'native_consent': 'not_measured', 'shortcut_dispatch': 'not_observed'}
     try:
-        server = args.binary.resolve(strict=True)
-        evidence["build"] = build_evidence(server)
-        evidence['scope'] = 'gateway_only' if args.gateway_only else 'dual_transport'
-        asyncio.run(capture_policy(server, evidence, gateway_only=args.gateway_only))
-        evidence["status"] = "complete"
-    except Exception as error:
-        while isinstance(error, ExceptionGroup):
-            error = error.exceptions[0]
-        evidence["failure"] = str(error) if type(error) in (MeasurementError, RuntimeError) else type(error).__name__
-    write_evidence(receipt, evidence)
-    print(receipt)
-    return 0 if evidence["status"] == "complete" else 1
+        with journal.phase('prepare', first_install=getattr(args, 'first_install', None)) as preparation:
+            server = args.binary.resolve(strict=True)
+            preparation['build'] = evidence['build'] = build_evidence(server)
+        asyncio.run(capture_policy(server, evidence, gateway_only=args.gateway_only, journal=journal,
+                                   startup_order=getattr(args, 'startup_order', None)))
+        evidence['status'] = 'complete'
+    except BaseException as error:
+        journal.observe_uncaught(error)
+        # The legacy receipt used the first leaf of a task group.
+        first = error
+        while isinstance(first, BaseExceptionGroup):
+            first = first.exceptions[0]
+        if type(first) is TimeoutError:
+            journal.remember_failure('TimeoutError')
+        elif type(error) in (MeasurementError, RuntimeError) and len(error.args) == 1:
+            journal.remember_failure(error.args[0])
+    finally:
+        journal.finish(evidence)
+    print(RECEIPT)
+    return 0 if evidence['status'] == 'complete' else 1
 
 
 def gateway(args):
@@ -749,6 +800,8 @@ def main():
         mode.add_argument("--warmups", type=int, default=5, help="discarded warmup trials per workload")
         mode.add_argument("--streaming", action="store_true",
                          help="measure live output with PII filtering off only in this isolated synthetic fixture")
+    inspect = modes.add_parser("inspect-policy", help="check existing policy evidence without running a probe")
+    inspect.add_argument("--out", type=Path, required=True, help="existing policy evidence directory")
     policy_command = modes.add_parser("policy", help="run isolated Desktop IPC and paired Web Shell checks")
     policy_command.add_argument("--gateway-only", action="store_true",
                                 help="check paired Web only, without claiming Desktop IPC coverage")
@@ -761,6 +814,9 @@ def main():
                                  help="time 30 validated input round trips after the first five")
     gateway_command.add_argument("--out", type=Path, required=True, help="directory for gateway.json")
     args = parser.parse_args()
+    if args.mode == 'inspect-policy':
+        from policy_evidence import inspect_policy
+        return inspect_policy(args.out)
     for option in ('read_ms', 'candidate_read_ms'):
         window = getattr(args, option, None)
         if window is not None and (not args.streaming or not 1 <= window <= 10000):

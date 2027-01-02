@@ -227,7 +227,7 @@ pub enum Commands {
         action: ChatControlAction,
     },
 
-    /// Run a command under Aleph's sandbox (forwards to aleph-server sandbox-debug)
+    /// Inspect native isolation or manage local third-party sandbox adapters
     Sandbox {
         #[command(subcommand)]
         action: SandboxAction,
@@ -1315,6 +1315,8 @@ pub enum IdentityAction {
 
 #[derive(Subcommand)]
 pub enum SandboxAction {
+    #[command(flatten)]
+    Admin(SandboxAdmin),
     /// Print the active sandbox profile summary and exit
     Info,
     /// Run a command under the active sandbox profile
@@ -1334,6 +1336,46 @@ pub enum SandboxAction {
         /// Command and arguments to execute. Use `--` to separate from flags.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
+    },
+}
+
+#[derive(Subcommand, serde::Serialize)]
+#[serde(tag = "action", rename_all = "kebab-case")]
+pub enum SandboxAdmin {
+    /// Register a local descriptor without granting execution
+    Register { manifest: PathBuf },
+    /// Preview the source, visibility, trust notice, digest and revision
+    Inspect {
+        id: String,
+        #[arg(long)]
+        workspace: PathBuf,
+    },
+    /// Authorize the exact third-party snapshot shown by inspect
+    Select {
+        id: String,
+        #[arg(long)]
+        workspace: PathBuf,
+        #[arg(long)]
+        digest: String,
+        #[arg(long)]
+        revision: u64,
+    },
+    /// Revoke execution while keeping affected workspaces bound
+    Revoke { id: String },
+    /// Explicitly restore native execution for a persisted workspace path
+    Reset {
+        #[arg(long)]
+        workspace: PathBuf,
+        #[arg(long)]
+        revision: u64,
+    },
+    /// Show local bindings, availability, jobs, cleanup and audit records
+    Status,
+    /// Clear a cleanup block after manually verifying that no jobs remain
+    AckCleanup {
+        id: String,
+        #[arg(long)]
+        revision: u64,
     },
 }
 

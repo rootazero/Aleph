@@ -137,6 +137,9 @@ impl GitLaunch {
     }
 
     pub(crate) fn approval_guard(&self) -> Result<impl Sized + '_, SandboxError> {
+        if let Some(paths) = &self.policy.dispatch_paths {
+            paths.revalidate()?;
+        }
         // Same lock order as start and send. Do not wait on a transport callback.
         let jobs = self
             .connection

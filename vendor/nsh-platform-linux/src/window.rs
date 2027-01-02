@@ -548,6 +548,7 @@ impl ControlsBar {
 
     pub(crate) fn for_hidden_bar(pack: gtk::PackType, align: gtk::Align) -> Self {
         let bar = Self::new(pack);
+        bar.controls().set_direction(gtk::TextDirection::Ltr);
         bar.set_halign(align);
         bar.set_valign(gtk::Align::Start);
         bar.set_margin_start(MARGIN);
@@ -1835,7 +1836,6 @@ fn update_header(surface: &Rc<Surface>, id: NodeId) {
         let controls = existing.unwrap_or_else(|| {
             let make = |pack: gtk::PackType, align: gtk::Align| {
                 let bar = ControlsBar::for_hidden_bar(pack, align);
-                bar.controls().set_direction(gtk::TextDirection::Ltr);
                 controls_scheme(&bar.controls(), main_dark(surface));
                 overlay.add_overlay(&bar);
                 bar

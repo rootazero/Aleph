@@ -39,6 +39,9 @@ pub const ALEPH_PLUGIN_TOML: &str = "aleph.plugin.toml";
 /// Root structure for aleph.plugin.toml
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlephPluginToml {
+    /// Package-relative sandbox descriptor. Discovery never grants execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_adapter: Option<String>,
     pub plugin: PluginSection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel: Option<super::types::PanelUiManifest>,

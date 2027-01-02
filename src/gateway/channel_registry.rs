@@ -164,7 +164,44 @@ pub struct SendReport {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BoundSendMode {
     Ordinary,
+    TransientApproval,
     Settlement,
+}
+
+/// A bound task or an independent channel writer can outlive the approval waiter.
+struct ApprovalDelivery {
+    cancelled: tokio_util::sync::CancellationToken,
+    deadline: Option<tokio::time::Instant>,
+}
+
+impl ApprovalDelivery {
+    fn scoped() -> (
+        crate::event::global_bus::LiveDelivery,
+        tokio_util::sync::DropGuard,
+    ) {
+        let cancelled = tokio_util::sync::CancellationToken::new();
+        let guard = cancelled.clone().drop_guard();
+        let source = Self {
+            cancelled,
+            deadline: crate::sandbox::exec_approval::budget::deadline(),
+        };
+        (
+            crate::event::global_bus::LiveDelivery::new(Arc::new(source)),
+            guard,
+        )
+    }
+}
+
+impl crate::event::global_bus::DeliveryGuard for ApprovalDelivery {
+    fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+        if !self.cancelled.is_cancelled()
+            && self
+                .deadline
+                .is_none_or(|end| tokio::time::Instant::now() < end)
+        {
+            send();
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -3088,7 +3125,18 @@ impl ChannelRegistry {
         channel_id: &ChannelId,
         message: OutboundMessage,
     ) -> SendReport {
-        self.send_reported_inner(channel_id, message, false).await
+        self.send_reported_inner(channel_id, message, false, BoundSendMode::Ordinary)
+            .await
+    }
+
+    /// Retry inline only. A queued `/approve` prompt could outlive its pending request.
+    pub(crate) async fn send_transient_approval(
+        &self,
+        channel_id: &ChannelId,
+        message: OutboundMessage,
+    ) -> SendReport {
+        self.send_reported_inner(channel_id, message, false, BoundSendMode::TransientApproval)
+            .await
     }
 
     /// Submit an outbound message from a live Shell source without putting it in durable custody.
@@ -3160,7 +3208,8 @@ impl ChannelRegistry {
                 .send_receipt_reported(channel_id, message, receipt, BoundSendMode::Ordinary)
                 .await;
         }
-        self.send_reported_inner(channel_id, message, true).await
+        self.send_reported_inner(channel_id, message, true, BoundSendMode::Ordinary)
+            .await
     }
 
     async fn send_reported_inner(
@@ -3168,18 +3217,24 @@ impl ChannelRegistry {
         channel_id: &ChannelId,
         message: OutboundMessage,
         derived_origin: bool,
+        mode: BoundSendMode,
     ) -> SendReport {
         let capture = match self.registered_channel(channel_id).await {
             Ok(capture) => capture,
             Err(error) => {
                 return SendReport {
-                    queue: self.maybe_enqueue(channel_id, &message, &error, None).await,
+                    queue: if mode == BoundSendMode::Ordinary {
+                        self.maybe_enqueue(channel_id, &message, &error, None).await
+                    } else {
+                        QueueDisposition::NotQueueable
+                    },
                     result: Err(error),
                     policy: None,
                 }
             }
         };
-        self.send_captured(capture, message, derived_origin).await
+        self.send_captured(capture, message, derived_origin, mode)
+            .await
     }
 
     async fn send_captured(
@@ -3187,6 +3242,7 @@ impl ChannelRegistry {
         capture: ChannelCapture,
         message: OutboundMessage,
         derived_origin: bool,
+        mode: BoundSendMode,
     ) -> SendReport {
         let channel_id = &capture.channel_id;
         if !self
@@ -3235,7 +3291,7 @@ impl ChannelRegistry {
 
         if let Some(bound) = capture.bound {
             return self
-                .send_bound_reported(channel_id, *bound, message, BoundSendMode::Ordinary)
+                .send_bound_reported(channel_id, *bound, message, mode)
                 .await;
         }
 
@@ -3249,9 +3305,21 @@ impl ChannelRegistry {
         } else {
             AttemptKind::Fresh
         };
-        let attempt = self
-            .send_on(&capture.handle, channel_id, &message, kind)
-            .await;
+        let send = self.send_on(&capture.handle, channel_id, &message, kind);
+        let attempt = if mode == BoundSendMode::TransientApproval {
+            // Scope only this prompt, including operation construction and retries.
+            let (delivery, _guard) = ApprovalDelivery::scoped();
+            let Some(attempt) = delivery.run(send).await else {
+                return SendReport {
+                    result: Err(ChannelError::DeliveryIndeterminate),
+                    policy: None,
+                    queue: QueueDisposition::NotQueueable,
+                };
+            };
+            attempt
+        } else {
+            send.await
+        };
         match attempt.result {
             Ok(sent) => SendReport {
                 result: Ok(sent),
@@ -3259,7 +3327,7 @@ impl ChannelRegistry {
                 queue: QueueDisposition::Delivered,
             },
             Err(e) => {
-                let queue = if attempt.replay_refused {
+                let queue = if attempt.replay_refused || mode != BoundSendMode::Ordinary {
                     QueueDisposition::NotQueueable
                 } else {
                     self.maybe_enqueue(channel_id, &message, &e, attempt.policy)
@@ -3437,6 +3505,11 @@ impl ChannelRegistry {
                     "outbound Shell source is stale".into(),
                 ));
             }
+            // Keep the cancellation guard on the caller, never in the spawned task.
+            // Reuse guarded admission so the IPC writer checks even before that
+            // task has observed its closed completion receiver.
+            let approval = (mode == BoundSendMode::TransientApproval && delivery.is_none())
+                .then(ApprovalDelivery::scoped);
             let completion = match self
                 .admit_bound_send(
                     observation.clone(),
@@ -3444,7 +3517,7 @@ impl ChannelRegistry {
                     receipt,
                     None,
                     None,
-                    delivery,
+                    delivery.or_else(|| approval.as_ref().map(|(source, _)| source)),
                 )
                 .await
             {
@@ -3462,11 +3535,14 @@ impl ChannelRegistry {
                 }
                 Err(error) => break Err(ChannelError::NotConnected(error.to_string())),
             };
+            drop(approval);
             match completion {
                 Ok(binding::BoundCompletion::Accepted(Err(ChannelError::RateLimited {
                     retry_after_secs,
-                }))) if mode == BoundSendMode::Ordinary
-                    && policy == OutboundDeliveryPolicy::Automatic
+                }))) if matches!(
+                    mode,
+                    BoundSendMode::Ordinary | BoundSendMode::TransientApproval
+                ) && policy == OutboundDeliveryPolicy::Automatic
                     && retries < self.send_retry.max_rate_limit_retries =>
                 {
                     retries += 1;
@@ -5856,6 +5932,7 @@ mod tests {
 
     use super::*;
     use crate::gateway::channel::{ChannelState, MessageId, SendOperation};
+    use crate::gateway::interfaces::irc::{message_ops::WriteCommand, IrcMessageOps};
     use crate::gateway::interfaces::webhook::{WebhookChannel, WebhookChannelConfig};
     use chrono::Utc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -6271,6 +6348,12 @@ mod tests {
         }
     }
 
+    struct HeldSend {
+        delivery: Option<crate::event::global_bus::LiveDelivery>,
+        release: tokio::sync::oneshot::Sender<()>,
+        committed: tokio::sync::oneshot::Receiver<()>,
+    }
+
     /// Test channel whose `send` returns `RateLimited` for the first
     /// `fail_times` attempts and then succeeds. If `terminal` is set it always
     /// returns a non-retryable `SendFailed` instead. `attempts` is shared so the
@@ -6284,6 +6367,8 @@ mod tests {
         terminal: bool,
         delivery_policy: OutboundDeliveryPolicy,
         retry_after_secs: u64,
+        hold_send: Option<tokio::sync::mpsc::UnboundedSender<HeldSend>>,
+        irc_writer: Option<tokio::sync::mpsc::Sender<WriteCommand>>,
         check_start: Option<Box<dyn Fn() -> ChannelResult<()> + Send + Sync>>,
     }
 
@@ -6306,6 +6391,8 @@ mod tests {
                 terminal,
                 delivery_policy: OutboundDeliveryPolicy::Automatic,
                 retry_after_secs: 0,
+                hold_send: None,
+                irc_writer: None,
                 check_start: None,
             }
         }
@@ -6329,12 +6416,36 @@ mod tests {
             self.stops.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
-        fn send(&self, _message: OutboundMessage) -> SendOperation {
+        fn send(&self, message: OutboundMessage) -> SendOperation {
             self.attempts.fetch_add(1, Ordering::SeqCst);
+            if let Some(writer) = self.irc_writer.clone() {
+                assert!(crate::event::global_bus::current_delivery().is_some());
+                return Box::pin(async move {
+                    IrcMessageOps::send_message(
+                        &writer,
+                        message.conversation_id.as_str(),
+                        &message.text,
+                    )
+                    .await
+                });
+            }
             let terminal = self.terminal;
             let fail_times = Arc::clone(&self.fail_times);
             let retry_after_secs = self.retry_after_secs;
+            let hold_send = self.hold_send.clone();
             Box::pin(async move {
+                if let Some(hold) = hold_send {
+                    let (release, wait) = tokio::sync::oneshot::channel();
+                    let (commit, committed) = tokio::sync::oneshot::channel();
+                    hold.send(HeldSend {
+                        delivery: crate::event::global_bus::current_delivery(),
+                        release,
+                        committed,
+                    })
+                    .unwrap();
+                    wait.await.unwrap();
+                    commit.send(()).unwrap();
+                }
                 if terminal {
                     return Err(ChannelError::SendFailed("permanent".to_string()));
                 }
@@ -7068,6 +7179,307 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn missing_channel_queues_only_the_ordinary_message() {
+        use crate::gateway::delivery_queue::{DeliveryQueueConfig, DeliveryStore};
+
+        let store =
+            Arc::new(DeliveryStore::open_in_memory(DeliveryQueueConfig::default()).unwrap());
+        let registry = ChannelRegistry::new().with_delivery_store(store.clone());
+        let id = ChannelId::new("missing");
+        let approval = registry
+            .send_transient_approval(&id, OutboundMessage::text("c", "/approve"))
+            .await;
+        assert!(matches!(
+            approval.result,
+            Err(ChannelError::NotConnected(_))
+        ));
+        assert_eq!(approval.queue, QueueDisposition::NotQueueable);
+        assert_eq!(store.len().unwrap(), 0);
+
+        let ordinary = registry
+            .send_reported(&id, OutboundMessage::text("c", "ordinary"))
+            .await;
+        assert_eq!(ordinary.queue, QueueDisposition::Queued);
+        assert_eq!(store.len().unwrap(), 1);
+    }
+
+    async fn held_bound_channel() -> (
+        Arc<ChannelRegistry>,
+        ChannelId,
+        tokio::sync::mpsc::UnboundedReceiver<HeldSend>,
+    ) {
+        let registry = Arc::new(ChannelRegistry::new());
+        let (hold, sends) = tokio::sync::mpsc::unbounded_channel();
+        let mut channel = FlakyChannel::new(0, false, Arc::default());
+        channel.hold_send = Some(hold);
+        let id = register_bound(
+            &registry,
+            &Arc::new(OwnershipTree::new()),
+            Box::new(channel),
+            ChannelInitialState::Cold,
+        )
+        .await;
+        registry.start_channel(&id).await.unwrap();
+        (registry, id, sends)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn legacy_approval_fences_queued_irc_writes_on_expiry_reply_and_drop() {
+        use crate::exec::approval::channel_bridge::ChannelApprovalBridge;
+        use crate::exec::{ApprovalDecisionType, ExecApprovalManager};
+        use crate::sandbox::exec_approval::budget::{measure, Failure};
+        use crate::sandbox::exec_approval::{ApprovalAction, ApprovalOutcome};
+
+        let registry = Arc::new(ChannelRegistry::new());
+        let (writer, mut writes) = tokio::sync::mpsc::channel(1);
+        let mut channel = FlakyChannel::new(0, false, Arc::default());
+        channel.irc_writer = Some(writer);
+        let id = registry.register(Box::new(channel)).await;
+        let bridge = ChannelApprovalBridge::new(registry);
+        let manager = ExecApprovalManager::new();
+        let action = ApprovalAction::bare("bash", "approval required");
+        let conversation = ConversationId::new("c");
+        let mut queue = async || {
+            let start = tokio::time::Instant::now();
+            let mut request = Box::pin(measure(
+                start,
+                start + Duration::from_secs(1),
+                bridge.request_for_tool(
+                    &manager,
+                    &action,
+                    &id,
+                    &conversation,
+                    "flaky:c",
+                    None,
+                    10_000,
+                ),
+            ));
+            let (write, ack) = tokio::select! {
+                command = writes.recv() => command.unwrap(),
+                _ = &mut request => panic!("prompt should be waiting for the IRC writer"),
+            };
+            assert!(write.is_guarded());
+            (request, write, ack)
+        };
+
+        let (request, expired, mut ack) = queue().await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        // The caller has not polled its timer or closed the receiver yet.
+        assert!(!ack.is_closed());
+        expired
+            .run(&mut ack, |_| async { panic!("expired prompt") })
+            .await;
+        assert!(matches!(request.await, Err(Failure::Timeout(_))));
+        assert!(manager.list_pending().is_empty());
+
+        let (request, answered, _answered_ack) = queue().await;
+        let key = manager.list_pending()[0].record.id.clone();
+        assert!(manager.resolve(&key, ApprovalDecisionType::Deny, None));
+        assert_eq!(request.await.unwrap().0.outcome, ApprovalOutcome::Denied);
+        let (request, dropped, _dropped_ack) = queue().await;
+        drop(request);
+        assert!(manager.list_pending().is_empty());
+
+        let (request, live, mut ack) = queue().await;
+        // Keep the acknowledgement open to isolate revocation from receiver closure.
+        for stale in [answered, dropped] {
+            stale
+                .run(&mut ack, |_| async { panic!("stale prompt") })
+                .await;
+        }
+        let mut sent = false;
+        live.run(&mut ack, |_| async { sent = true }).await;
+        assert!(sent);
+        drop(request);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timed_out_bound_approval_cannot_commit_during_next_request() {
+        use crate::exec::manager::SessionResolveOutcome;
+        use crate::exec::{
+            ApprovalDecisionType, CommandAnalysis, ExecApprovalManager, ExecApprovalRequest,
+        };
+        use crate::sandbox::exec_approval::budget::{during_delivery, measure, Failure};
+
+        let (registry, id, mut sends) = held_bound_channel().await;
+        let manager = ExecApprovalManager::new();
+        let ask = |name: &'static str| {
+            let manager = &manager;
+            let record = manager.create(
+                &ExecApprovalRequest {
+                    id: name.into(),
+                    command: name.into(),
+                    cwd: None,
+                    analysis: CommandAnalysis::not_a_command(),
+                    agent_id: "main".into(),
+                    session_key: "flaky:c".into(),
+                    reason: None,
+                    originator_user_id: None,
+                    grant_key: None,
+                    allowed_decisions: crate::exec::allowed_decisions::once_only(),
+                },
+                0,
+            );
+            let send = registry.send_transient_approval(&id, OutboundMessage::text("c", name));
+            let start = tokio::time::Instant::now();
+            measure(start, start + Duration::from_secs(1), async move {
+                let (key, rx, timeout) = manager.register_delivery(record);
+                let (generation, _) = rx.reply_timing().unwrap();
+                let report = during_delivery(&generation, send).await;
+                assert!(report.result.is_ok());
+                assert!(manager.finish_delivery(&key, &generation, true));
+                manager.await_registered(key, rx, timeout).await.decision
+            })
+        };
+        let mut a = Box::pin(ask("first"));
+        let old = tokio::select! {
+            send = sends.recv() => send.unwrap(),
+            _ = &mut a => panic!("first prompt should be waiting for transport"),
+        };
+        let old_id = manager.list_pending()[0].record.id.clone();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        // Check the writer before the timed-out caller gets another poll.
+        let at_deadline = old
+            .delivery
+            .as_ref()
+            .is_some_and(|d| d.commit(|| ()).is_none());
+        assert!(matches!(a.await, Err(Failure::Timeout(_))));
+        assert!(manager.list_pending().is_empty());
+
+        let mut b = Box::pin(ask("second"));
+        let new = tokio::select! {
+            send = sends.recv() => send.unwrap(),
+            _ = &mut b => panic!("second prompt should be waiting for transport"),
+        };
+        let new_id = manager.list_pending()[0].record.id.clone();
+        assert_ne!(old_id, new_id);
+        assert!(!manager.resolve(&old_id, ApprovalDecisionType::AllowOnce, None));
+        let _ = old.release.send(());
+        assert!(old.committed.await.is_err(), "expired prompt was sent");
+        // An independent writer may still hold a copy after the send future is gone.
+        assert!(at_deadline);
+        assert!(old.delivery.unwrap().commit(|| ()).is_none());
+        assert!(new.delivery.unwrap().commit(|| ()).is_some());
+        new.release.send(()).unwrap();
+        new.committed.await.unwrap();
+        let decision = ApprovalDecisionType::AllowOnce;
+        assert!(matches!(
+            manager.resolve_for_session("flaky:c", None, decision, None, None),
+            SessionResolveOutcome::Resolved { .. }
+        ));
+        assert_eq!(b.await.unwrap().0, Some(ApprovalDecisionType::AllowOnce));
+        assert!(manager.list_pending().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dropped_bound_approval_revokes_queued_writer_before_task_resumes() {
+        let (registry, id, mut sends) = held_bound_channel().await;
+        let mut observer =
+            Box::pin(registry.send_transient_approval(&id, OutboundMessage::text("c", "/approve")));
+        let held = tokio::select! {
+            send = sends.recv() => send.unwrap(),
+            _ = &mut observer => panic!("prompt should be waiting for transport"),
+        };
+        let writer = held.delivery.unwrap();
+        assert!(writer.commit(|| ()).is_some());
+        drop(observer);
+        assert!(writer.commit(|| ()).is_none());
+        let _ = held.release.send(());
+        assert!(held.committed.await.is_err());
+    }
+
+    #[tokio::test]
+    async fn ordinary_and_settlement_bound_sends_survive_observer_drop() {
+        let (registry, id, mut sends) = held_bound_channel().await;
+        for mode in [BoundSendMode::Ordinary, BoundSendMode::Settlement] {
+            let mut observer = Box::pin(registry.send_bound_reported(
+                &id,
+                registry.capture_bound_channel(&id).await.unwrap(),
+                OutboundMessage::text("c", "reply"),
+                mode,
+            ));
+            let held = tokio::select! {
+                send = sends.recv() => send.unwrap(),
+                _ = &mut observer => panic!("reply should be waiting for transport"),
+            };
+            drop(observer);
+            assert!(held.delivery.is_none());
+            held.release.send(()).unwrap();
+            held.committed.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn transient_approval_retries_inline_without_durable_custody() {
+        use super::binding::{BoundDeliveryAccount, BoundDeliveryAuthority, BoundDeliveryRoute};
+        use crate::gateway::delivery_queue::{DeliveryQueueConfig, DeliveryStore};
+
+        for bound in [false, true] {
+            let store =
+                Arc::new(DeliveryStore::open_in_memory(DeliveryQueueConfig::default()).unwrap());
+            let registry = Arc::new(ChannelRegistry::new().with_delivery_store(store.clone()));
+            let attempts = Arc::new(AtomicU32::new(0));
+            // Exhaust the first send's two retries, then succeed on the next send's first retry.
+            let channel = Box::new(FlakyChannel::new(4, false, attempts.clone()));
+            let id = if bound {
+                let authority = BoundDeliveryAuthority::from_resolved(
+                    BoundDeliveryAccount {
+                        selected_account: "account".into(),
+                        region: "feishu".into(),
+                        app_id: "app".into(),
+                    },
+                    [BoundDeliveryRoute {
+                        conversation: "c".into(),
+                        reply_to: None,
+                        tenant: Some("tenant".into()),
+                    }],
+                )
+                .unwrap();
+                let id = registry
+                    .publish_bound_channel(
+                        channel,
+                        lifecycle_contract().with_delivery_authority(authority),
+                        Arc::new(OwnershipTree::new()),
+                        ChannelInitialState::Cold,
+                        true,
+                    )
+                    .await
+                    .unwrap();
+                let cold = registry
+                    .send_transient_approval(&id, OutboundMessage::text("c", "/approve"))
+                    .await;
+                assert!(matches!(cold.result, Err(ChannelError::NotConnected(_))));
+                assert_eq!(cold.queue, QueueDisposition::NotQueueable);
+                assert_eq!(attempts.load(Ordering::SeqCst), 0);
+                registry.start_channel(&id).await.unwrap();
+                id
+            } else {
+                registry.register(channel).await
+            };
+
+            let failed = registry
+                .send_transient_approval(&id, OutboundMessage::text("c", "/approve"))
+                .await;
+            assert!(matches!(
+                failed.result,
+                Err(ChannelError::RateLimited { .. })
+            ));
+            assert_eq!(attempts.load(Ordering::SeqCst), 3);
+            assert_eq!(failed.queue, QueueDisposition::NotQueueable);
+            assert_eq!(store.len().unwrap(), 0);
+            assert!(store.recent_dead_letters(10).unwrap().is_empty());
+
+            let sent = registry
+                .send_transient_approval(&id, OutboundMessage::text("c", "/approve"))
+                .await;
+            assert!(sent.result.is_ok());
+            assert_eq!(attempts.load(Ordering::SeqCst), 5);
+            assert_eq!(sent.queue, QueueDisposition::Delivered);
+            assert_eq!(store.len().unwrap(), 0);
+        }
+    }
+
+    #[tokio::test]
     async fn ordinary_send_still_retries_and_enqueues_transient_failure() {
         use super::super::delivery_queue::{DeliveryQueueConfig, DeliveryStore};
         let temp = tempfile::tempdir().unwrap();
@@ -7774,7 +8186,12 @@ mod tests {
         assert!(registry.start_captured(&captured).await.is_err());
         assert!(registry.stop_captured(&captured).await.is_err());
         let stale = registry
-            .send_captured(captured, OutboundMessage::text("c", "stale"), false)
+            .send_captured(
+                captured,
+                OutboundMessage::text("c", "stale"),
+                false,
+                BoundSendMode::Ordinary,
+            )
             .await;
         assert!(stale.result.is_err());
         assert_eq!(stale.queue, QueueDisposition::NotQueueable);

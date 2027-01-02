@@ -31,7 +31,7 @@ use windows_sys::Win32::System::Threading::{
 
 mod app_container;
 pub(super) use app_container::launch_with_app_container;
-pub(crate) use app_container::{AppContainerProfile, ProcAttributeList};
+pub(crate) use app_container::{AppContainerProfile, InitProfile, ProcAttributeList};
 
 /// SP-6 v2: RAII guard that calls `LocalFree` on `Drop`. Used for
 /// `PSECURITY_DESCRIPTOR` (returned by `GetNamedSecurityInfoW`'s

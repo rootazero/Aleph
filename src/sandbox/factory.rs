@@ -49,6 +49,42 @@ pub fn build_workspace_sandbox(
     rate_limit_config: SandboxRateLimitConfig,
     shell_security: &crate::config::types::ShellSecurityConfig,
 ) -> Arc<dyn Sandbox> {
+    Arc::new(workspace(
+        cfg,
+        driver,
+        approval,
+        rate_limit_config,
+        shell_security,
+    ))
+}
+
+/// Only the server owns the lifecycle needed to run explicitly selected adapters.
+pub fn build_server_sandbox(
+    cfg: &SandboxConfig,
+    provider: Arc<super::provider::SandboxProvider>,
+    approval: Arc<ApprovalGate>,
+    rate_limit_config: SandboxRateLimitConfig,
+    shell_security: &crate::config::types::ShellSecurityConfig,
+) -> Arc<dyn Sandbox> {
+    Arc::new(
+        workspace(
+            cfg,
+            provider.clone(),
+            approval,
+            rate_limit_config,
+            shell_security,
+        )
+        .with_community(cfg.clone(), provider),
+    )
+}
+
+fn workspace(
+    cfg: &SandboxConfig,
+    driver: Arc<dyn OsSandboxDriverTrait>,
+    approval: Arc<ApprovalGate>,
+    rate_limit_config: SandboxRateLimitConfig,
+    shell_security: &crate::config::types::ShellSecurityConfig,
+) -> WorkspaceSandbox {
     let rate_limiter = Arc::new(SandboxRateLimiter::new(rate_limit_config));
     let mut hooks = SandboxHooks::new();
 
@@ -119,7 +155,7 @@ pub fn build_workspace_sandbox(
         command_hook,
         operator,
     ));
-    Arc::new(ws)
+    ws
 }
 
 /// Stub sandbox used when the subsystem is disabled. Returns a

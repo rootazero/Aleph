@@ -91,6 +91,44 @@ pub(crate) struct PendingOperatorApproval<'a> {
     registration: crate::exec::manager::OperatorApprovalRegistration<'a>,
 }
 
+// Use exactly the same audience as the request, including the empty
+// session key for operator-only cards. Cancellation closes the card too.
+struct OperatorCard<'a> {
+    bus: &'a GatewayEventBus,
+    approval_id: String,
+    session_key: String,
+    manager: &'a ExecApprovalManager,
+    generation: Arc<crate::sandbox::exec_approval::budget::ReplyTime>,
+}
+
+impl Drop for OperatorCard<'_> {
+    fn drop(&mut self) {
+        let approval_id = std::mem::take(&mut self.approval_id);
+        let session_key = std::mem::take(&mut self.session_key);
+        // Close the registration before reading its decision. A shutdown
+        // may have won the race to poll an already answered receiver.
+        if self.generation.get().is_none() {
+            self.manager
+                .finish_delivery(&approval_id, &self.generation, false);
+        }
+        let frame = match self.generation.get().and_then(|&(_, decision)| decision) {
+            Some(decision) => GatewayEventFrame::ApprovalResolved {
+                approval_id,
+                session_key,
+                decision,
+                resolved_by: None,
+            },
+            None => GatewayEventFrame::ApprovalExpired {
+                approval_id,
+                session_key,
+            },
+        };
+        if let Err(e) = self.bus.publish_frame(&frame) {
+            tracing::warn!(error = %e, "failed to publish final approval event for config approval");
+        }
+    }
+}
+
 impl PendingOperatorApproval<'_> {
     pub(crate) fn guided_registration(
         &self,
@@ -387,19 +425,7 @@ impl OperatorApprovalRequester {
         })
     }
 
-    /// The key to publish on the `Approval*` frames for this instance.
-    /// Resolve `approval_id` with a `Deny("unavailable")` and return the
-    /// matching `ApprovalResponse`. Shared by the `Ok(0)` (no operator
-    /// surface) and `Err(_)` (publish failed) arms — both deny with the same
-    /// reason so the caller cannot tell which leg of the bus failure tripped
-    /// the gate, and a caller who could legitimately distinguish them can
-    /// still log the cause at the call site (the warn! lives there).
-    fn deny_unavailable(&self, approval_id: &str) -> ApprovalResponse {
-        self.manager.resolve(
-            approval_id,
-            ApprovalDecisionType::Deny,
-            Some("unavailable".to_string()),
-        );
+    fn deny_unavailable() -> ApprovalResponse {
         ApprovalResponse {
             outcome: ApprovalOutcome::Denied,
             deny_reason: Some(
@@ -553,48 +579,51 @@ impl OperatorApprovalRequester {
             session_key_str.clone()
         };
         let register = || {
+            if crate::sandbox::exec_approval::budget::expired() {
+                return Err(ApprovalOutcome::Unavailable.into());
+            }
             // Register the pending entry BEFORE publishing the event, so an operator
             // who resolves the instant they see it cannot race ahead of
             // registration (resolve-before-register would otherwise be lost and the
             // approval would spuriously time out). The entry is resolvable the
             // moment `register_pending` returns.
-            let (approval_id, rx, timeout) = self.manager.register_pending(record);
-
-            // Initial publish failure is fatal for this approval: the operator
-            // was never notified, so a "waiting" card never appeared in their
-            // surface. Mirror the channel-bridge contract (`exec/approval/
-            // channel_bridge.rs`) — wake the waiter with `Deny` so the caller
-            // learns the user was not reached, and remove the pending entry.
-            // See APPROVAL-R3-003.
-            //
-            // `publish_frame` returns `Ok(0)` when there are zero subscribers (or
-            // every subscriber lagged behind the broadcast ring). The previous fix
-            // only handled `Err(e)`, so an operator surface that was momentarily
-            // disconnected at the moment of publish would silently park the
-            // approval indefinitely. Treat `Ok(0)` as fatal too — APPROVAL-R4-01.
-            match self
-                .event_bus
-                .publish_frame(&GatewayEventFrame::ApprovalRequested {
-                    approval_id: approval_id.clone(),
-                    session_key: frame_session_key.clone(),
-                    channel_id,
-                    conversation_id,
-                    tool_call_id,
-                }) {
-                Ok(0) => {
-                    tracing::warn!(
-                        id = %approval_id,
-                        "ApprovalRequested reached no subscribers (Ok(0)); denying so caller is not stranded"
-                    );
-                    return Err(self.deny_unavailable(&approval_id));
+            let (approval_id, rx, timeout) = self.manager.register_delivery(record);
+            let Some((generation, _)) = rx.reply_timing() else {
+                return Err(ApprovalOutcome::Unavailable.into());
+            };
+            // Do not park a card that reached no subscriber. A pending-list
+            // decision accepted during publication still wins over failure.
+            let expired = crate::sandbox::exec_approval::budget::expired();
+            let sent = !expired
+                && matches!(self.event_bus.publish_frame(&GatewayEventFrame::ApprovalRequested {
+                approval_id: approval_id.clone(),
+                session_key: frame_session_key.clone(),
+                channel_id,
+                conversation_id,
+                tool_call_id,
+            }), Ok(n) if n > 0);
+            if !sent
+                && !self
+                    .manager
+                    .finish_delivery(&approval_id, &generation, false)
+            {
+                if expired {
+                    return Err(ApprovalOutcome::Unavailable.into());
                 }
-                Ok(_) => {}
-                Err(e) => {
-                    tracing::warn!(error = %e, "failed to publish ApprovalRequested for config approval");
-                    return Err(self.deny_unavailable(&approval_id));
-                }
+                tracing::warn!(id = %approval_id, "ApprovalRequested could not reach an operator");
+                return Err(Self::deny_unavailable());
             }
-            Ok((approval_id, rx, timeout))
+            Ok((
+                OperatorCard {
+                    bus: &self.event_bus,
+                    approval_id,
+                    session_key: frame_session_key,
+                    generation,
+                    manager: &self.manager,
+                },
+                rx,
+                timeout,
+            ))
         };
         let registration = if let Some(guard) = publication {
             let mut result = None;
@@ -606,7 +635,7 @@ impl OperatorApprovalRequester {
         } else {
             register()
         };
-        let (approval_id, rx, timeout) = match registration {
+        let (card, rx, timeout) = match registration {
             Ok(registered) => registered,
             Err(response) => return response,
         };
@@ -618,7 +647,10 @@ impl OperatorApprovalRequester {
         // channel + the Panel, never persisted to the transcript). Best-effort:
         // only when we have a gateway run to target; publish failures are
         // non-fatal and must not derail the approval.
-        if let Some(t) = turn.as_ref().filter(|_| publication.is_none()) {
+        if let Some(t) = turn
+            .as_ref()
+            .filter(|_| publication.is_none() && !crate::sandbox::exec_approval::budget::expired())
+        {
             if !t.run_id.is_empty() {
                 let notice = format!("⏳ 正在等待管理员授权运行工具 `{tool_name}`…");
                 if let Err(e) = self
@@ -639,6 +671,13 @@ impl OperatorApprovalRequester {
             }
         }
 
+        if !self
+            .manager
+            .finish_delivery(&card.approval_id, &card.generation, true)
+        {
+            return ApprovalOutcome::Unavailable.into();
+        }
+
         // The wait and its reminders, as one future. `select!` rather than a
         // spawned task on purpose: the reminder loop never completes, so the
         // arm that finishes is always the wait, and losing the race DROPS the
@@ -649,14 +688,14 @@ impl OperatorApprovalRequester {
         let resolved = {
             let wait = self
                 .manager
-                .await_registered(approval_id.clone(), rx, timeout);
+                .await_human_reply(card.approval_id.clone(), rx, timeout);
             match crate::approval::reminder_schedule(timeout).filter(|_| publication.is_none()) {
                 None => wait.await,
                 Some(schedule) => {
                     let remind = Self::remind_until_answered(
                         &self.event_bus,
-                        &approval_id,
-                        &frame_session_key,
+                        &card.approval_id,
+                        &card.session_key,
                         schedule,
                     );
                     tokio::select! {
@@ -667,27 +706,7 @@ impl OperatorApprovalRequester {
             }
         };
         let decision = resolved.decision;
-
-        // Same scoping as the request frame: an escalation the member could not
-        // be told about must not be closed out to them either — the resolved
-        // frame carries the approval id, which is the addressing capability the
-        // request frame was withheld to deny. They still learn their call
-        // un-parked, from its result.
-        let frame = match decision {
-            Some(d) => GatewayEventFrame::ApprovalResolved {
-                approval_id,
-                session_key: frame_session_key,
-                decision: d,
-                resolved_by: None,
-            },
-            None => GatewayEventFrame::ApprovalExpired {
-                approval_id,
-                session_key: frame_session_key,
-            },
-        };
-        if let Err(e) = self.event_bus.publish_frame(&frame) {
-            tracing::warn!(error = %e, "failed to publish final approval event for config approval");
-        }
+        drop(card);
 
         ApprovalResponse {
             // Against the set this card was raised with (see

@@ -147,18 +147,46 @@ pub struct ChannelApprovalBridge {
     test_outcome_override: Option<ApprovalOutcome>,
 }
 
+enum PromptDelivery {
+    Sent,
+    Queued,
+}
+
 struct ApprovalMirror<'a> {
     bridge: &'a ChannelApprovalBridge,
     id: &'a str,
     session: &'a str,
     open: bool,
-    pending: Option<crate::exec::manager::RegisteredApprovalReceiver>,
+    generation: Arc<crate::sandbox::exec_approval::budget::ReplyTime>,
+    manager: &'a crate::exec::ExecApprovalManager,
+    delivery: Option<&'a LiveDelivery>,
 }
 
 impl Drop for ApprovalMirror<'_> {
     fn drop(&mut self) {
-        drop(self.pending.take());
         if self.open {
+            if self.generation.get().is_none() {
+                self.manager
+                    .finish_delivery(self.id, &self.generation, false);
+            }
+            if let Some((_, Some(decision))) = self.generation.get() {
+                let publish = || {
+                    self.bridge.publish_mirror(
+                        self.id,
+                        &GatewayEventFrame::ApprovalResolved {
+                            approval_id: self.id.to_owned(),
+                            session_key: self.session.to_owned(),
+                            decision: *decision,
+                            resolved_by: None,
+                        },
+                    )
+                };
+                match self.delivery {
+                    None => return publish(),
+                    Some(guard) if guard.commit(publish).is_some() => return,
+                    _ => {}
+                }
+            }
             self.bridge.publish_mirror(
                 self.id,
                 &GatewayEventFrame::ApprovalExpired {
@@ -258,7 +286,10 @@ impl ChannelApprovalBridge {
         // resolver (instant button tap / "/approve" reply) cannot race ahead
         // of registration (resolve-before-register → spurious timeout); see
         // `ExecApprovalManager::register_pending`.
-        let register = || approval_manager.register_pending(record);
+        if crate::sandbox::exec_approval::budget::expired() {
+            return ApprovalOutcome::Unavailable.into();
+        }
+        let register = || approval_manager.register_delivery(record);
         let (record_id, rx, wait_timeout) = match &delivery {
             Some(delivery) => match delivery.commit(register) {
                 Some(registered) => registered,
@@ -269,14 +300,22 @@ impl ChannelApprovalBridge {
 
         // The receiver owns registration cleanup by generation. Only a published
         // mirror needs a terminal event, even when this future is dropped.
+        let Some((generation, expiry)) = rx.reply_timing() else {
+            return ApprovalOutcome::Unavailable.into();
+        };
         let mut mirror = ApprovalMirror {
             bridge: self,
             id: &record_id,
             session: &record_session_key,
             open: false,
-            pending: Some(rx),
+            generation: generation.clone(),
+            manager: approval_manager,
+            delivery: delivery.as_ref(),
         };
         let mut announce = || {
+            if budget::expired() {
+                return;
+            }
             self.announce_request(
                 &record_id,
                 &record_session_key,
@@ -290,42 +329,66 @@ impl ChannelApprovalBridge {
             announce();
         }
 
-        match self
-            .deliver_routed(
+        use crate::sandbox::exec_approval::budget;
+        let wait = approval_manager.await_registered(record_id.clone(), rx, wait_timeout);
+        tokio::pin!(wait);
+        // Operators can answer either kind through the pending list. For a
+        // guarded request recheck the source before publishing either frame.
+        let mut early = None;
+        let sent = budget::during_delivery(&generation, async {
+            let prompt = self.deliver_routed(
                 channel_id,
                 conversation_id,
                 action,
                 &record_id,
                 delivery.as_ref(),
-            )
-            .await
+            );
+            tokio::pin!(prompt);
+            let notify = std::future::poll_fn(|cx| {
+                use std::task::Poll;
+                if !budget::expired() {
+                    return std::future::Future::poll(prompt.as_mut(), cx);
+                }
+                // The final poll must contend on the same lock as resolution.
+                // Never resume the transport after expiry. Without an answer
+                // leave the command timeout to terminate this pending future.
+                if approval_manager.finish_delivery(&record_id, &generation, false) {
+                    Poll::Ready(None)
+                } else {
+                    Poll::Pending
+                }
+            });
+            tokio::select! {
+                biased;
+                resolved = &mut wait => {
+                    early = Some(resolved);
+                    None
+                }
+                sent = notify => sent,
+            }
+        })
+        .await;
+        if early.is_none()
+            && !approval_manager.finish_delivery(&record_id, &generation, sent.is_some())
         {
-            Some(true) => {
-                tracing::info!(
-                    tool = %tool_name,
-                    id = %record_id,
-                    channel = %channel_id.as_str(),
-                    "Approval delivered via channel — waiting for user decision"
-                );
-            }
-            sent => {
-                tracing::warn!(tool = %tool_name, id = %record_id, available = sent.is_some(),
-                    "Approval delivery did not confirm a send");
-                return ApprovalOutcome::Unavailable.into();
-            }
+            tracing::warn!(tool = %tool_name, id = %record_id, "Approval delivery failed or expired");
+            return ApprovalOutcome::Unavailable.into();
         }
-
         if delivery
             .as_ref()
             .is_some_and(|delivery| delivery.commit(announce).is_none())
         {
             return ApprovalOutcome::Unavailable.into();
         }
-
-        let rx = mirror.pending.take().expect("registered before delivery");
-        let resolved = approval_manager
-            .await_registered(record_id.clone(), rx, wait_timeout)
-            .await;
+        let resolved = match (early, sent) {
+            (Some(resolved), _) => resolved,
+            (None, Some(PromptDelivery::Sent)) => {
+                budget::wait_for_reply(&generation, expiry, wait).await
+            }
+            // An unbudgeted durable retry, or an answer accepted during the
+            // transport's final poll. Neither creates a new free interval.
+            (None, _) => wait.await,
+        };
         let mut publish = || {
             if let Some(decision) = resolved.decision {
                 self.publish_mirror(
@@ -445,7 +508,7 @@ impl ChannelApprovalBridge {
     }
 
     /// Deliver an approval prompt by structured `channel_id`. Returns
-    /// `Some(true)` delivered, `Some(false)` delivery failed, `None` no channel.
+    /// Only confirmed sends start human waiting. Queue admission keeps the card live.
     ///
     /// Channels without native approval capability take a plain-text fallback:
     /// send a message with `/approve` / `/deny` instructions, resolved by the
@@ -466,7 +529,7 @@ impl ChannelApprovalBridge {
         action: &crate::sandbox::exec_approval::ApprovalAction,
         approval_id: &str,
         delivery: Option<&LiveDelivery>,
-    ) -> Option<bool> {
+    ) -> Option<PromptDelivery> {
         // A belt-and-braces bound on the summary in the fallback text, so the
         // text-fallback path can never overflow a channel's message limit
         // (Telegram's is 4096 chars; a 4 KB command summary would silently
@@ -538,20 +601,26 @@ impl ChannelApprovalBridge {
                             .send_guarded_reported(channel_id, message, delivery)
                             .await
                     }
+                    None if crate::sandbox::exec_approval::budget::deadline().is_some() => {
+                        // Do not let a stale /approve prompt outlive a timed command.
+                        self.registry
+                            .send_transient_approval(channel_id, message)
+                            .await
+                    }
                     None => self.registry.send_reported(channel_id, message).await,
                 }
             })
             .await
             {
                 Ok(report) => match report.result {
-                    Ok(_) => Some(true),
+                    Ok(_) => Some(PromptDelivery::Sent),
                     Err(e) if report.queue == QueueDisposition::Queued => {
                         tracing::warn!(
                             error = %e,
                             "plain-text approval fallback send failed but the card was \
-                             persisted for durable retry — treating it as delivered"
+                             persisted for durable retry"
                         );
-                        Some(true)
+                        Some(PromptDelivery::Queued)
                     }
                     Err(e) => {
                         tracing::warn!(
@@ -560,7 +629,7 @@ impl ChannelApprovalBridge {
                             "plain-text approval fallback send failed and the card was \
                              not persisted — failing closed"
                         );
-                        Some(false)
+                        None
                     }
                 },
                 Err(_) => {
@@ -568,7 +637,7 @@ impl ChannelApprovalBridge {
                         "plain-text approval fallback send timed out after {}s",
                         DELIVERY_TIMEOUT_SECS
                     );
-                    Some(false)
+                    None
                 }
             };
         };
@@ -610,17 +679,17 @@ impl ChannelApprovalBridge {
         })
         .await
         {
-            Ok(Ok(_pending)) => Some(true),
+            Ok(Ok(_pending)) => Some(PromptDelivery::Sent),
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "deliver_approval returned error");
-                Some(false)
+                None
             }
             Err(_) => {
                 tracing::warn!(
                     "deliver_approval timed out after {}s",
                     DELIVERY_TIMEOUT_SECS
                 );
-                Some(false)
+                None
             }
         }
     }
@@ -811,6 +880,7 @@ mod tests {
     struct StubChannel {
         info: ChannelInfo,
         state: ChannelState,
+        queue_only: bool,
         capability: Arc<dyn crate::gateway::channel_approval::ChannelApprovalCapability>,
     }
 
@@ -827,6 +897,7 @@ mod tests {
                     capabilities: ChannelCapabilities::default(),
                 },
                 state: ChannelState::new(8),
+                queue_only: false,
                 capability,
             }
         }
@@ -843,7 +914,7 @@ mod tests {
         fn approval_capability(
             &self,
         ) -> Option<Arc<dyn crate::gateway::channel_approval::ChannelApprovalCapability>> {
-            Some(self.capability.clone())
+            (!self.queue_only).then(|| self.capability.clone())
         }
         async fn start(&mut self) -> ChannelResult<()> {
             Ok(())
@@ -852,7 +923,13 @@ mod tests {
             Ok(())
         }
         fn send(&self, _message: OutboundMessage) -> SendOperation {
+            let queue_only = self.queue_only;
             Box::pin(async move {
+                if queue_only {
+                    return Err(crate::gateway::channel::ChannelError::RateLimited {
+                        retry_after_secs: 1,
+                    });
+                }
                 Ok(SendResult {
                     message_id: MessageId::new("m"),
                     timestamp: chrono::Utc::now(),
@@ -938,6 +1015,167 @@ mod tests {
         assert_eq!(task.await.unwrap(), ApprovalOutcome::Unavailable);
         assert!(cap.last_approval_id.lock().unwrap().is_none());
         assert!(mirrors.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ordinary_mirror_answer_survives_blocked_delivery_and_late_poll() {
+        use crate::sandbox::exec_approval::budget::{measure, Failure};
+        for decision in [ApprovalDecisionType::AllowOnce, ApprovalDecisionType::Deny] {
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let registry = registry_with_stub(Arc::new(StubCapability {
+                delivery_pause: Some((entered.clone(), Arc::new(tokio::sync::Notify::new()))),
+                ..StubCapability::new()
+            }))
+            .await;
+            let bus = Arc::new(GatewayEventBus::new());
+            let mut events = bus.subscribe_typed();
+            let bridge = ChannelApprovalBridge::for_test_with_bus(registry, bus);
+            let manager = ExecApprovalManager::new();
+            let (action, channel, conversation) = (action(), channel_id(), conversation_id());
+            let start = tokio::time::Instant::now();
+            let request = measure(
+                start,
+                start + Duration::from_secs(1),
+                bridge.request_for_tool(
+                    &manager,
+                    &action,
+                    &channel,
+                    &conversation,
+                    "telegram:dm:user-1",
+                    Some("user-1"),
+                    10_000,
+                ),
+            );
+            tokio::pin!(request);
+            tokio::select! {
+                _ = entered.notified() => {},
+                _ = &mut request => panic!("delivery should be blocked"),
+            }
+            let GatewayEventFrame::ApprovalRequested { approval_id, .. } =
+                events.try_recv().unwrap()
+            else {
+                panic!("missing mirror")
+            };
+            assert!(manager.resolve(&approval_id, decision, None));
+            tokio::time::advance(Duration::from_secs(2)).await;
+            assert!(
+                matches!(request.await, Err(Failure::Timeout(elapsed)) if elapsed >= Duration::from_secs(2))
+            );
+            assert!(
+                matches!(events.try_recv(), Ok(GatewayEventFrame::ApprovalResolved {approval_id: id, decision: actual, ..}) if id == approval_id && actual == decision)
+            );
+            assert!(events.try_recv().is_err());
+            assert!(manager.list_pending().is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn delivery_deadline_rejects_late_answers_and_keeps_timely_guarded_answers() {
+        use crate::sandbox::exec_approval::budget::{measure, Failure};
+        for timely in [false, true] {
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let registry = registry_with_stub(Arc::new(StubCapability {
+                delivery_pause: Some((entered.clone(), Arc::new(tokio::sync::Notify::new()))),
+                ..StubCapability::new()
+            }))
+            .await;
+            let bridge = ChannelApprovalBridge::new(registry);
+            let manager = ExecApprovalManager::new();
+            let (action, channel, conversation) = (action(), channel_id(), conversation_id());
+            let start = tokio::time::Instant::now();
+            let observed = std::cell::Cell::new(None);
+            let request = measure(
+                start,
+                start + Duration::from_secs(1),
+                crate::sandbox::context::SHELL_SUBMISSION.scope(
+                    Some(Arc::new(ApprovalSource(Mutex::new(true)))),
+                    async {
+                        let response = bridge
+                            .request_for_tool(
+                                &manager,
+                                &action,
+                                &channel,
+                                &conversation,
+                                "telegram:dm:user-1",
+                                Some("user-1"),
+                                10_000,
+                            )
+                            .await;
+                        observed.set(Some(response.outcome));
+                    },
+                ),
+            );
+            tokio::pin!(request);
+            tokio::select! {
+                _ = entered.notified() => {},
+                _ = &mut request => panic!("delivery should be blocked"),
+            }
+            let id = manager.list_pending()[0].record.id.clone();
+            if !timely {
+                tokio::time::advance(Duration::from_secs(1)).await;
+            }
+            assert_eq!(
+                manager.resolve(&id, ApprovalDecisionType::Deny, None),
+                timely
+            );
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(matches!(request.await, Err(Failure::Timeout(_))));
+            assert_eq!(observed.get(), timely.then_some(ApprovalOutcome::Denied));
+            assert!(manager.list_pending().is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_unbudgeted_approval_can_enter_durable_retry() {
+        use crate::gateway::{
+            channel_registry::SendRetryPolicy,
+            delivery_queue::{DeliveryQueueConfig, DeliveryStore},
+        };
+        use crate::sandbox::exec_approval::budget::measure;
+        let store =
+            Arc::new(DeliveryStore::open_in_memory(DeliveryQueueConfig::default()).unwrap());
+        let registry = Arc::new(
+            ChannelRegistry::new()
+                .with_delivery_store(store.clone())
+                .with_send_retry_policy(SendRetryPolicy {
+                    max_rate_limit_retries: 0,
+                    ..Default::default()
+                }),
+        );
+        let mut stub = StubChannel::new(Arc::new(StubCapability::new()));
+        stub.queue_only = true;
+        registry.register(Box::new(stub)).await;
+        let bridge = ChannelApprovalBridge::new(registry);
+        let manager = ExecApprovalManager::new();
+        let (action, channel, conversation) = (action(), channel_id(), conversation_id());
+        let start = tokio::time::Instant::now();
+        let ask = || {
+            bridge.request_for_tool(
+                &manager,
+                &action,
+                &channel,
+                &conversation,
+                "telegram:dm:user-1",
+                Some("user-1"),
+                0,
+            )
+        };
+        let (response, _, _) = measure(start, start + Duration::from_secs(1), ask())
+            .await
+            .unwrap();
+        assert_eq!(response.outcome, ApprovalOutcome::Unavailable);
+        assert_eq!(store.len().unwrap(), 0);
+        assert!(manager.list_pending().is_empty());
+        let mut request = Box::pin(ask());
+        tokio::select! {
+            _ = &mut request => panic!("an unbudgeted queued request must remain answerable"),
+            _ = tokio::time::sleep(Duration::from_millis(200)) => {},
+        }
+        assert_eq!(store.len().unwrap(), 1);
+        let id = manager.list_pending()[0].record.id.clone();
+        drop(request);
+        assert!(manager.list_pending().is_empty());
+        assert!(!manager.resolve(&id, ApprovalDecisionType::AllowOnce, None));
     }
 
     #[tokio::test]

@@ -30,29 +30,32 @@ use tokio::sync::RwLock;
 
 use crate::sandbox::capabilities::{NetworkPolicy, SandboxCapabilities};
 use crate::sandbox::command::{SandboxCommand, SandboxDenialHint, SandboxError, SandboxOutput};
-use crate::sandbox::dns;
 use crate::sandbox::driver::OsSandboxDriverTrait;
-use crate::sandbox::exec_approval::denial_ledger;
-use crate::sandbox::exec_approval::gate::{ApprovalGate, ApprovalOutcome};
-use crate::sandbox::hooks::{SandboxHookContext, SandboxHookResult, SandboxHooks};
+use crate::sandbox::exec_approval::gate::ApprovalGate;
+use crate::sandbox::hooks::SandboxHooks;
 use crate::sandbox::Sandbox;
 use crate::session::service::SessionId;
 
 mod approval;
+mod routing;
+pub(crate) use routing::ApprovalRoute;
 mod env;
 mod path;
+mod prepare;
 mod proxy;
 
 pub use path::session_workspace_dir;
 
+#[cfg(test)]
 pub(crate) use approval::{format_capability_request, format_capability_summary};
 pub(crate) use env::sandbox_env_tag;
 pub(crate) use path::{normalize_path, session_key_to_filename};
-use proxy::maybe_spawn_proxy;
 pub(crate) use proxy::ActiveProxy;
 
 /// Lazy per-session workspace + capability-aware sandbox implementation.
 pub struct WorkspaceSandbox {
+    registry: Option<super::community::CommunityRegistry>,
+    community: Option<(super::SandboxConfig, Arc<super::provider::SandboxProvider>)>,
     workspace_root: PathBuf,
     sessions: Arc<RwLock<HashMap<(SessionId, PathBuf), Arc<SessionWorkspace>>>>,
     os_driver: Arc<dyn OsSandboxDriverTrait>,
@@ -69,7 +72,7 @@ pub struct WorkspaceSandbox {
 struct SessionWorkspace {
     cwd: PathBuf,
     baseline: SandboxCapabilities,
-    granted_elevations: RwLock<HashSet<SandboxCapabilities>>,
+    granted_elevations: RwLock<HashSet<(Option<uuid::Uuid>, SandboxCapabilities)>>,
 }
 
 impl WorkspaceSandbox {
@@ -82,6 +85,8 @@ impl WorkspaceSandbox {
         hooks: SandboxHooks,
     ) -> Self {
         Self {
+            registry: super::community::CommunityRegistry::for_routing(),
+            community: None,
             workspace_root,
             sessions: Arc::new(RwLock::new(HashMap::new())),
             os_driver,
@@ -201,6 +206,7 @@ impl Sandbox for WorkspaceSandbox {
 
         self.os_driver.check_admission().ok()?;
         let workspace = super::context::current_exec_workspace_binding();
+        self.check_native_mode("summary").ok()?;
         let root = match workspace.as_ref() {
             Some(binding) if binding.is_owned_worktree() => resolve_owned_root(binding.root()).ok(),
             Some(binding) => Some(binding.root().to_path_buf()),
@@ -225,10 +231,30 @@ impl Sandbox for WorkspaceSandbox {
             .await
     }
 
+    async fn execute_foreground(
+        &self,
+        request: super::ForegroundCommand<'_>,
+    ) -> super::ForegroundResult {
+        self.route_foreground(request)
+            .await
+            .unwrap_or_else(|error| Err(error).into())
+    }
+
+    fn check_native_mode(&self, mode: &'static str) -> Result<(), SandboxError> {
+        let workspace = super::context::current_exec_workspace_binding();
+        if let Some(workspace) = workspace {
+            self.require_native(workspace.root(), mode)?;
+        } else if let Some(session) = super::context::current_session() {
+            self.require_native(&self.jail_root_for(&session, None), mode)?;
+        }
+        Ok(())
+    }
+
     async fn open_automation_log(
         &self,
         path: PathBuf,
     ) -> Result<super::automation_log::AutomationLog, SandboxError> {
+        self.check_native_mode("automation log")?;
         self.os_driver.check_admission()?;
         let session =
             super::context::current_session().ok_or_else(|| SandboxError::CapabilityDenied {
@@ -245,6 +271,7 @@ impl Sandbox for WorkspaceSandbox {
         }
         let root = self.jail_root_for(&session, workspace.as_ref());
         self.for_session(&session, root.clone(), false).await?;
+        self.require_native(&root, "automation log")?;
         super::automation_log::open(root, path)
             .await
             .map_err(|error| SandboxError::CapabilityDenied {
@@ -257,6 +284,7 @@ impl Sandbox for WorkspaceSandbox {
         cmd: SandboxCommand,
         lifecycle: &super::shell_lifecycle::ShellLifecycle,
     ) -> Result<SandboxOutput, SandboxError> {
+        self.check_native_mode("controlled execution")?;
         if !self.os_driver.supports_shell_lifecycle() {
             return Err(SandboxError::UnsupportedPolicy {
                 platform: self.os_driver.platform(),
@@ -270,14 +298,17 @@ impl Sandbox for WorkspaceSandbox {
 
     #[cfg(target_os = "linux")]
     fn fixed_jsonl_policy(&self) -> Option<Arc<super::shell_policy::ShellPolicy>> {
+        self.check_native_mode("fixed JSONL").ok()?;
         self.shell_policy.clone()
     }
 
     #[cfg(target_os = "linux")]
     fn can_run_fixed_jsonl(&self, config: &crate::Config) -> bool {
-        self.shell_policy
-            .as_ref()
-            .is_some_and(|policy| policy.matches_config(config))
+        self.check_native_mode("fixed JSONL").is_ok()
+            && self
+                .shell_policy
+                .as_ref()
+                .is_some_and(|policy| policy.matches_config(config))
             && self.os_driver.can_run_fixed_jsonl()
     }
 
@@ -290,6 +321,7 @@ impl Sandbox for WorkspaceSandbox {
         deadline: tokio::time::Instant,
     ) -> Result<SandboxOutput, SandboxError> {
         use super::shell_input::{JSONL_ARGS, JSONL_PROGRAM};
+        self.require_native(workspace.path(), "fixed JSONL")?;
 
         if tokio::time::Instant::now() >= deadline {
             return Err(fixed_jsonl_startup_expired());
@@ -327,11 +359,14 @@ impl Sandbox for WorkspaceSandbox {
     }
 
     fn terminal_adapters(&self) -> Vec<aleph_sandbox_provider_ipc::capabilities::TerminalAdapter> {
+        if self.check_native_mode("terminal").is_err() {
+            return Vec::new();
+        }
         self.os_driver.terminal_adapters()
     }
 
     fn can_run_git(&self, root: &std::path::Path) -> bool {
-        self.os_driver.can_run_git(root)
+        self.require_native(root, "fixed Git").is_ok() && self.os_driver.can_run_git(root)
     }
 
     async fn prepare_git(
@@ -340,6 +375,7 @@ impl Sandbox for WorkspaceSandbox {
         session_id: crate::session::service::SessionId,
         timeout: std::time::Duration,
     ) -> Result<PreparedGit, SandboxError> {
+        self.require_native(workspace.path(), "fixed Git")?;
         if !self.can_run_git(workspace.path())
             || !super::context::current_exec_workspace_binding().is_some_and(|binding| {
                 !binding.is_owned_worktree()
@@ -398,6 +434,7 @@ impl Sandbox for WorkspaceSandbox {
     }
 
     fn managed_preflight(&self) -> Result<(), SandboxError> {
+        self.check_native_mode("managed execution")?;
         self.os_driver.managed_spawn_preflight()
     }
 
@@ -409,6 +446,7 @@ impl Sandbox for WorkspaceSandbox {
         &self,
         cmd: SandboxCommand,
     ) -> Result<crate::sandbox::managed::ManagedSpawn, SandboxError> {
+        self.require_native(&self.command_root(&cmd), "managed execution")?;
         if cmd.stdin.is_some() {
             return Err(SandboxError::Other(
                 "managed spawn takes no pre-baked stdin: the owner writes the launch secret".into(),
@@ -479,6 +517,7 @@ impl WorkspaceSandbox {
             #[cfg(target_os = "linux")]
             WorkspaceExecution::FixedJsonl { control, .. } => Some(control),
         };
+        self.require_native(&self.command_root(&cmd), "native execution")?;
         self.os_driver.execution_preflight()?;
         // Only admission is safe to drop. Once in `run`, the driver must
         // retain ownership until it can confirm cleanup.
@@ -633,6 +672,7 @@ impl WorkspaceSandbox {
 
 #[derive(Debug, Clone)]
 pub(crate) struct DispatchPaths {
+    native_registry: Option<super::community::CommunityRegistry>,
     workspace_root: PathBuf,
     requested_cwd: PathBuf,
     approved_cwd: PathBuf,
@@ -641,6 +681,9 @@ pub(crate) struct DispatchPaths {
 
 impl DispatchPaths {
     pub(crate) fn revalidate(&self) -> Result<PathBuf, SandboxError> {
+        if let Some(registry) = &self.native_registry {
+            routing::verify_native(registry, &self.workspace_root)?;
+        }
         if let Some((path, root)) = &self.owned_root {
             if resolve_owned_root(path)? != *root {
                 return Err(SandboxError::CapabilityDenied {
@@ -729,94 +772,14 @@ struct PreparedCommand {
 }
 
 impl WorkspaceSandbox {
-    // rust-doctor-disable-next-line high-cyclomatic-complexity
     async fn prepare_command(
         &self,
         mut cmd: SandboxCommand,
         startup_deadline: Option<tokio::time::Instant>,
         admission: Admission<'_>,
     ) -> Result<PreparedCommand, SandboxError> {
-        let workspace = super::context::current_exec_workspace_binding();
-        let owned_path = workspace
-            .as_ref()
-            .filter(|binding| binding.is_owned_worktree())
-            .map(super::context::ExecWorkspace::root);
-        let owned_root = owned_path.map(resolve_owned_root).transpose()?;
-
-        // Hook context is created on-demand at each call site rather than
-        // once at the top: it borrows `&cmd`, which would block the SP-4
-        // DNS step from acquiring `&mut cmd.capabilities`. Per-call ctx
-        // construction is zero-cost (two pointer copies) and matches NLL
-        // semantics.
-        let confirmation = match self.hooks.run_before(&SandboxHookContext::new(&cmd)).await {
-            SandboxHookResult::Allow => None,
-            SandboxHookResult::Confirm { reason } => Some(reason),
-            SandboxHookResult::Deny { reason } => {
-                return Err(SandboxError::CapabilityDenied { reason });
-            }
-        };
-
-        let jail_root = owned_root
-            .clone()
-            .unwrap_or_else(|| self.jail_root_for(&cmd.session_id, workspace.as_ref()));
-        let ws = self
-            .for_session(&cmd.session_id, jail_root, owned_root.is_some())
-            .await?;
-
-        // The requested cwd in LEXICAL form (`.`/`..` folded, every symlink
-        // component still spelled out as the caller wrote it). Kept next to the
-        // resolved `cwd` below because canonicalisation erases exactly the
-        // components that make a path swappable, and the post-approval
-        // re-validation has to re-walk the path as it was asked for.
-        let requested_cwd = match &cmd.cwd {
-            // rust-doctor-disable-next-line excessive-clone
-            None => ws.cwd.clone(),
-            Some(p) => normalize_path(p, &ws.cwd),
-        };
-
-        let mut cwd = if cmd.cwd.is_none() {
-            // The session workspace root itself. Handed to the driver in the
-            // same lexical form the rest of the policy is built from —
-            // deliberately NOT canonicalised, because `execution_policy` derives its
-            // writable-root rules from this exact string and rewriting
-            // `/var/…` to `/private/var/…` here would change the profile, not
-            // just the working directory.
-            // rust-doctor-disable-next-line excessive-clone
-            requested_cwd.clone()
-        } else {
-            // Canonicalize before the containment check: a symlink
-            // inside the workspace can satisfy a purely lexical
-            // `starts_with` check while resolving to a target
-            // outside the jail. Both sides are canonicalized so the
-            // comparison is symlink-aware; a cwd that cannot be
-            // resolved (missing directory / dangling link) is
-            // treated as outside and denied.
-            //
-            // This verdict is only true as of *now*: if this call goes on to
-            // wait for a human at the approval gate below, it is re-taken by
-            // `revalidate_cwd_containment` before the path is used.
-            let real_root = match tokio::fs::canonicalize(&ws.cwd).await {
-                Ok(r) => r,
-                Err(_) => {
-                    return Err(SandboxError::CapabilityDenied {
-                        reason: "workspace root cannot be resolved".into(),
-                    });
-                }
-            };
-            let resolved = tokio::fs::canonicalize(&requested_cwd)
-                .await
-                .ok()
-                .filter(|real| real.starts_with(&real_root));
-            match resolved {
-                Some(real_cwd) => real_cwd,
-                None => {
-                    return Err(SandboxError::CapabilityDenied {
-                        reason: "cwd outside workspace root".into(),
-                    });
-                }
-            }
-        };
-
+        self.require_native(&self.command_root(&cmd), "native execution")?;
+        let (ws, paths, confirmation) = self.prepare_workspace(&cmd, true).await?;
         let managed = matches!(admission, Admission::Managed);
         if let Admission::FixedGit(pending) = admission {
             if !cmd.capabilities.is_within(&ws.baseline) {
@@ -825,363 +788,24 @@ impl WorkspaceSandbox {
                 });
             }
             *pending = confirmation;
-        } else if let Some(reason) = confirmation {
-            approval::confirm_command(&self.approval_gate, &cmd, &cwd, reason, None).await?;
-        }
-
-        let normalized_caps = cmd.capabilities.normalized();
-        if !cmd.capabilities.is_within(&ws.baseline) {
-            let already_granted = {
-                let granted = ws.granted_elevations.read().await;
-                granted.iter().any(|g| normalized_caps.is_within(g))
-            };
-            if !already_granted {
-                let reason = format_capability_request(&cmd.program, &cmd.capabilities);
-                // Denial ledger: a prior refusal of this exact elevation — or a
-                // session past the denial threshold — auto-denies without
-                // re-prompting (blind-retry guard + circuit breaker). The
-                // fingerprint keys on the deterministic capability SUMMARY
-                // (`format_capability_summary` over the NORMALIZED caps) — never
-                // on `reason`, which appends the model-controlled `justification`:
-                // folding that in would let the model mint a fresh fingerprint for
-                // the same escalation just by rewording its reason, defeating this
-                // guard. Path order is neutralized by `normalized_caps`.
-                // `denial_ledger::ledger_key`, NOT `session_key_to_filename`:
-                // the latter names this session's workspace *directory*, and
-                // keying the ledger with it put this gate in a different bucket
-                // from the tool confirm gate, so neither saw the other's
-                // refusals. A filename encoder is not an identity.
-                let led_key = denial_ledger::ledger_key(&cmd.session_id);
-                let fingerprint = denial_ledger::action_fingerprint(
-                    &cmd.program,
-                    &format_capability_summary(&cmd.program, &normalized_caps),
-                );
-                if let Some(reason_kind) =
-                    denial_ledger::global().is_blocked(&led_key, &fingerprint)
-                {
-                    tracing::info!(
-                        program = %cmd.program,
-                        denial = ?reason_kind,
-                        "capability elevation auto-denied by denial ledger: {}",
-                        reason_kind.agent_hint()
-                    );
-                    return Err(SandboxError::CapabilityDenied {
-                        reason: format!(
-                            "elevated capability previously denied this session. {}",
-                            reason_kind.agent_hint()
-                        ),
-                    });
-                }
-                // The card shows the real command line (redacted), not just the
-                // program: `python` says nothing about what it is about to do
-                // with the network capability it is asking for.
-                let action = crate::sandbox::exec_approval::ApprovalAction::for_command(
-                    &cmd.program,
-                    &cmd.args,
-                    cmd.cwd.as_deref(),
-                    &reason,
-                );
-                // §6.1: the park is a fact BEFORE the park. Same writer and
-                // same anchor as the tool-confirm gate: this card is raised
-                // inside the shell tool's own `execute`, after its
-                // `ToolCallRequested`, under the `CallIdentity` the harness
-                // scoped around that call (`bash_exec::spawn_background`
-                // re-enters it for a detached job, whose card then lands after
-                // the spawning call's receipt — the reducer reads that shape
-                // as nothing to mark). Awaited to the store before the
-                // requester is entered; the park proceeds without its stamp
-                // (a lost stamp reads "outcome unknown", U3's safe direction).
-                crate::session::call_log::emit_for_ambient_call(
-                    &cmd.session_id,
-                    &cmd.tool_name,
-                    "capability elevation park",
-                    |turn_id, call_id| crate::session::events::SessionEvent::ToolCallParked {
-                        turn_id,
-                        call_id,
-                        reason: crate::session::events::ParkReason::Approval,
-                    },
+        } else {
+            if let Some(reason) = confirmation {
+                approval::confirm_command(
+                    &self.approval_gate,
+                    &cmd,
+                    &paths.approved_cwd,
+                    reason,
+                    None,
                 )
-                .await;
-                // From here the call is parked on a person: the card can sit on
-                // a screen for minutes, and everything the earlier cwd check
-                // observed goes stale the moment we yield.
-
-                let response = self
-                    .approval_gate
-                    .request_approval_for_action(&action)
-                    .await;
-                // The approval ledger and the grant lock may both suspend. Never
-                // publish a session elevation using an earlier admission check.
-                let outcome = if response.outcome.is_approved() {
-                    let mut granted = ws.granted_elevations.write().await;
-                    super::context::with_shell_submission(|| {
-                        granted.insert(normalized_caps);
-                        response.outcome
-                    })
-                    .unwrap_or(ApprovalOutcome::Unavailable)
-                } else {
-                    response.outcome
-                };
-                match outcome {
-                    // Every grant flavour elevates; this path already caches the
-                    // grant per-session in `granted_elevations`, so a one-shot
-                    // `Approved` and a session-scoped `ApprovedForSession` are
-                    // equivalent here.
-                    //
-                    // `ApprovedAlways` is listed for exhaustiveness and is
-                    // unreachable: `ApprovalAction::for_command` raises this
-                    // card at the session ceiling, so the resolver narrows an
-                    // "always" before it can get here. There is no persistent
-                    // tier for capability elevations — `granted_elevations` is
-                    // per-workspace and per-session — and honouring one here
-                    // would persist an elevation nothing can list or revoke.
-                    ApprovalOutcome::Approved
-                    | ApprovalOutcome::ApprovedForSession
-                    | ApprovalOutcome::ApprovedAlways => {
-                        // A yes ends the run of consecutive refusals the
-                        // brute-force breaker counts. Both gates share one
-                        // session bucket (`led_key`), so the reset belongs at
-                        // both — omitting it here would leave the breaker
-                        // counting refusals across an approval, which is the
-                        // cumulative behaviour that made "consecutive" a lie.
-                        denial_ledger::global().record_approval(&led_key);
-                        // §6.1, the release. The park above told the log
-                        // "this call never ran"; from here the command is
-                        // about to be spawned, so a crash after this point is
-                        // OUTCOME UNKNOWN again — the reducer clears `parked`
-                        // only on this row (or a `ToolCallDenied` / a receipt).
-                        // Without it an approved-and-executed elevation read
-                        // "NOT EXECUTED … call it again" after a restart: the
-                        // confident direction, inviting a second `git push`.
-                        // Same writer, same anchor and same best-effort rule as
-                        // the park: awaited before the spawn, never allowed to
-                        // overturn the human's yes. `User`, not `Trusted`: a
-                        // person answered this card (a standing elevation grant
-                        // never reaches this block — `already_granted` above).
-                        crate::session::call_log::emit_for_ambient_call(
-                            &cmd.session_id,
-                            &cmd.tool_name,
-                            "capability elevation approval",
-                            |turn_id, call_id| {
-                                crate::session::events::SessionEvent::ToolCallApproved {
-                                    turn_id,
-                                    call_id,
-                                    by: crate::session::events::ApprovalSource::User,
-                                    at: crate::session::events::now_ms(),
-                                }
-                            },
-                        )
-                        .await;
-                    }
-                    ApprovalOutcome::Denied
-                    | ApprovalOutcome::Timeout
-                    | ApprovalOutcome::Unavailable => {
-                        // Remember the refusal so the next blind retry of this
-                        // exact elevation is short-circuited above. A `Timeout`
-                        // (an expired card) and an `Unavailable` (nobody was
-                        // ever asked) are passed but dropped by the ledger —
-                        // see `DenialLedger::record_denial`. The mapping is the
-                        // confirm gate's, not a second copy: spelling it inline
-                        // is how both gates ended up filing "the transport
-                        // failed" as "the user said no".
-                        let reason_kind = denial_ledger::DenialReason::for_refusal(outcome)
-                            .unwrap_or(denial_ledger::DenialReason::UserRejected);
-                        // Capture the circuit-breaker trip edge and mirror the
-                        // tool-confirm gate's anti-reference-bypass purge: when
-                        // this refusal is the one that crosses the brute-force
-                        // denial threshold, wipe THIS session's offloaded
-                        // tool-result cache so a now-paused adversarial session
-                        // cannot mine results cached under an earlier, more
-                        // permissive moment via `ctx_search` / `read_file`. Both
-                        // gates share one session bucket (same `led_key`), so the
-                        // breaker can trip here too; the sandbox layer holds no
-                        // injected `result_store`, so it purges via the
-                        // process-global one — `led_key` is the read path's scope
-                        // string byte-for-byte.
-                        let just_paused = denial_ledger::global().record_denial(
-                            &led_key,
-                            &fingerprint,
-                            reason_kind,
-                        );
-                        if just_paused {
-                            if let Some(store) =
-                                crate::tools::result_store::global_tool_result_store()
-                            {
-                                crate::tools::result_store::ToolResultStore::for_session(
-                                    &store,
-                                    led_key.as_str(),
-                                )
-                                .purge_all()
-                                .await;
-                                tracing::warn!(
-                                    session = %led_key,
-                                    "denial circuit-breaker tripped at elevation gate — \
-                                     purged offloaded tool-result cache (anti-reference-bypass)"
-                                );
-                            }
-                        }
-                        // Relay the human's stated reason (if any) so the model
-                        // re-plans on it instead of a bare "denied".
-                        let user_reason = response
-                            .deny_reason
-                            .as_deref()
-                            .map(|r| format!(" The user said: \"{r}\"."))
-                            .unwrap_or_default();
-                        // Only say "user denied" when a user actually did. This
-                        // sentence reaches the model, which relays it to the
-                        // person it is talking to; on an unwired requester, a
-                        // failed delivery or an unattended run it named a
-                        // decision nobody had made.
-                        let lead = if reason_kind.is_a_human_decision() {
-                            "user denied elevated capability request."
-                        } else {
-                            "elevated capability request was not authorized — nobody was asked."
-                        };
-                        // The deny arm speaks too (the twin of the release
-                        // above): the `CapabilityDenied` below becomes the
-                        // call's `ToolError` receipt, but a crash between this
-                        // refusal and that receipt would otherwise still read
-                        // "parked" — a card nobody is looking at any more. The
-                        // trail is the confirm gate's sentence, not a second
-                        // spelling of it.
-                        let trail = reason_kind.refusal_trail(outcome);
-                        crate::session::call_log::emit_for_ambient_call(
-                            &cmd.session_id,
-                            &cmd.tool_name,
-                            "capability elevation refusal",
-                            |turn_id, call_id| {
-                                crate::session::events::SessionEvent::ToolCallDenied {
-                                    turn_id,
-                                    call_id,
-                                    reason: trail,
-                                    at: crate::session::events::now_ms(),
-                                }
-                            },
-                        )
-                        .await;
-                        return Err(SandboxError::CapabilityDenied {
-                            reason: format!("{lead}{user_reason} {}", reason_kind.agent_hint()),
-                        });
-                    }
-                }
+                .await?;
             }
+            self.approve_elevation(&cmd, &ws, None).await?;
         }
 
-        // Cycle 6 Phase A — managed in-process proxy.
-        //
-        // When `NetworkPolicy::AllowHosts` is in effect and the platform
-        // can reach loopback (macOS Seatbelt, Windows AppContainer), we
-        // spawn a per-call HTTP CONNECT + SOCKS5 proxy bound to
-        // `127.0.0.1:0`, enforce the hostname allowlist there, and
-        // collapse the OS-level network policy to "loopback only".
-        // Standard `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` env vars
-        // are injected so HTTP clients route through us.
-        //
-        // Linux bwrap reaches the proxy via the Phase B netns→UDS→loopback
-        // bridge: `maybe_spawn_proxy` additionally spawns a host bridge and
-        // injects a route spec env var that the driver + `sandbox-init`
-        // consume. The returned guard keeps the proxy (and bridge) alive.
-        let active_proxy: Option<ActiveProxy> =
-            maybe_spawn_proxy(&self.os_driver, &mut cmd).await?;
-
-        // SP-4: pre-resolve any hostnames in AllowHosts to IPs before the
-        // driver builds its profile. After the proxy rewrite above this
-        // is a no-op for the proxy path (capability becomes IP-only), but
-        // it's still required for `AllowAll` (no-op) and for the Linux
-        // fallback path where AllowHosts goes straight to the driver.
-        dns::resolve_hosts_in_capabilities(&mut cmd.capabilities).await?;
-
-        if managed {
-            self.refuse_managed_fork(&cmd)?;
-        }
-
-        // Effective wall-clock timeout, most-specific first: an explicit
-        // per-command `timeout` wins; else the capability-level `timeout_secs`
-        // override (the documented per-call ceiling); else the sandbox-wide
-        // default. This is the single authoritative timeout for execution:
-        // `SandboxCapabilities.timeout_secs` is the only timeout carrier — no
-        // OS-profile timeout is derived or enforced.
-        let timeout = cmd
-            .timeout
-            .or_else(|| cmd.capabilities.timeout_secs.map(Duration::from_secs))
-            .unwrap_or(self.default_timeout);
-        let started = tokio::time::Instant::now();
-        let command_deadline = started.checked_add(timeout).ok_or_else(|| {
-            SandboxError::ExecutionFailed("sandbox command timeout is out of range".into())
-        })?;
-        let deadline =
-            startup_deadline.map_or(command_deadline, |fixed| fixed.min(command_deadline));
-        let provider_generation =
-            tokio::time::timeout_at(deadline, self.os_driver.prepare_execution())
-                .await
-                .map_err(|_| SandboxError::Timeout {
-                    elapsed_ms: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
-                    partial_stdout: Vec::new(),
-                    partial_stderr: Vec::new(),
-                    drain_incomplete: false,
-                })??;
-        let timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if timeout.is_zero() {
-            return Err(SandboxError::Timeout {
-                elapsed_ms: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
-                partial_stdout: Vec::new(),
-                partial_stderr: Vec::new(),
-                drain_incomplete: false,
-            });
-        }
-
-        // Recheck after approval, proxy/DNS work and backend startup. The provider
-        // uses these same facts after waiting for transport admission.
-        let dispatch_paths = DispatchPaths {
-            workspace_root: ws.cwd.clone(),
-            requested_cwd,
-            approved_cwd: cwd.clone(),
-            owned_root: owned_path.map(Path::to_owned).zip(owned_root.clone()),
-        };
-        let reverified = dispatch_paths.revalidate()?;
-        // The implicit cwd keeps the lexical workspace root used to build the policy.
-        if cmd.cwd.is_some() {
-            cwd = reverified;
-        }
-
-        let policy_root = owned_root.as_deref().unwrap_or(&cwd);
-        let mut profile = self
-            .os_driver
-            .execution_policy(&cmd.capabilities, policy_root)?;
-        profile.dispatch_paths = Some(dispatch_paths);
-        profile.provider_generation = provider_generation;
-        if let Some(root) = owned_root {
-            cmd.env.insert(
-                "CARGO_TARGET_DIR".into(),
-                root.join("target").to_string_lossy().into_owned(),
-            );
-        }
-
-        // Codex-inspired child-process annotations: spawned processes can
-        // detect they're running under a sandbox without round-tripping
-        // through any API. Useful for scripts that adapt behaviour
-        // (e.g. skip network probes when network is denied). We inject
-        // here — after capability check / DNS resolution, before driver
-        // run — so the env reflects the actual posture this call executes
-        // under. Caller-supplied env wins if it set the same keys
-        // explicitly; otherwise we annotate.
-        let env_tag = sandbox_env_tag(self.os_driver.platform());
-        cmd.env
-            .entry("ALEPH_SANDBOX".to_string())
-            .or_insert_with(|| env_tag.to_string());
-        if matches!(cmd.capabilities.network, NetworkPolicy::None) {
-            cmd.env
-                .entry("ALEPH_SANDBOX_NETWORK_DISABLED".to_string())
-                .or_insert_with(|| "1".to_string());
-        }
-
-        Ok(PreparedCommand {
-            cmd,
-            cwd,
-            profile,
-            timeout,
-            active_proxy,
-        })
+        self.require_native(&paths.workspace_root, "native execution")?;
+        let active_proxy = self.prepare_environment(&mut cmd, managed).await?;
+        self.prepare_dispatch(cmd, paths, startup_deadline, active_proxy)
+            .await
     }
 }
 
@@ -1343,7 +967,9 @@ mod tests {
 
     use crate::sandbox::capabilities::NetworkPolicy;
     use crate::sandbox::driver::ExecutionPolicy;
-    use crate::sandbox::exec_approval::gate::ApprovalRequester;
+    use crate::sandbox::exec_approval::denial_ledger;
+    use crate::sandbox::exec_approval::gate::{ApprovalOutcome, ApprovalRequester};
+    use crate::sandbox::hooks::{SandboxHookContext, SandboxHookResult};
     use crate::sync_primitives::Mutex;
 
     #[cfg(target_os = "linux")]
@@ -1445,6 +1071,7 @@ mod tests {
     /// A no-op driver for tests — avoids invoking the real macOS sandbox-exec.
     struct FakeDriver {
         run_count: Arc<RwLock<u32>>,
+        events: Mutex<Vec<&'static str>>,
         startup: Option<Arc<tokio::sync::Notify>>,
     }
 
@@ -1452,6 +1079,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 run_count: Arc::new(RwLock::new(0)),
+                events: Mutex::new(Vec::new()),
                 startup: None,
             }
         }
@@ -1472,6 +1100,7 @@ mod tests {
         }
 
         async fn prepare_execution(&self) -> Result<Option<u64>, SandboxError> {
+            self.events.lock().unwrap().push("prepare_execution");
             if let Some(started) = &self.startup {
                 started.notify_one();
                 std::future::pending::<()>().await;
@@ -1491,6 +1120,7 @@ mod tests {
             _max_output_bytes: usize,
             _lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,
         ) -> Result<SandboxOutput, SandboxError> {
+            self.events.lock().unwrap().push("run");
             *self.run_count.write().await += 1;
             Ok(SandboxOutput {
                 stdout: b"ok".to_vec(),
@@ -1727,6 +1357,195 @@ mod tests {
         hooks: SandboxHooks,
     ) -> WorkspaceSandbox {
         WorkspaceSandbox::new(tmp.path().to_path_buf(), driver, gate, hooks)
+    }
+
+    #[async_trait]
+    impl crate::sandbox::hooks::SandboxBeforeHook for FakeDriver {
+        async fn before(&self, ctx: SandboxHookContext<'_>) -> SandboxHookResult {
+            self.events.lock().unwrap().push("before");
+            if ctx.command.program == "git" {
+                SandboxHookResult::Confirm {
+                    reason: "fixed query".into(),
+                }
+            } else {
+                SandboxHookResult::Allow
+            }
+        }
+    }
+
+    #[async_trait]
+    impl ApprovalRequester for FakeDriver {
+        async fn request_approval(
+            &self,
+            _: &crate::sandbox::exec_approval::ApprovalAction,
+        ) -> crate::sandbox::exec_approval::ApprovalResponse {
+            self.events.lock().unwrap().push("approval");
+            ApprovalOutcome::Approved.into()
+        }
+    }
+
+    #[tokio::test]
+    async fn prepare_preserves_stage_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let driver = Arc::new(FakeDriver::new());
+        let sandbox = build_sandbox(
+            &tmp,
+            driver.clone(),
+            Arc::new(ApprovalGate::new(Some(driver.clone()))),
+            SandboxHooks::new().with_before(driver.clone()),
+        );
+        let mut cmd = workspace_probe_command(None);
+        cmd.capabilities.network = NetworkPolicy::AllowAll;
+        let root = tmp.path().join(session_key_to_filename(&cmd.session_id));
+        assert!(!root.exists());
+        sandbox.execute(cmd).await.unwrap();
+        assert!(root.is_dir());
+        let events = std::mem::take(&mut *driver.events.lock().unwrap());
+        assert_eq!(events, ["before", "approval", "prepare_execution", "run"]);
+
+        let mut git = workspace_probe_command(None);
+        git.program = "git".into();
+        let expected = tmp.path().join(session_key_to_filename(&git.session_id));
+        let mut pending = None;
+        let prepared = sandbox
+            .prepare_command(git, None, Admission::FixedGit(&mut pending))
+            .await
+            .unwrap();
+        assert_eq!(prepared.cwd, expected);
+        assert_eq!(pending.as_deref(), Some("fixed query"));
+        assert_eq!(
+            *driver.events.lock().unwrap(),
+            ["before", "prepare_execution"]
+        );
+    }
+
+    struct ParkedApproval {
+        guard: tokio::sync::Semaphore,
+        asked: tokio::sync::Notify,
+        answer: tokio::sync::Notify,
+    }
+
+    impl ParkedApproval {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                guard: tokio::sync::Semaphore::new(1),
+                asked: Default::default(),
+                answer: Default::default(),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl ApprovalRequester for ParkedApproval {
+        async fn request_approval(
+            &self,
+            _: &crate::sandbox::exec_approval::ApprovalAction,
+        ) -> crate::sandbox::exec_approval::ApprovalResponse {
+            let _guard = self.guard.try_acquire().unwrap();
+            self.asked.notify_one();
+            self.answer.notified().await;
+            ApprovalOutcome::Approved.into()
+        }
+    }
+
+    #[tokio::test]
+    async fn prepare_cancellation_releases_guards() {
+        use crate::sandbox::shell_lifecycle::ShellLifecycle;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let driver = Arc::new(FakeDriver::new());
+        let card = ParkedApproval::new();
+        let sandbox = build_sandbox(
+            &tmp,
+            driver.clone(),
+            Arc::new(ApprovalGate::new(Some(card.clone()))),
+            SandboxHooks::new(),
+        );
+        let mut cmd = workspace_probe_command(None);
+        cmd.capabilities.network = NetworkPolicy::AllowAll;
+        let control = ShellLifecycle::default();
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(sandbox.execute_controlled(cmd, &control), async {
+                card.asked.notified().await;
+                assert_eq!(card.guard.available_permits(), 0);
+                control.request_cancel();
+            })
+        })
+        .await
+        .expect("cancellation must interrupt the approval wait");
+        assert!(
+            matches!(result, Err(SandboxError::ExecutionFailed(reason)) if reason == "shell launch cancelled")
+        );
+        let dispatch_count = *driver.run_count.read().await;
+        let live_guards = 1 - card.guard.available_permits();
+        assert_eq!(dispatch_count, 0);
+        assert_eq!(live_guards, 0);
+    }
+
+    #[tokio::test]
+    async fn prepare_rejects_replaced_generation_during_approval() {
+        use crate::sandbox::context::{ShellSubmission, SHELL_SUBMISSION};
+        use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+
+        struct FirstGeneration(AtomicU64);
+        impl ShellSubmission for FirstGeneration {
+            fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+                if self.0.load(SeqCst) == 1 {
+                    send();
+                }
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let driver = Arc::new(FakeDriver::new());
+        let card = ParkedApproval::new();
+        let sandbox = build_sandbox(
+            &tmp,
+            driver.clone(),
+            Arc::new(ApprovalGate::new(Some(card.clone()))),
+            SandboxHooks::new(),
+        );
+        let mut cmd = workspace_probe_command(None);
+        cmd.capabilities.network = NetworkPolicy::AllowAll;
+        let session = cmd.session_id.clone();
+        let root = sandbox.jail_root_for(&session, None);
+        let source = Arc::new(FirstGeneration(AtomicU64::new(1)));
+        let request = SHELL_SUBMISSION.scope(Some(source.clone()), sandbox.execute(cmd));
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(request, async {
+                card.asked.notified().await;
+                source.0.store(2, SeqCst);
+                card.answer.notify_one();
+            })
+        })
+        .await
+        .expect("the stale approval must be rejected");
+        assert!(matches!(result, Err(SandboxError::CapabilityDenied { .. })));
+        let ws = sandbox.for_session(&session, root, false).await.unwrap();
+        assert!(ws.granted_elevations.read().await.is_empty());
+        assert!(driver.events.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn prepare_rejects_expired_startup_deadline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let driver = Arc::new(FakeDriver::new());
+        let sandbox = build_sandbox(
+            &tmp,
+            driver.clone(),
+            build_gate_auto_deny(),
+            SandboxHooks::new(),
+        );
+        let expired = tokio::time::Instant::now() - Duration::from_secs(1);
+        let result = sandbox
+            .prepare_command(
+                workspace_probe_command(None),
+                Some(expired),
+                Admission::Ordinary,
+            )
+            .await;
+        assert!(matches!(result, Err(SandboxError::Timeout { .. })));
+        assert_eq!(*driver.run_count.read().await, 0);
     }
 
     #[tokio::test]
@@ -3541,7 +3360,16 @@ mod tests {
                 alias.join("checkout"),
                 real_parent,
             )),
-            sandbox.execute(workspace_probe_command(Some("src".into()))),
+            async {
+                ApprovalRoute::capture(
+                    tokio_util::sync::CancellationToken::new(),
+                    sandbox.registry.as_ref(),
+                    || None,
+                )
+                .unwrap()
+                .scope(sandbox.execute(workspace_probe_command(Some("src".into()))))
+                .await
+            },
         )
         .await
         .unwrap();

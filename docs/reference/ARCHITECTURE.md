@@ -111,9 +111,13 @@
 
 ProviderRegistry preflights the batch and revision under its write lock. It submits retained tokens, exact local withdrawal tokens and new bindings to OwnershipTree. OwnershipTree checks generations and source expiry under its lock. Retained entries keep their revisions. A retain-only transaction can publish routes without a catalog change or notification. Each registration token identifies its issuing tree. Matching IDs, scopes and binding numbers across trees cannot grant admission, retire or roll back a local binding. Replacing an ID creates a fresh binding. Visibility is part of the ownership key, so a scope change retires the binding in the previous scope. Normal publication runs the callback under the write guard. A change advances one provider revision and triggers one notification after unlock. At revision exhaustion, a batch containing new rows fails in full. A withdrawal without new rows can still revoke matching tree bindings. It preserves catalog entries and the revision, skips the publication callback and notifies only on actual revocation. ZahirFacade reads one catalog by audience, scope and live binding. These declarations admit operators and trusted in-process callers. Ordinary providers and Skills stay private to this discovery path. After releasing the read lock, the host matches live Channel status by ID and generation and omits stale or missing instances. The encoder moves the admitted descriptor and schema values for this call into the response. The transport serializes it to bytes. RPC and Zahir snapshot cursors still track Special and Tool respectively. Neither represents a cross-source revision.
 
-[发现请求](../../src/gateway/handlers/capabilities.rs)可多次读取 Provider 目录。Voice 需要存活的来源。非成员路径即使缺少 Browser 来源也会查询其目录项，仅在有 Sandbox 来源时查询该项。Graph 不读取这个目录。上述单项查询与受管资源扫描各自加锁，期间可以发生替换。一次扫描中的受管批次保持完整。[并发实测](../superpowers/runs/2026-12-12-zahir-discovery-lock-contention.md)分别记录了这些读取与写者的等待。
+[发现请求](../../src/gateway/handlers/capabilities.rs)可以多次读取 Provider 目录。Voice 需要存活的来源，非成员路径会查询 Browser 项，Graph 不读该目录。[既有争用实验](../superpowers/runs/2026-12-12-zahir-discovery-lock-contention.md)记录的是当时的读取路径。当前受管资源一次扫描保持批次完整，单项读取、社区刷新和状态复核之间允许发生替换。
 
-Discovery can read the provider registry more than once. Voice needs a live source. For non-members, Browser checks its entry even without a source, Sandbox requires a source and Graph skips this registry. Each lookup and the owned-resource scan acquire separate guards. A replacement can occur between them while the scanned batch stays intact. The contention report measures each wait alongside the writer.
+**Sandbox Capability 契约**
+
+- 启动时 [ProjectionHost](../../src/capability/projection_host.rs) 把同一 `Arc<SandboxProvider>` 交给 `ZahirFacade::mount_sandbox`。[OwnedResource::sandbox](../../src/capability/owned_resource.rs) 复用 owner 的实际句柄、注册和 schema 指纹。`aleph/resources/sandbox` 是运维可见的 `Resource`，owner 和 lifetime 为 Runtime，`revision` 和 schema 版本均为 1，提供 `ProviderLifecycle`，不可直接调用。原生 `ProviderId` 为 `sandbox`，传输为 `Bridge`。`sandbox:native` 是[启停设置](CAPABILITY_SETTINGS.md)的稳定 ID。`capabilities.describe` 和诊断可以读取冷态及禁用状态，执行仍需通过 owner 的异步准入。
+- [ZahirFacade](../../src/capability/zahir_facade.rs) 在目录读锁外向原生 owner 采样，再按注册令牌、来源实例、树代次与有效期复核，失效则舍弃。只有原生和社区沙箱描述需要复制令牌。社区刷新单独串行，读跨进程登记状态时不占 Provider 目录锁，按来源代次增量发布。描述在最后一次异步等待后检查访问域。查询、授权和执行各有检查点，目录游标不能代替执行租约。
+- `aleph/resources/sandbox.<id>` 标识社区来源。只有当前授权且实际存活的匹配进程才能支撑可用状态和有效租约。进程退役、来源替换或撤权后须重新验证。[状态字段和公开协议](SANDBOX.md#社区沙箱协议)与原生私有 IPC 分开演进。桌面 IPC 与 Gateway 共享 Core 的权限和执行决策，桌面 Bridge 职责不变。
 
 [第五轮原子发布实验](../superpowers/runs/2026-12-13-zahir-atomic-publication.md)使用增量更新合入前的实现。当前目录按全局 ID 去重，树按 ID 和可见域检查冲突。树按安装顺序返回令牌，目录按相同顺序配对。目录写锁和树锁同时保护目录更新与发布回调。
 
@@ -584,15 +588,7 @@ before its Gateway RPC handlers, independently of the optional result store. MCP
 restart failures emit `ServerCrashed`, allowing the existing bridge to remove stale
 handlers before a later turn snapshots the tool surface.
 
-Exec-class tools (`code_exec`, `bash_exec`) route through an additional
-**Sandbox layer** (`src/sandbox/`) between the tool and process execution.
-The sandbox owns per-session workspace provisioning
-(`~/.aleph/workspaces/{session_id}/`), capability enforcement, and OS-level
-seatbelt isolation via `OsSandboxDriver`. Tool-level permissions
-(`ScopedToolService`) gate *whether* a call runs; the sandbox's capability check
-gates *what the subprocess can do* once it is allowed to run. See
-[SANDBOX.md](./SANDBOX.md) for the six-step execute pipeline and testing
-pattern.
+`ScopedToolService` 检查工具调用权限，`WorkspaceSandbox` 管理工作区、策略与审批。受信根优先，缺省时使用会话键的摘要建立目录。原生 Provider 在第一次获准执行时启动，负责平台隔离和回收。显式授权社区来源的目录只接受其支持的前台请求，拒绝时保留原选择。Core 负责[社区命令计时](SANDBOX.md#社区命令计时)，只有受信审批通道等待人工答复的区间可暂停计时。参见[执行顺序](SANDBOX.md#execution-pipeline--执行顺序)。
 
 ---
 
@@ -611,8 +607,8 @@ pattern.
 | **builtin_tools** | `src/builtin_tools/` | Built-in tool implementations |
 | **memory** | `src/memory/` | Facts DB, hybrid retrieval (SQLite + sqlite-vec + markdown notes + wikilink graph) |
 | **extension** | `src/extension/` | Plugin system (WASM, Node.js) |
-| **exec** | `src/exec/` | Shell execution, approval system, OS-native sandboxing (`OsSandboxDriver`) |
-| **sandbox** | `src/sandbox/` | `Sandbox` trait + `WorkspaceSandbox` — per-session workspace, capability ledger, `ApprovalGate`-backed escalation ([SANDBOX.md](./SANDBOX.md)) |
+| **exec** | `src/exec/` | Shell 执行与审批，平台隔离由 `crates/aleph-sandbox-provider/` 实现 |
+| **sandbox** | `src/sandbox/` | `Sandbox`、`WorkspaceSandbox`、原生 owner 和社区登记、选择与进程管理，见 [SANDBOX.md](./SANDBOX.md) |
 | **mcp** | `src/mcp/` | MCP client implementation |
 | **routing** | `src/routing/` | Session key resolution |
 | **config** | `src/config/` | Configuration management |

@@ -31,7 +31,12 @@ def build(argv, target, free=free_bytes):
             if child.poll() is None:
                 if os.name == 'nt':
                     taskkill = os.path.join(os.environ['SystemRoot'], 'System32', 'taskkill.exe')
-                    subprocess.run([taskkill, '/PID', str(child.pid), '/T', '/F'], check=True, timeout=15)
+                    try:
+                        subprocess.run([taskkill, '/PID', str(child.pid), '/T', '/F'], check=True, timeout=15)
+                    except subprocess.CalledProcessError:
+                        # The child can exit between poll and taskkill.
+                        if child.poll() is None:
+                            raise
                 else:
                     os.killpg(child.pid, signal.SIGKILL)
                 child.wait(timeout=15)

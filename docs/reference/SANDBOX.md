@@ -6,40 +6,19 @@
 
 ## Overview
 
-`src/sandbox/mod.rs::Sandbox` is the Core execution interface for Bash, Code
-Exec, Shell and PowerShell automation, Code Check, managed browser companions
-and the Linux controlled Shell.
-`WorkspaceSandbox` owns workspace policy, approvals, hooks, proxy lifetime and
-output scrubbing. `aleph-sandbox-provider` starts on the first admitted call
-and owns the native profiles, launches and child-process waits.
+[Sandbox](../../src/sandbox/mod.rs) 是 Core 的执行接口。`WorkspaceSandbox` 管理工作区、策略、审批、代理和输出清理。内置和默认后端只有原生 Provider，支持 macOS Seatbelt、Linux bubblewrap 和 Windows 受限令牌、AppContainer 与 Job Object。用户无需安装社区包。原生 Provider 在第一次获准的原生执行时启动，负责平台检查、启动和回收。
 
-Team 与子 Agent 的受管 Git worktree 提供经过授权的工作区。Bash、Code Exec、
-Shell 和 PowerShell 自动化、Code Check、托管浏览器和受控 Shell 共用 Core 的执行契约。Core 持有审批、策略、
-代理生命周期和输出清理。独立 Sandbox Provider 按需启动，负责原生配置和子进程回收。
+显式目录工作区另可由本机操作员选择第三方适配器。命令按受信工作区绑定路由，失败、撤权、取消、超时或后端不可用都不会自动换后端或扩大权限。先核对[运行时状态](#provider-lifecycle--provider-生命周期)和[配置](#sandboxconfig)，再按[社区沙箱管理](#社区沙箱管理)检查授权。插件作者见[清单与安装](PLUGIN_SYSTEM.md#社区沙箱适配器)及[公开协议](#社区沙箱协议)。
 
-1. **Workspace provisioning** — use the authorized workspace when provided;
-   otherwise provision `~/.aleph/workspaces/{hash(session_id)}/` on first exec.
-   Owned worktrees must already exist and are never recreated by the sandbox.
-2. **Capability enforcement** — compare requested `SandboxCapabilities` with the
-   session baseline, escalate through `ApprovalGate`, and cache granted elevations
-   by session and workspace.
-3. **OS isolation** — launch through the configured native driver: macOS
-   Seatbelt, Linux bubblewrap, or Windows restricted token with optional AppContainer.
-
-The relationship at a glance:
-
-```
-exec-class tool (code_exec, bash_exec, …)
-        │   Arc<dyn Sandbox>
-        ▼
-WorkspaceSandbox   ──► ApprovalGate (capability elevation)
-        │
-        │   OsSandboxDriverTrait / private Sandbox IPC
-        ▼
-aleph-sandbox-provider ──► macOS Seatbelt / Linux bwrap / Windows restricted token
+```text
+工具 → ScopedToolService → WorkspaceSandbox → 策略、审批与派发复核
+  ├─ 原生 → SandboxProvider → 私有 IPC 5 → aleph-sandbox-provider → 平台驱动
+  └─ 已选择的显式目录 + 合格前台请求 → 本机快照进程 → aleph.sandbox.v1
 ```
 
 ## Provider lifecycle / Provider 生命周期
+
+[Capability 目录](ARCHITECTURE.md#capability-plane)中的 `aleph/resources/sandbox` 复用原生 Provider 的 Runtime owner、Bridge 传输和同一 `ProviderHandle`。`sandbox:native` 是 `sandbox.enabled` 的设置 ID。状态 schema 版本为 1。读取状态时先取得受管来源，释放目录读锁后采样，再复核注册令牌和 owner 身份。同 ID 已被替换时舍弃旧结果。`Cold` 或 `Disabled` 仍能描述，描述和预检均不会启动 Provider 或签发执行租约。
 
 `capabilities.describe` exposes `aleph/resources/sandbox` with the owner’s
 state, generation, selected revision, active revision and cleanup evidence.
@@ -91,6 +70,181 @@ Core 要求协议 5，在准入前拒绝旧版 Provider。原生观测仍是当�
 对于固定 Git 作业，Core 在审批前相对工作区目录打开 `.git` 并检查对象格式。Provider 复核仓库身份后把同一目录句柄交给隔离进程。只有全零对象查询返回 `missing` 后才能发布首个问题。收到有效终态或当前代次的清理确认后才能释放作业名额，意外断连本身无法证明已回收。
 
 For a fixed Git job, Core opens the repository relative to the workspace before approval and checks the object format. The provider verifies the repository identity and passes that directory handle to the sandbox. The null object probe must return `missing` before input is advertised. Only a validated terminal event or a cleanup receipt for that generation releases the slot. An unexplained disconnect leaves it reserved.
+
+## 社区沙箱管理
+
+**信任范围包括整个工作区。** 适配器是本机第三方程序，可能具有高权限。它能看到工作区绝对路径、命令、参数、输入和所需策略，可能访问或外传数据。Core 校验来源、包和执行契约，无法证明第三方实际隔离、远端作业停止或外部系统可信。系统组件、容器引擎和虚拟机不在包摘要范围内。先使用无秘密的一次性工作区。
+
+将 `aleph` 和 `aleph-server` 放在同一安装目录。[CLI](../../interfaces/cli/src/commands/sandbox_cmd.rs) 调用相邻的 Server，由 [Core](../../src/bin/aleph-server/commands/sandbox_admin.rs) 管理用户数据目录下的 `community-sandbox`。写操作要求本机终端的 stdin 和 stderr，检查请求后键入 `yes`。不要用管道代答。Unix 检查用户身份、状态目录归属和写权限，Windows 检查用户状态。Agent、项目配置和远程 RPC 无权修改选择。`aleph sandbox info` 与 `aleph sandbox run --network none -- /bin/echo sample`（Unix） 是独立的原生调试入口。
+
+按[打包示例](PLUGIN_SYSTEM.md#社区沙箱适配器)准备已审核的包，并将 `ROOT` 设为现有显式目录的绝对路径。已通过插件安装时省略 `register`。
+
+```sh
+ROOT="$(cd ./scratch && pwd -P)"
+aleph sandbox register ./demo/adapter.json
+aleph sandbox inspect demo --workspace "$ROOT"
+```
+
+核对 `source`、`manifest`、`workspace`、`trust_notice`、`digest` 与 `revision`。`inspect` 不运行入口。把同一次预览的摘要和整数修订分别赋给 `DIGEST`、`REVISION` 后执行下列命令。遇到过期修订、工作区替换、来源换代或内容变化时，重新预览并核对，禁止自动接受新值。
+
+```sh
+aleph sandbox select demo --workspace "$ROOT" --digest "$DIGEST" --revision "$REVISION"
+aleph sandbox status
+```
+
+`select` 同时授权并选择该工作区。选择跨重启保留，子目录 `cwd` 不缩小授权范围。只接受来自 `ExecWorkspace::Directory` 的普通前台 Bash 和 Python、JavaScript Code Exec。受管 worktree、后台或限时首批返回、交互输入、Shell 与 PowerShell 自动化、Code Check、浏览器伴随进程、受控 Shell 均不在社区协议范围。绑定下不支持的调用会被拒绝。未绑定工作区沿用原生路径。
+
+| 目的 | 本机命令与前提 |
+| --- | --- |
+| 查看状态 | `aleph sandbox status` 返回 `revision`、`sources`、`bindings`、`running`、`cleanup_unconfirmed`、`unavailable`、`binding_errors` 和 `audit`。登记修订与原生制品版本不同。 |
+| 撤销该来源在所有工作区的授权 | `aleph sandbox revoke demo` 保留绑定，阻止新执行。若要继续用该来源，重新 `inspect` 和 `select`。 |
+| 解除清理阻塞 | 先人工检查本机及外部作业均已终止。仅在 `cleanup_unconfirmed` 包含该 ID 且没有运行记录时，用最新 `status` 的修订执行 `aleph sandbox ack-cleanup demo --revision "$REVISION"`。该命令记录确认，不会终止作业。 |
+| 恢复某工作区的原生选择 | 等该来源空闲、清理已确认，重新读取 `status` 更新 `REVISION`，将 `ROOT` 设为 `bindings` 中保存的原路径。执行 `aleph sandbox reset --workspace "$ROOT" --revision "$REVISION"`，再查 `status`。 |
+
+## 社区沙箱协议
+
+[公开类型](../../crates/aleph-slot-api/src/sandbox.rs)定义 `aleph.sandbox.v1`。每次执行使用一个本机快照进程，stdin 和 stdout 双向交换以 LF 结尾的单行 UTF-8 JSON 对象，LF 前至多 1 MiB。程序日志不得混入 stdout。严格校验字段、枚举和版本，拒绝未知项。可空字段也必须发送，缺省值用 `null` 表达。变更线格式须另定双方明确支持的新版本，当前不协商降级。原生私有协议 5 和资源 schema 1 各自独立。
+
+1. Core 发送 `{"type":"hello","protocol":"aleph.sandbox.v1","id":"demo"}`。适配器返回 `type=ready`，含相同 `protocol`、`id` 和与[清单](PLUGIN_SYSTEM.md#社区沙箱适配器)一致的 `modes`、`policy_features` 集合。能力不匹配时不发送执行帧。
+2. Core 发送一个 `type=execute` 对象，字段直接位于顶层，见[完整向量](../../qa/sandbox/reference-adapter/execute.json)。`execution_id` 是不透明标识，必须原样回传。取消时 Core 发送 `type=cancel` 和相同 `execution_id`，适配器应停止作业、回收并反馈终态。
+3. 未启动时可以只回 `rejected`，含 `execution_id`、`cleanup=not_started` 和 `reason`（`unsupported_policy`、`backend_unavailable` 或 `launch_failed`）。已启动时按顺序回一次 `started`、零到多次 `output` 和一次 `finished`，都含 `execution_id`。`output` 的 `stream` 为 `stdout` 或 `stderr`，`bytes_base64` 使用标准 Base64，解码每块至多 64 KiB。
+4. `finished.status` 是以 `type` 区分的对象，可取 `exited`（含 `exit_code`）、`signalled`（含 `signal`）、`timed_out`、`cancelled` 或 `failed`（`reason` 为 `execution_failed` 或 `backend_lost`）。`finished` 同时包含 `cleanup`（`confirmed` 或 `unconfirmed`）、`stdout_truncated_bytes`、`stderr_truncated_bytes`、`drain_incomplete`。进程退出码不能替代作业终态。乱序、错 ID、断链或缺少终态会失败，已可能派发而无法确认回收时阻止后续执行。
+5. 终态之后的退出契约：适配器发出唯一的 `finished` 或 `rejected` 后必须立即关闭 stdout，不得再追加任何字节或帧，并以退出码 0 干净退出适配器进程。Core 在同一份 3 秒清理预算内等待 stdout 到达 EOF 和适配器进程正常退出。等待超时返回 `CleanupUnconfirmed`，读到尾随字节或适配器非零退出返回 `Protocol`。两类失败均按未确认回收处理，阻塞该来源的后续执行，直到操作员核实后执行 `ack-cleanup`。只有这两项检查都通过，Core 才接受 `finished.cleanup` 的上报值。工作负载自身的退出码只写入 `finished.status.exit_code`，不得直接当作适配器进程的退出码；`rejected` 同样需要关闭 stdout 并干净退出。
+
+| `execute` 字段 | 传输与限制 |
+| --- | --- |
+| `mode`、`program`、`args` | `bash` 或 `code_exec`，程序与参数数组分别传递，不在宿主另拼 shell 命令。 |
+| `workspace_root`、`cwd`、`filesystem` | 绝对授权根与相对启动目录，`.` 表示根。`read`、`write`、`protected_read_paths`、`protected_write_paths` 为相对路径数组，空授权不授予访问，保护优先。`deny_read_globs` 约束读取和删除。 |
+| `env`、`stdin_base64` | `env` 是完整的 `name`、`value` 对象数组，不能继承宿主环境。当前 Core 仅可传与工具名匹配的 `ALEPH_TOOL_NAME`。有限输入用标准 Base64，`null` 表示无输入，空串表示空管道。 |
+| `network`、`allow_local_binding`、`spawn_subprocess` | 网络 `type` 为 `none`、`allow_all`、`allow_hosts`（非空 `hosts`）或 `loopback_ports`（非零 TCP `ports`，仅 IPv4 和 IPv6 回环）。监听回环与创建子进程各用布尔值控制。 |
+| `max_memory_mb`、`cpu_quota_percent`、`max_pids`、`max_active_processes` | 分别为每进程 MiB、CPU 配额（100 为一核）、含线程的 PID 上限和活跃进程数。`null` 表示无对应限额。 |
+| `remaining_ms`、`max_output_bytes` | `remaining_ms` 是首写前向下取整的剩余毫秒数，必须为正。见[社区命令计时](#社区命令计时)。总输出保留预算由两路均分，超限继续排空并报告截断，Core 负责脱敏。 |
+
+[策略映射](../../src/sandbox/community/request.rs)要求清单至少支持 `filesystem`、`protected_paths`、`subprocess`、`resource_limits`，还需匹配请求的网络模式、输入、环境和本机监听。额外宿主路径、无法映射的链接、凭据、代理、Unix socket 授权或不可表达的原生专属要求都会导致拒绝。适配器无法执行策略时也须拒绝。
+
+`capabilities.describe` 中社区来源的 `provider_status` 包括 `declared`、`plugin`、`enabled`、`authorized`、`selected`、`starting`、`available`、`failed`、`cleanup_unconfirmed` 和 `generation`。这是按 ID 汇总的进程状态。已选择但空闲时 `available=false` 正常，查看具体工作区用 `aleph sandbox status`。
+
+原生和社区沙箱的资源描述符都显式使用 `revision=1`，目录批次有独立的修订号。来源换代时，Core 通过注册令牌与登记代次使旧句柄失效。社区来源的 `provider_status.generation` 是当前 Provider 句柄的运行代次，代表进程切换时会更新。它和注册表中标识安装来源的 `source.generation` 用途不同。操作员执行 `select` 或 `ack-cleanup` 应使用刚刚检查的社区注册表修订号。
+
+### 社区命令计时
+
+前台 Bash 和 Code Exec 选用社区来源时，[工作区路由](../../src/sandbox/workspace/routing.rs)从查找绑定前开始计时。依次取命令的 `timeout`、能力的 `timeout_secs`、工作区默认时限，第一个有值的设置生效。准备、锁等待、策略与账本操作、Guardian 自动评审、通知投递、授权复核、启动、握手和执行共用这份预算。
+
+- [执行时钟](../../src/sandbox/exec_approval/budget.rs)只扣除 Core 在通知送达后等人答复的时间。确认和提权可以分别等待，重叠时间只扣一次。[通道通知](../../src/exec/approval/channel_bridge.rs)投递期间仍计费，操作员可通过待办答复。受命令预算限制的普通文本审批只在当次发送中重试，避免过期的 `/approve` 提示被持久队列重发。投递失败且没有已接受的决定时，按原审批策略回退或拒绝。
+- [审批管理器](../../src/exec/manager.rs)登记有时限的普通审批时，按剩余时长确定单调截止点，投递不会重置期限。到达截止点即拒绝新决定。截止前已接受的决定仍可消费，答复后的调度和审计计入命令耗时。来源复核通过后，提权批准会重置连续拒绝计数，触发会话暂停的拒绝会启动结果缓存清理。
+- 独立的一次性操作员审批沿用卡片的系统时间戳判断待办是否过期。[操作员请求方](../../src/approval/operator_requester.rs)消费答复时还会核对调用方的单调截止点，避免调度延迟让过期答复生效。
+- 例如命令有 5 秒预算，准备和自动评审用去 1 秒，操作员等了 20 秒才答复。若其余开销忽略不计，批准后最多还有 4 秒。批准只表示审批结果，命令仍可能超时、被取消或因授权失效而拒绝。
+- 同步准备无法被异步计时器抢占，Core 在返回时检查实际耗时。到达截止点后不再登记新审批、写入会话提权或派发。无法表示的截止时间按不支持处理。取消、关闭或丢弃等待会撤下未决请求，迟到答复不能恢复执行。
+- [首写](../../src/sandbox/community/process.rs)在取得派发锁后重新检查工作目录和策略根。真正提交时不足 1 毫秒就不发送执行帧。首写前登记或路径复核失败时返回不可用，等锁耗尽预算时返回超时。拒绝写入导致 stdin 关闭时，后续对端退出不会覆盖已确定的原因。单独发生的提前退出仍属协议错误。终态清理另按上面的 3 秒契约执行。
+
+### 一致性和运行验证
+
+先跑[固定向量与取消样例](../../qa/sandbox/reference-adapter/README.md)。`sandbox_reference` 只响应固定输入，不执行工作负载。macOS 可用下列命令复核发布包。`SERVER` 指向配套安装原生 Provider 的隔离 `aleph-server`，`CLI`、`PROVIDER` 指向配套二进制，`BASE_SERVER` 指向隔离基线。启用 Python 断言。为 `gateway_execution.py` 指定全新、私有且可信的安装工作根，脚本会在其中复制并启动服务端与 Provider。`--observations both` 检查随包和替换版本均协商成功。Core 启动 Provider 时设置 `ALEPH_SANDBOX_OBSERVATIONS=1`，发布构建也支持观测。`debug_assertions` 仅限制终端能力的提供。`community_live.py` 要求 `--work-root` 位于本工作树的 `target/qa/` 内，`--receipt` 位于该工作根内。社区夹具覆盖直接登记和插件两种来源，通过 Desktop IPC 和 Gateway 发起真实工具调用，使用静态应答进程，不能证明第三方隔离。
+
+```sh
+mkdir -p target/qa
+QA=$(mktemp -d target/qa/sandbox-check.XXXXXXXX) || exit 1
+python3 -B qa/sandbox/release_lifecycle.py --server "$SERVER" --native --receipt "$QA/native.json"
+python3 -B qa/sandbox/gateway_execution.py --server "$SERVER" --work-root "$QA/exec" --observations both --receipt "$QA/gateway.json"
+python3 -B qa/sandbox/shell_interaction.py policy --binary "$SERVER" --out "$QA/policy"
+python3 -B qa/sandbox/gateway_startup.py --baseline "$BASE_SERVER" --candidate "$SERVER" --work-root "$QA/startup" --receipt "$QA/startup.json" --samples 5
+rustc --edition=2021 qa/sandbox/community_process.rs -o "$QA/peer"
+python3 -B qa/sandbox/community_live.py --server "$SERVER" --cli "$CLI" --provider "$PROVIDER" --peer "$QA/peer" --work-root "$QA/community" --receipt "$QA/community/community.json"
+```
+
+`gateway_startup.py` 只对 `--candidate` 断言冷态。要验证基线，另用新目录、新回执，省略 `--baseline` 并把 `--candidate` 改成 `"$BASE_SERVER"`。发布前还需在各目标系统核实平台证据，交叉编译不能代替原生运行。
+
+## Windows 首次双通道诊断
+
+### 首次采集与只读复查
+
+在任务树根用 Windows 原生 PowerShell 7、普通交互账户和仓库支持的 Python。先核实同版安装和摘要，`$server` 指向安装中的 `bin\aleph-server.exe`，`$qa` 是任务树 `target\qa` 下本轮私有证据目录。将本次进程的 `TEMP`、`TMP`、`TMPDIR` 指向另一个已授权的私有临时工作区。优先使用短路径，证据目录可另放。以下直接采集和下一节的 `Policy` 二选一，首次运行前不预热。
+
+```powershell
+$out = Join-Path $qa ('policy-' + [guid]::NewGuid().ToString('N'))
+python -B qa/sandbox/shell_interaction.py policy --binary $server --out $out
+$exit = $LASTEXITCODE
+python -B qa/sandbox/shell_interaction.py inspect-policy --out $out
+$inspectExit = $LASTEXITCODE
+```
+
+[policy](../../qa/sandbox/shell_interaction.py) 默认并行运行本机 Desktop IPC 命名管道和独立的配对 Web Gateway，标准构建即可。`--gateway-only` 仅辅助定位。先核对 `scope=dual_transport`，再按组和入口核对 `turns`，每端 plan、ask、auto、full 及 global、agent、ingress 三种受限 full，共 14 回合。逐次核对 `desktop_tcp_samples` 的 8 次采样均为零，另查未绑定拒绝、`live_changes`、`approval_checks`、审批次数、真实落点和拒绝零写入。采样耗时与命令耗时分开。旧 macOS 首轮的 `shell_policy_launch_failed` 和已完成列表顺序无法确定失败端，受控故障只验证分类。
+
+两个平台均要求文件只落在当前私有夹具的 `home/.aleph/workspaces/main`。非 Windows 使用相对命令，夹具根的同名文件也会导致核验失败。Windows [审批夹具](../../qa/nsh_panel_gateway.py) 把转义后的绝对落点写进 `Add-Content`。`ask` 的完整命令超过 [200 字符](../../src/sandbox/exec_approval/action.rs)时，夹具在安排模型响应前报 `shell_policy_command_too_long`，不能据此认定产品拒绝审批。缩短私有临时根后换新输出目录。矩阵为两版 QA 在短 `-WorkRoot` 下逐样本创建临时目录并设置上述三个变量。
+
+按以下顺序读[证据](../../qa/sandbox/policy_evidence.py)。
+
+1. `inspect-policy` 只读，不重放。`result=complete` 且退出 0 表示成功终态、回执与事件一致，仍要核对入口范围。每个入口须有 16 次尝试，含 7 个策略回合、未绑定检查的首次请求和 4 次拒绝、2 次动态变更、2 次审批。双通道共 32 次，桌面每组前后各采样一次。`gateway_only` 只核验网关，桌面采样为空。其余非零，保留采集退出码。摘要仅列 `result`、`complete_lines`、各端 `last`、`unfinished`。定位失败仍须直接读取 `policy.json` 的 `first_failure`（若有回执）。`missing_events` 包括只有历史 `policy.json` 的情况，仍可直接读旧字段。`truncated` 表示末行未写完，`invalid_event`、`sequence_gap`、`unknown_version` 或 `invalid_receipt` 要保留原件查证。强杀可能仅留下日志，最后开始的动作不能直接判作根因。
+2. `policy.events.jsonl` 每行最多 4096 字节。按 `version=1`、`run`、全局 `seq` 和单调 `elapsed_ns` 排序，在 `group` 内用 `origin`（`desktop_ipc`、`gateway_panel`）、`instance`、`attempt`、`request` 关联 `scenario`、`tier`、`denied_by`。未确定项可为空。`temperature` 按同实例请求首个 cold、后续 warm 区分。`first_install` 直接命令未指定时为空，矩阵首轮为真，不代表系统缓存已清空。`build_ref` 关联构建，准备早期可能没有摘要。
+3. `policy.json` 保留 `scope`、`status`、失败时的 `failure` 等兼容字段。`diagnostic_version=1` 新增 `build`、`attempts`、`events_sha256` 等。按 `first_failure` 找最早观察到的非清理失败，分读 `accompanying`、`cancellations`、`cleanup`，检查 `errors`、`error_count` 和 `truncated`。沿 `stage`、`state` 查准备、宿主、管道或监听、连接握手和配对、请求、审批、工具、历史、文件核验与清理。工具缺块 `missing_block`、`tool_error`、`invalid_json`、`missing_success`、`invalid_success` 和显式 `failure` 分开，只有严格 JSON 对象的 `success` 为布尔真才表示工具成功。重复键、`NaN` 和 `Infinity` 都无法通过。诊断副本超过 65536 字节时记录 `oversized_content`，完整响应仍须通过业务核验。预期拒绝按场景核验未派发或工具报错、审批和零写入。
+
+输出目录必须为空或尚未创建。日志独占创建、逐行刷新，最终回执经同目录临时文件无覆盖发布。记录或发布失败、取消、清理异常均需复查，断电持久性无保证。保留首份文件和摘要，排除磁盘、路径或安装问题后换新目录重试。只归档脱敏字段，禁止带出原始日志、异常文本、命令、聊天、工具块、路径、令牌和环境。
+
+### Windows 分阶段复跑
+
+使用 x64 MSVC 开发环境（含 `cl.exe`、`dumpbin`）、锁定的 Rust 工具链及离线依赖。先核对属主、继承权限和重解析点。仅在获授权的受信短路径放置隔离安装、运行和临时工作区，保持源码和归档在任务树。不得修改既有 ACL、系统策略或信任清单来通过检查。下例要求 `target\qa` 父目录已存在，`$work` 是已单独准备的当前用户独占目录，入口及子项仅允许属主访问。`Prepare` 只创建归档根及其安装副本，不会替你配置 `-WorkRoot`。
+
+```powershell
+$scriptPath = 'qa/sandbox/windows_diagnostics.ps1'
+$root = Join-Path $PWD ('target\qa\win-' + [guid]::NewGuid().ToString('N'))
+pwsh -NoProfile -File $scriptPath -Phase Prepare -Root $root
+if ($LASTEXITCODE) { throw 'Prepare' }
+if (!(Test-Path -LiteralPath $work -PathType Container) -or (Get-ChildItem -LiteralPath $work -Force -ErrorAction Stop)) { throw 'WorkRoot' }
+Copy-Item -LiteralPath (Join-Path $root 'bin') -Destination (Join-Path $work 'bin') -Recurse -ErrorAction Stop
+pwsh -NoProfile -File $scriptPath -Phase Policy -Root $root -WorkRoot $work
+$exit = $LASTEXITCODE
+$run = Get-Content -Raw -LiteralPath (Join-Path $root 'first-policy')
+$out = Join-Path $root $run '01-first-candidate-1' 'policy'
+python -B qa/sandbox/shell_interaction.py inspect-policy --out $out
+```
+
+[脚本](../../qa/sandbox/windows_diagnostics.ps1) 的 `-Root` 必须在任务树 `target\qa\` 下。`Prepare` 创建带 `.qa-owner` 的新私有根，默认离线构建，也可用 `-BinaryDir` 指定含 `aleph-server.exe`、`aleph.exe`、`aleph-sandbox-provider.exe` 的同版目录。复制前确认 `$work` 为空，复制后脚本比对两根的版本指针和文件。核对 `bin` 中 Server、CLI 及 `aleph-providers\sandbox\default-revision` 指向的 `dev-<Provider SHA-256>` 目录内 Provider、`manifest.json` 四份摘要与 Prepare 输出一致。清单平台 `windows-x86_64`，原生[私有协议](../../crates/aleph-sandbox-provider-ipc/src/lib.rs) 5。与社区协议和 QA 诊断版本分别核对。
+
+`Policy` 和 `Compare` 要求独立 `-WorkRoot`。两根按同一运行名分开存放证据与运行数据。归档根下查看 `<run>\installation.json`、`matrix.json`、各样本 `process.exit` 和 `policy\`。`first-policy` 独占登记，重采须新根，缺标记时先查阶段退出码和准备条件。其余阶段沿用 `pwsh -NoProfile -File $scriptPath -Root $root`，逐次记录退出码和 JSON 摘要。
+
+| 追加参数 | 检查与恢复 |
+|---|---|
+| `-Phase Compare -WorkRoot $work -BaselineSource $baseline` | `$baseline` 为独立基线源码根（本轮 `09d51edef4`），须含不同的 `qa/sandbox/shell_interaction.py`。[矩阵](../../qa/sandbox/windows_matrix.py) 在同一安装交替两版 QA，五组常规、一组双并发，另加候选逆序。按样本核对，不用于比较两套产品二进制。 |
+| `-Phase Native` | 分别跑 `windows_diagnostics`、`windows_input`、`process`，保留各自 `.log`、`.exit`。`windows_input` 直达 init，核对 `ConstrainedLanguage`、私有临时目录和 EOF。另查真实 Provider Hello、配置、创建、退出码、双流和回收。 |
+| `-Phase Community -WorkRoot $work` | 先核对归档根与运行根的安装摘要，再逐份核对 Server、CLI、Provider 和对端摘要。可用 `-OriginalPeer` 指定原始 Rust 对端，否则现场编译。与[固定 C 夹具](../../qa/sandbox/community_process_windows.c) 分列属主、PE 导入、准入及[直登和插件](../../qa/sandbox/community_live.py)结果。 |
+| `-Phase Verify -VerifyGroup Input` | [分组](../../qa/sandbox/windows_verify.py) 默认 `All`，可选 `Input`、`Metadata`、`Audit`、`Providers`、`Core`、`Projection`、`Server`、`Cli`、`Reference`、`Python`、`Full`。单跑 `Audit` 用 `-MetadataPath` 指定本根内 Metadata 产物，`Full` 自行生成。先审查工作树夹具，Rust 测试使用任务树 `.worktrees/` 下的临时目录。`Python` 和 `All` 中的 Python 单元测试使用任务树 `target/qa/` 下独占的短路径私有目录，退出时删除空目录，避免深层运行目录使审批命令超长。 |
+| `-Phase Cleanup` | 先保存脱敏证据和 SHA-256 清单到任务树 `.superpowers/verification/`。此阶段删除经过标记与权限检查的整个 `-Root`，不清理外部工作根。前后核对进程树、包目录、映射、临时配置、缓存和文件。另行只回收能证明属于本轮的新增项，新进程复查，遇联接或归属不明停止。 |
+
+### 生命周期与进程采样
+
+Windows [生命周期测试](../../qa/sandbox/release_lifecycle.py) 的原生、禁用及崩溃用例指定 `C:\Program Files\PowerShell\7\pwsh.exe`，用 `Start-Sleep` 本地等待后输出标记。参数仍为 `--network all`，无需访问外网，也不能证明断网策略。进程采样另从 `PATH` 调用 `pwsh`，超时 8 秒。
+
+[Gateway 冷启动](../../qa/sandbox/gateway_startup.py) 在连接成功时记 `ready_ms`，随后采样。Windows 候选每次发现后另取[进程快照](../../qa/channels/webhook_provider_lifecycle.py)（`powershell.exe` 调用 `Get-CimInstance Win32_Process`，超时 15 秒），检查 Core 在表中且没有直接子进程 `aleph-sandbox-provider.exe`。CIM 超时应记为采样失败，不能推断 Gateway 启动超时或 Provider 已启动。快照不覆盖两次采样之间的短命进程。
+
+### 原生回收与社区准入
+
+- 旧虚拟机 PowerShell 空输出、`0xC0000142` 仍未确诊，不能据此指定 DLL。已定位的独立问题是强制退出可能跳过 init 的 AppContainer 配置回收。[Windows 驱动](../../crates/aleph-sandbox-provider/src/sandbox/platforms/windows/driver.rs) 保留 init 进程句柄，[InitProfileGuard](../../crates/aleph-sandbox-provider/src/sandbox/windows_init/imp/app_container.rs) 先确认进程退出，再按 PID、创建时间和本次 nonce 绑定身份，核对映射 `DisplayName` 后才删除。映射已消失可收束，仍存在但缺少标记或不匹配时记录警告 `unverified init profile ownership`，保留现场，不按名称批量删除。Job Object 归零、管道 EOF 和配置回收分别核验。
+- 工作区还需独立核验。只在一次性私有工作区对比启动前和退出后根目录、既有元数据目录及受保护文件的访问控制列表（ACL），记录新增访问控制项（ACE）、空占位目录和原有文件内容。Windows 实测中，取消、父断连和超预算强制终止后，即使映射已消失，根目录仍可留下 AppContainer 权限项及空占位目录。正常退出后，既有 `.git` 也观察到新增权限项。出现差异时保留证据并将工作区恢复记为未通过。不得按 SID 前缀批量撤权、回写整份旧 ACL 或按名称删除目录。
+- 主动终止 Provider 本身可能跳过守卫并遗留映射。即使已核对崩溃用例非零退出、无成功标记、连接关闭或 Windows 指定的退出码 15 错误，以及 Provider 进程消失，也须另查映射。故障测试前后只读比对当前账户的 AppContainer `Mappings`、包目录与进程树。按本轮 init 的 PID、创建时间和 nonce 核对名称、SID 与 `DisplayName`，确认进程已退出。发现残留先保留脱敏证据，身份不明时停止清理，不能仅凭 `aleph-sandbox-` 前缀或 PID 删除。
+- 社区 `entry has an untrusted owner` 与 `unverified PE import` 分别检查[文件归属](../../src/security/windows_trust.rs)和[导入限制](../../src/sandbox/community/executable.rs)。逐个核对 `dumpbin` 实际导入、对端摘要和四组回执（直登、插件各走两端）。原始 Rust 对端若导入 `api-ms-win-core-synch-l1-2-0.dll`，须见四组均在 `install` 返回 `PeerRejected`、`unverified_pe_import`，且 `live=1`、`admission=core_unverified_pe_import`。`negative_import_ok=true` 只证明负例，原始兼容及阶段总结果仍失败。若实际导入不同，按真实准入结果记录。仅导入 `KERNEL32.dll` 的合规 C 对端独立检查 `admission=accepted`，通过也不能证明已部署容器或虚拟机。换用可信合规构建后按[本机管理](#社区沙箱管理)重新验证授权。默认原生，仅确认无绑定才走原生，失效绑定拒绝。遵循[社区命令计时](#社区命令计时)，只有真实人工等待可暂停，首写前复核授权、工作目录和策略根。
+
+#### 复查 C 对端观测文件
+
+每个对端独占新目录。[C 夹具](../../qa/sandbox/community_process_windows.c) 先独占新建 `observation.tmp`，写完并关闭句柄后才用 `MoveFileW` 发布 `pid`、`hello`、`request` 或 `cancelled`，不覆盖同名文件。读者只打开最终名称，空 `hello` 合法。
+
+在已配置 x64 MSVC 的 Git Bash 中，从任务树根用私有 `target/qa` 下的新目录运行[时序探针](../../qa/sandbox/test_community_process_windows.c)。首次应退出 0，重复发布应退出 2、保留原 `pid` 和未发布的暂存内容。探针使用 CRT，PE 导入仍检查 Community 阶段的实际对端。
+
+```bash
+(
+  set -e
+  d=$(mktemp -d target/qa/observe-XXXXXXXX)
+  cd "$d"
+  export TMP=$(pwd -W) TEMP=$(pwd -W) MSYS2_ARG_CONV_EXCL='*'
+  cl.exe /nologo /W4 /WX /O2 /Feprobe.exe ../../../qa/sandbox/test_community_process_windows.c
+  ./probe.exe
+  test ! -e observation.tmp
+  rc=0
+  ./probe.exe duplicate || rc=$?
+  test "$rc" = 2
+  printf 123 | cmp - pid
+  printf replacement | cmp - observation.tmp
+)
+```
 
 ## Shell safety / Shell 安全
 
@@ -155,9 +309,9 @@ The [terminal driver](../../crates/aleph-sandbox-provider/src/session/terminal.r
 
 The default [Shell resolver](../../src/utils/shell.rs) checks PATH and standard install locations for PowerShell 7, Windows PowerShell and then `cmd.exe`, skipping WindowsApps aliases. For a wrapped PowerShell script over 8 KiB, the reader consumes an exact UTF-8 byte count and rejects a short read. This script transport provides no interactive terminal.
 
-Windows 令牌沙箱中的 PowerShell 若未定位到进程的工作目录，启动脚本会把该目录映射到进程内的 `Aleph:` 驱动器，再执行相对路径命令。若 `pwsh.exe` 在 AppContainer 中使用的包临时目录缺失，启动器会为本次执行提供只读的临时盘根目录。父进程持有外层临时目录，以便强制取消后清理。其他驱动器初始化错误仍会返回。[Windows 管道测试](../../crates/aleph-sandbox-provider/tests/windows_input.rs)在强制启用 AppContainer 的条件下验证多行输入和 EOF。该测试只覆盖进程管道，Windows 仍不发布可写 PTY。
+Windows 令牌沙箱中的 PowerShell 若未定位到进程的工作目录，启动脚本会把该目录映射到进程内的 `Aleph:` 驱动器，再执行相对路径命令。AppContainer 启动时，[驱动](../../crates/aleph-sandbox-provider/src/sandbox/platforms/windows/driver.rs)用本次私有目录补齐缺失或空的 `LOCALAPPDATA`。对 `pwsh.exe` 还补齐 `USERPROFILE`，并将 `TEMP`、`TMP` 设为本次私有目录。两个配置键各自忽略大小写匹配，优先取键名字典序最前的非空值。若 `pwsh.exe` 的包临时目录缺失，init 另建嵌套根，改写目标的 `LOCALAPPDATA`，仅为枚举向包 SID 授予该 `AC\Temp` 目录的读权限。Provider 持有外层目录以便取消后清理。其他驱动器初始化错误仍会返回。[Windows 管道测试](../../crates/aleph-sandbox-provider/tests/windows_input.rs)在强制启用 AppContainer 的条件下验证多行输入和 EOF。该测试只覆盖进程管道，Windows 仍不发布可写 PTY。
 
-When PowerShell starts outside the process working directory in the Windows token sandbox, the prologue mounts the working directory on the process-local Aleph drive. If the AppContainer package temp directory is missing for `pwsh.exe`, the launcher gives the package read access to a per-run temp drive root. The parent owns the enclosing directory for cleanup after forced cancellation. Other drive initialization errors remain visible. The Windows test covers multiline input and EOF through process pipes under mandatory AppContainer isolation. Windows offers no writable PTY.
+When PowerShell starts outside the process working directory in the Windows token sandbox, the prologue mounts the working directory on the process-local Aleph drive. For AppContainer launches the driver fills a missing or empty `LOCALAPPDATA` with a private per-run directory. For `pwsh.exe` it also fills `USERPROFILE` if needed and sets `TEMP` and `TMP` to the private directory. For each profile key, the lexicographically first case-insensitive match with a nonempty value wins. For `pwsh.exe` with a missing package temp directory, init redirects the target’s `LOCALAPPDATA` to a nested root and grants the package SID read access to `AC\Temp` for drive enumeration. The Provider holds the outer directory for cleanup after cancellation. Other drive initialization errors remain visible. The Windows test covers multiline input and EOF through process pipes under mandatory AppContainer isolation. Windows offers no writable PTY.
 
 Windows 配置启用作业对象时，取消或超时会先请求终止整棵进程树。Provider 等待包装进程退出并核对作业中的活动进程数归零，然后完成管道排空。核验失败时不确认回收。
 
@@ -183,7 +337,7 @@ python qa/sandbox/shell_interaction.py compare --base "$BASE_SERVER" --candidate
 
 Use `--streaming` only with isolated synthetic data. Add `--candidate-read-ms 3500` to bound the candidate’s initial reads. Strict comparisons reject stderr. The separate Windows diagnostic takes the same two binary paths and streaming options with a fresh JSON file for `--out`. It aligns the working directory on both sides and counts exact drive initialization messages separately.
 
-Windows 诊断追加 `--streaming --cancel-only` 可单测取消请求到同一作业确认回收的时间。两侧均预热 5 次、测量 30 次，顺序交替。若两版均支持等待式读取，追加 `--base-read-ms 3500 --candidate-read-ms 3500` 可对齐等待时间。`--record-failures` 会保留失败样本并跑完计划，出现失败仍以非零状态退出且不生成完整分布。Gateway 的 Git 输入比较会计入单次审批往返，候选版漏掉审批直接失败。协商到 Git 终端时，`gateway` 验收还会核对空轮询、分块写入、重放拒绝和中断后的子进程退出。
+Windows 等待诊断使用独立的 [windows_shell_wait.py](../../qa/sandbox/windows_shell_wait.py)，给 `python -B qa/sandbox/windows_shell_wait.py --base "$BASE_SERVER" --candidate "$CANDIDATE_SERVER" --out "$NEW_DIR"` 追加 `--streaming --cancel-only` 可单测取消请求到同一作业确认回收的时间。两侧均预热 5 次、测量 30 次，顺序交替。若两版均支持等待式读取，追加 `--base-read-ms 3500 --candidate-read-ms 3500` 可对齐等待时间。`--record-failures` 会保留失败样本并跑完计划，出现失败仍以非零状态退出且不生成完整分布。Gateway 的 Git 输入比较会计入单次审批往返，候选版漏掉审批直接失败。协商到 Git 终端时，`gateway` 验收还会核对空轮询、分块写入、重放拒绝和中断后的子进程退出。
 
 Use `--streaming --cancel-only` with the Windows diagnostic to time cancellation through confirmed cleanup of the same job. The runner alternates builds for five warm-ups and thirty measurements per side. When both builds support bounded reads, add `--base-read-ms 3500 --candidate-read-ms 3500` for equal wait windows. With `--record-failures`, the runner finishes the schedule, retains failed trials and exits nonzero without a complete distribution if any trial failed. Git input timing includes approval round trips. Missing one-shot approval fails the candidate. When the Git terminal is advertised, the `gateway` probe also checks empty polls, split writes, refusal of replayed input and child exit after interruption.
 
@@ -210,7 +364,7 @@ on-disk fallback, used only without a trusted run workspace, is:
 workspace_root / session_key_to_filename(session_id)
 ```
 
-`session_key_to_filename` (`src/sandbox/workspace/mod.rs:114`) SHA-256s the
+`session_key_to_filename` (`src/sandbox/workspace/path.rs`) SHA-256s the
 JSON-serialized `SessionId` and truncates to 16 bytes (32 hex chars). That
 keeps the path short and safe across every `SessionKey` variant regardless of
 the characters those variants may carry.
@@ -224,42 +378,14 @@ Each `SessionWorkspace` carries:
 
 ## Execution pipeline / 执行顺序
 
-1. **Readiness** — ordinary exec performs a cheap backend support check before
-   workspace preparation. `BackendUnavailable` and `Disabled` are refusals;
-   successful preflight does not prove that the OS applied a profile.
-2. **Workspace and cwd** — validate a trusted owned checkout, apply admission
-   hooks, then canonicalize and check any explicit cwd against the selected
-   workspace. Without a cwd, launch at the workspace root.
-3. **Capability check** —
-   `cmd.capabilities.is_within(&ws.baseline)` is the fast path (no approval).
-   Otherwise consult `granted_elevations`; if the request is within a prior
-   grant, pass. Otherwise ask `ApprovalGate::request_approval_for_tool`.
-   - `ApprovalOutcome::Approved` → insert `cmd.capabilities` into
-     `granted_elevations` (future same-or-narrower requests are cached).
-   - `ApprovalOutcome::Denied` | `Timeout` → `SandboxError::CapabilityDenied`.
-4. **Prepare profile** — after approval, recheck the owned checkout and launch
-   cwd. The worktree root determines the profile; a checked child cwd determines
-   only where the process starts. Owned worktrees set `CARGO_TARGET_DIR` to
-   `<worktree>/target`. Ordinary runs retain their existing cwd policy.
-5. **Run** — `os_driver.run(program, args, env, stdin, cwd, profile, timeout,
-   max_output_bytes, lifecycle)`. Default timeout 60s, default output budget 1 MB (split
-   stdout + stderr). Both override-able on the `WorkspaceSandbox` via
-   `with_timeout` / `with_max_output_bytes`. Immediately after the run (before
-   scrub), stderr is matched against the *running* backend's own denial
-   dialect (`OsSandboxDriverTrait::denial_signatures`, defaulted `&[]`) and a
-   hit is carried as `SandboxOutput.denial_hint` — `code_exec` renders it as
-   one conservative advisory pointing at `extra_writable_paths` /
-   `allow_network` / `allow_subprocess`, so an OS-level denial stops reading
-   as an anonymous nonzero exit (2026-08-15; per-backend signatures only,
-   never a cross-backend union — Linux deliberately lists only the two
-   filesystem signatures until a network denial is observed on a real bwrap
-   run).
-6. **Audit** — emit a `tracing::info!(target: "capability_ledger", …)` record
-   carrying `session_id`, `program`, `caps`, `exit_code`, `signal`,
-   `duration_ms`. This is the capability-ledger hook; downstream tracing
-   subscribers can sink it to whatever store is desired.
+1. **选择工作区和执行路径**。由 `SESSION_ID` 与 `ExecWorkspace` 确定策略根，审批边界记录 `ApprovalRoute`。普通原生执行先做支持性检查，`Disabled`、`BackendUnavailable` 直接拒绝。工作区的来源与绑定决定社区资格，命令的 `cwd` 无权改变选择。
+2. **准备与审批**。[prepare_workspace](../../src/sandbox/workspace/prepare.rs) 处理工作区、准入钩子和目录检查。请求能力在会话基准或已有授权内时直接通过，否则交 `ApprovalGate`。审批等待中发生取消、根身份或授权代次改变时不得沿用旧请求。
+3. **准备原生命令**。`prepare_environment` 管理代理、DNS 和受管命令限制，`prepare_dispatch` 复核路径并生成启动参数。受管 worktree 以 checkout 根生成策略，子目录只决定启动位置，`CARGO_TARGET_DIR` 指向该树的 `target`。代理和桥的守卫随调用保留。
+4. **校验与执行**。Core 与 Linux Provider 共享 [ModeRequirements](../../crates/aleph-sandbox-provider-ipc/src/linux_preflight.rs)，双方分别检查本机。固定 Git 和 JSONL 都要求 `no_new_privs`、平台默认值、空的 `deny_read_globs` 以及可信系统 bwrap。Git 另查 Landlock 与 Git 程序，JSONL 另查 jq、cgroup 开关与委派、正 CPU 配额和 PID 上限。启动时仍须通过平台专属检查。社区路径走[独立复核](../../src/sandbox/workspace/routing.rs)，授权、来源、路径和时限通过后才派发。
+5. **等待与输出**。默认超时 60 秒，输出保留总额 1 MiB，stdout、stderr 各半，可由配置覆盖。执行超时优先使用命令指定值，再取能力时限，最后取默认值。取消、超时、输出截断和清理结果分别处理。平台 stderr 特征至多产生 `denial_hint`，普通命令打印同样的文字不能制造可信的沙箱错误。
+6. **反馈与审计**。Bash、Code Exec 对 `BackendUnavailable`、`UnsupportedPolicy` 分别给出 `sandbox.backend_unavailable`、`sandbox.unsupported_policy`，应检查可用性或策略兼容性。原生 `capability_ledger` 记录会话、程序、能力、退出和耗时。社区登记、选择、执行与清理另有本机审计。
 
-**Managed Shell / 托管 Shell。** Background and yielding shell calls use the same admission, workspace, policy, and native driver as foreground calls. Only opted-in drivers accept the lifecycle control. The driver orders cancellation against spawn, owns the direct child through a wait, and bounds the remaining output drain independently of the output byte limit. The optional initial script pipe drains concurrently with output and closes at the end of the script; it is not an interactive input channel.
+**Managed Shell / 托管 Shell。** 后台及限时首批返回 Shell 仅支持原生路径，仍需通过工作区、策略和准入检查。 Only opted-in drivers accept the lifecycle control. The driver orders cancellation against spawn, owns the direct child through a wait, and bounds the remaining output drain independently of the output byte limit. The optional initial script pipe drains concurrently with output and closes at the end of the script; it is not an interactive input channel.
 
 取消在启动前阻止 spawn。启动后，普通命令的原生驱动确认直接子进程退出。人工 PTY 和浏览器伴随进程各有独立的生命周期契约。
 
@@ -360,11 +486,7 @@ including the explicit `--config` path when supplied.
 
 ## Factory — `build_sandbox`
 
-Gateway boot creates the lightweight owner and calls `build_workspace_sandbox`
-so the same policy and admission interface can survive a live toggle. The
-standalone factory returns a reject-only `NoopSandbox` for disabled startup
-configuration. Both paths use the shared `ApprovalGate`. Approval fails closed
-until the corresponding requester is installed.
+Gateway 经 [build_server_sandbox](../../src/sandbox/factory.rs) 把共享 `SandboxProvider` 和 `ApprovalGate` 接入 `WorkspaceSandbox`，总开关由运行中的 owner 控制。只有 Server 装配了社区执行所需的生命周期。`build_workspace_sandbox` 接收指定驱动，独立 `build_sandbox` 在启动配置禁用时返回拒绝执行的 `NoopSandbox`。未安装审批请求方时，需审批的请求被拒绝。
 
 `ScopedToolService` uses the same approval gate at its confirmation boundary. The pre-scoped permission chain was removed because gateway requests overrode it.
 
@@ -378,44 +500,7 @@ that do spawn processes (`code_exec`, `bash_exec`).
 
 ## Exec-class tool consumption pattern
 
-Exec-class tools hold the sandbox in their state and consume it on execute:
-
-```rust
-pub struct CodeExecTool {
-    // ...
-    sandbox: Option<Arc<dyn Sandbox>>,
-}
-
-impl CodeExecTool {
-    pub fn with_sandbox(mut self, sandbox: Arc<dyn Sandbox>) -> Self {
-        self.sandbox = Some(sandbox);
-        self
-    }
-}
-
-#[async_trait]
-impl AlephTool for CodeExecTool {
-    async fn execute(&self, input: Value) -> Result<ToolOutput, AlephToolError> {
-        let sandbox = self.sandbox.as_ref().ok_or_else(|| {
-            // fail-fast — boot wiring must attach a sandbox
-        })?;
-        let cmd = SandboxCommand { /* … */ };
-        let output = sandbox.execute(cmd).await?;
-        // map SandboxOutput into ToolOutput
-    }
-}
-```
-
-Two rules follow from this:
-
-- **No `Command::new` anywhere in `src/builtin_tools/`** for exec-class tools.
-  The sandbox seam is the only subprocess path.
-- **`with_sandbox` is the sole injection point.** Boot wiring in
-  `(removed; tool registration is now src/tools/registry.rs)` takes the shared
-  `Arc<dyn Sandbox>` from `AppContext` and calls `with_sandbox` on every
-  exec-class tool it registers. A tool constructed without a sandbox returns
-  a structured "sandbox not configured" error instead of falling back to
-  unscoped execution — the default is safe, not permissive.
+[Bash](../../src/builtin_tools/bash_exec.rs) 和 [Code Exec](../../src/builtin_tools/code_exec.rs) 通过 `with_sandbox` 注入共享执行接口。普通前台请求携带 `ForegroundCommand` 进入 `Sandbox::execute_foreground`。`CodeExecTool` 对带生命周期控制的请求使用 `execute_controlled`，自动化入口使用原生请求。缺少执行接口或策略不兼容时返回错误，工具不能自行启动不受约束的子进程。
 
 ## Testing pattern
 
@@ -427,9 +512,9 @@ sandboxing:
   `src/sandbox/workspace/mod.rs` and the integration test.
 - **Fake approval requester** — implement `ApprovalRequester` and hand the
   resulting box to `ApprovalGate::new(cfg, Some(Box::new(requester)))`. The
-  unit tests use this to drive every branch of step 3 (approve / deny /
+  unit tests use this to drive approval branches (approve / deny /
   cached).
-- **`MockSandbox`** (`src/sandbox/mod.rs:50`, `#[cfg(test)]`) — records every
+- **`MockSandbox`** (`src/sandbox/mod.rs`, `#[cfg(test)]`) — records every
   `SandboxCommand` and returns a canned `SandboxOutput`. Used by exec-class
   tools (`bash_exec`, `code_exec`) to assert they route through the sandbox
   seam.
@@ -452,7 +537,9 @@ returns `NoopSandbox`.
 | `src/sandbox/command.rs` | `SandboxCommand`, `SandboxOutput`, `SandboxError` |
 | `src/sandbox/command_policy/` | content-level command hard-filter (`CommandPolicy` + `CommandPolicyHook` + default ruleset + TOML config) |
 | `src/sandbox/capabilities.rs` | `SandboxCapabilities` + `NetworkPolicy` + `is_within` |
-| `src/sandbox/workspace/mod.rs` | `WorkspaceSandbox` + six-step pipeline |
+| `src/sandbox/workspace/{mod,prepare,approval,routing}.rs` | `WorkspaceSandbox` 准备、审批、选择与执行 |
+| `src/sandbox/community/{mod,snapshot,catalog,state}.rs` | 本机登记、包快照、状态与审计 |
+| `src/sandbox/community/{request,dispatch,process,transport}.rs` | 策略映射、启动前复核、进程与协议回收 |
 | `src/sandbox/driver.rs` | `OsSandboxDriverTrait` + `OsSandboxProfile` |
 | `src/sandbox/factory.rs` | `build_sandbox` + `NoopSandbox` |
 | `src/sandbox/config.rs` | `SandboxConfig` and the two live selectors |
@@ -569,15 +656,19 @@ capability SIDs. / `sandbox-init-windows` 按下列顺序尝试已配置的档�
 
 1. **AppContainer** (SP-6, shipped 2026-05-20): per-execution unique
    profile via `CreateAppContainerProfile`; capability SIDs derived
-   from `SandboxCapabilities.network` (`internetClient`/
-   `privateNetworkClientServer` for `AllowAll`; nothing for `None`);
+   from `SandboxCapabilities.network`. `AllowAll` uses the individual capability
+   SIDs `internetClient` (`S-1-15-3-1`) and `privateNetworkClientServer`
+   (`S-1-15-3-3`). Group SIDs are excluded. `None` passes an empty list. The profile
+   retains the SIDs through process creation and releases them on drop.
+   Launch uses
    `CreateProcessW` with `EXTENDED_STARTUPINFO_PRESENT` +
    `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`. The target runs in
    an AppContainer with capability-gated resource access. The Windows
    native control observed `TokenIsAppContainer=1` with Low IL (`4096`).
    The launcher deletes the profile after `wait`. An AppContainer setup
    failure falls through to tier 2 unless `require_app_container=true`.
-   / 目标在 AppContainer 内按能力访问资源。Windows 原生对照实测
+   / 目标在 AppContainer 内按能力访问资源。`AllowAll` 使用上述两个独立能力 SID，
+   不使用组 SID。配置持有它们直至创建进程完成，销毁时释放。`None` 传空列表。Windows 原生对照实测
    `TokenIsAppContainer=1`，完整性级别为 Low（`4096`）。启动器在回收后删除
    配置。建立失败时回退到第二档，`require_app_container=true` 则拒绝执行。
 2. **Restricted token + Low IL** (SP-3a, shipped 2026-05-20):
@@ -991,8 +1082,8 @@ and IP literals (`140.82.114.4`, `::1`).
 **Files changed:**
 
 - New: `src/sandbox/proxy/{mod.rs,allowlist.rs,connect.rs,socks5.rs,lifecycle.rs}`
-- Wired: `src/sandbox/workspace/mod.rs` (`maybe_spawn_proxy`)
-- Comments only: `src/sandbox/platforms/{macos/seatbelt.rs,linux/bwrap.rs,windows/driver.rs}`
+- 当前入口见 `src/sandbox/workspace/proxy.rs` (`maybe_spawn_proxy`)
+- Historical comments only: `src/sandbox/platforms/{macos/seatbelt.rs,linux/bwrap.rs,windows/driver.rs}`
 
 **Entropy reduction:** dead field `SessionWorkspace.session_id`
 removed (`src/sandbox/workspace/mod.rs`).
@@ -1059,10 +1150,10 @@ run the target with broken egress control.
 
 - New: `src/sandbox/proxy/netns_bridge.rs` (host bridge + `ProxyRouteSpec` +
   socket-dir lifecycle; cross-platform `unix`, unit-tested on macOS).
-- Wired: `src/sandbox/sandbox_init.rs` (netns-side fork bridge + env rewrite),
-  `src/sandbox/platforms/linux/bwrap.rs` (`--unshare-net` + UDS bind-mount;
+- Wired: `crates/aleph-sandbox-provider/src/sandbox/sandbox_init.rs` (netns-side fork bridge + env rewrite),
+  `crates/aleph-sandbox-provider/src/sandbox/platforms/linux/bwrap.rs` (`--unshare-net` + UDS bind-mount;
   the `AllowHosts` hard-fail now only guards raw non-loopback allowlists),
-  `src/sandbox/workspace/mod.rs` (`maybe_spawn_proxy` Linux branch + `ActiveProxy`
+  `src/sandbox/workspace/proxy.rs` (`maybe_spawn_proxy` Linux branch + `ActiveProxy`
   guard).
 
 **Entropy reduction:** Phase B updated the unsupported-policy diagnostics and replaced the duplicated proxy environment key list with `PROXY_ENV_KEYS`.

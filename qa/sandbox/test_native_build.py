@@ -1,8 +1,10 @@
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from native_build import build, MIN_START, RESERVE
@@ -33,6 +35,23 @@ class NativeBuildTests(unittest.TestCase):
             if os.name != 'nt':
                 with self.assertRaises(ProcessLookupError):
                     os.kill(pid, 0)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows taskkill')
+    def test_taskkill_failure_requires_confirmed_exit(self):
+        failure = subprocess.CalledProcessError(255, 'taskkill')
+        for error, status in ((None, 0), (failure, 0), (failure, None)):
+            with self.subTest(error=error, status=status), patch('subprocess.Popen') as popen, \
+                    patch('subprocess.run', side_effect=error):
+                child = popen.return_value.__enter__.return_value
+                child.wait.side_effect = [subprocess.TimeoutExpired('fixture', 0.25), status]
+                child.poll.side_effect = [None, status]
+                remaining = iter([MIN_START, RESERVE - 1])
+                expected = subprocess.CalledProcessError if status is None else RuntimeError
+                with self.assertRaisesRegex(expected, '255' if status is None else 'during build'):
+                    build(['fixture'], '.', free=lambda _: next(remaining))
+                self.assertEqual(child.poll.call_count, 2 if error else 1)
+                if status is not None:
+                    self.assertEqual(child.wait.call_args_list, [call(timeout=0.25), call(timeout=15)])
 
     def test_preserves_compiler_status(self):
         for code in (0, 101):

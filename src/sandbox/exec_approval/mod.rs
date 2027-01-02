@@ -1,4 +1,5 @@
 pub mod action;
+pub(crate) mod budget;
 pub mod denial_ledger;
 pub mod gate;
 pub mod grants;

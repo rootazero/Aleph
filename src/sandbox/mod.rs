@@ -20,6 +20,7 @@ pub mod automation_log;
 pub mod capabilities;
 pub mod command;
 pub mod command_policy;
+pub mod community;
 pub mod config;
 pub mod context;
 pub mod denial_logger;
@@ -57,7 +58,7 @@ pub use command_policy::{CommandPolicy, CommandPolicyHook};
 pub use config::SandboxConfig;
 pub use context::{current_justification, current_session};
 pub use driver::{ExecutionPolicy, OsSandboxDriverTrait};
-pub use factory::{build_sandbox, build_workspace_sandbox, NoopSandbox};
+pub use factory::{build_sandbox, build_server_sandbox, build_workspace_sandbox, NoopSandbox};
 pub use hooks::{SandboxHookContext, SandboxHookResult, SandboxHooks};
 pub use live_tail::{LiveSnapshot, LiveStream, LiveTail};
 #[cfg(target_os = "linux")]
@@ -67,9 +68,38 @@ pub use shell_workspace::ShellWorkspace;
 pub use summary::{NetworkState, PolicyTier, SandboxSummary};
 pub use worktree::{WorktreeError, WorktreeHandle};
 
+/// Created only by the ordinary foreground tool path. Native defaults are lazy.
+pub struct ForegroundCommand<'a> {
+    pub(crate) command: SandboxCommand,
+    pub(crate) mode: aleph_slot_api::sandbox::Mode,
+    pub(crate) pass_env: &'a [String],
+}
+
+pub struct ForegroundResult {
+    pub(crate) output: Result<SandboxOutput, SandboxError>,
+    pub(crate) report: Option<String>,
+}
+
+impl From<Result<SandboxOutput, SandboxError>> for ForegroundResult {
+    fn from(output: Result<SandboxOutput, SandboxError>) -> Self {
+        Self {
+            output,
+            report: None,
+        }
+    }
+}
+
 #[async_trait]
 pub trait Sandbox: Send + Sync + 'static {
     async fn execute(&self, command: SandboxCommand) -> Result<SandboxOutput, SandboxError>;
+
+    async fn execute_foreground(&self, request: ForegroundCommand<'_>) -> ForegroundResult {
+        self.execute(request.into_native()).await.into()
+    }
+
+    fn check_native_mode(&self, _mode: &'static str) -> Result<(), SandboxError> {
+        Ok(())
+    }
 
     /// Reserve a new explicit automation log in the current authorized workspace.
     async fn open_automation_log(

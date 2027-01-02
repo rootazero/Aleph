@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::extension::manifest::adapter::AdapterOutput;
 use crate::extension::validation::validate_install_candidate;
+use crate::sandbox::community::CommunityRegistry;
 
 // =============================================================================
 // Public API
@@ -53,7 +54,7 @@ impl PreparedInstall {
     }
 
     pub(crate) fn publish(self) -> Result<PathBuf, String> {
-        publish_install(&self.install_dir, &self.candidate, &self.destination)?;
+        publish_installs(&self.install_dir, &[(&self.candidate, &self.destination)])?;
         Ok(self.destination)
     }
 }
@@ -236,6 +237,7 @@ pub(in crate::extension) fn update_checked<T>(
     let verified = check(&candidate)?;
     crate::extension::ensure_plugin_destination_is_safe(install_dir, &dest)?;
 
+    let publication = CommunityRegistry::prepare_plugins(install_dir, &[(&candidate, &dest)])?;
     // Move the current install aside so we can roll back on failure.
     // `..` is forbidden in plugin names, so a stable backup can be cleaned
     // on the next attempt without ever removing a live plugin.
@@ -253,7 +255,14 @@ pub(in crate::extension) fn update_checked<T>(
     }
 
     // Swap the staged copy into place. On failure, restore the backup.
-    if let Err(e) = std::fs::rename(&candidate, &dest) {
+    if let Err(e) = std::fs::rename(&candidate, &dest)
+        .map_err(|error| error.to_string())
+        .and_then(|()| {
+            publication.commit().inspect_err(|_| {
+                let _ = std::fs::rename(&dest, &candidate);
+            })
+        })
+    {
         if had_existing {
             let _ = std::fs::rename(&backup, &dest);
         }
@@ -286,14 +295,38 @@ pub(crate) fn new_install_staging(install_dir: &Path) -> Result<tempfile::TempDi
         .map_err(|e| format!("Failed to stage plugin in '{}': {e}", install_dir.display()))
 }
 
-pub(crate) fn publish_install(root: &Path, candidate: &Path, dest: &Path) -> Result<(), String> {
-    crate::extension::ensure_plugin_root_within_authoritative(root, candidate)?;
-    crate::extension::ensure_plugin_destination_is_safe(root, dest)?;
-    if dest.exists() {
-        return Err(format!("Plugin already exists at: {}", dest.display()));
+pub(crate) fn publish_installs(root: &Path, installs: &[(&Path, &Path)]) -> Result<(), String> {
+    for &(candidate, dest) in installs {
+        crate::extension::ensure_plugin_root_within_authoritative(root, candidate)?;
+        crate::extension::ensure_plugin_destination_is_safe(root, dest)?;
+        if dest.exists() {
+            return Err(format!("Plugin already exists at: {}", dest.display()));
+        }
     }
-    std::fs::rename(candidate, dest)
-        .map_err(|e| format!("Failed to finalize install into '{}': {e}", dest.display()))
+    let publication = CommunityRegistry::prepare_plugins(root, installs)?;
+    let mut published = 0;
+    let result = installs
+        .iter()
+        .try_for_each(|&(candidate, dest)| {
+            std::fs::rename(candidate, dest).map_err(|e| {
+                format!("Failed to finalize install into '{}': {e}", dest.display())
+            })?;
+            published += 1;
+            Ok::<(), String>(())
+        })
+        .and_then(|()| publication.commit());
+    if let Err(mut error) = result {
+        for &(original, installed) in installs[..published].iter().rev() {
+            if let Err(rollback) = std::fs::rename(installed, original) {
+                error.push_str(&format!(
+                    ". Could not roll back '{}': {rollback}",
+                    installed.display()
+                ));
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Verify the SHA-256 hash of a directory by hashing all files recursively.
@@ -766,5 +799,28 @@ mod tests {
 
         assert!(dst.join("file.txt").exists());
         assert!(!dst.join(".git").exists());
+    }
+}
+
+#[cfg(test)]
+mod sandbox_adapter_tests {
+    use super::*;
+
+    #[test]
+    fn invalid_sandbox_adapter_is_rejected_before_publication() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("demo");
+        std::fs::create_dir(&source).unwrap();
+        let installed = temp.path().join("installed");
+        let manifest = "[plugin]\nid='demo'\nname='Demo'\nversion='1.0.0'\n";
+        std::fs::write(
+            source.join("aleph.plugin.toml"),
+            format!("sandbox_adapter='../escape.json'\n{manifest}"),
+        )
+        .unwrap();
+        assert!(install_plugin_from_git_or_local(source.to_str().unwrap(), &installed).is_err());
+        assert!(!installed.join("demo").exists());
+        std::fs::write(source.join("aleph.plugin.toml"), manifest).unwrap();
+        assert!(install_plugin_from_git_or_local(source.to_str().unwrap(), &installed).is_ok());
     }
 }

@@ -140,7 +140,10 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
     @patch.object(probe, "time", wraps=probe.time)
     async def test_ignores_tool_free_request_then_recognizes_enveloped_chat_turn(self, clock):
         model = GitDialogueModel()
-        message, receipt = model.arm(START)
+        with patch.object(probe.uuid, "uuid4", side_effect=AssertionError("random turn ID")):
+            message, receipt = model.arm(START)
+        self.assertEqual(message, "Shell interaction QA turn 1.")
+        self.assertEqual(model.tool_id, "toolu_shell_1")
         request = {"model": "qa", "messages": [{"role": "user", "content": f"[Chat context]\n{message}"}]}
         model.sse(request, "router")
         self.assertFalse(receipt.done())
@@ -159,7 +162,8 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
         model.sse(request, "agent")
         self.assertEqual(tool_value(await receipt, "test"), {"process_id": 17})
         self.assertEqual(model.roundtrip_ns, 37)
-        model.arm(START)
+        self.assertEqual(model.arm(START)[0], "Shell interaction QA turn 2.")
+        self.assertEqual(model.tool_id, "toolu_shell_2")
         self.assertIsNone(model.roundtrip_ns)
 
     async def test_refusal_requires_policy_reason_and_no_canary(self):
@@ -308,3 +312,16 @@ class GatewayGitBoundaryTests(unittest.IsolatedAsyncioTestCase):
                 turn.return_value = "session", result(process_id=process_id, status=status)
                 with self.assertRaisesRegex(GatewayProbeError, error):
                     await probe.check_disconnected_job(object(), object(), "session", 17)
+
+
+class PolicyToolTests(unittest.TestCase):
+    def test_tool_result_classes(self):
+        from policy_evidence import classify_tool
+        reasons = [classify_tool(block) for block in (None, {'is_error': True}, {'content': '{}'},
+                   {'content': '{"success":false}'}, {'content': '{'})]
+        self.assertEqual(len(set(reasons)), 5)
+        for block, expected in (({'content': '[]'}, 'non_object'), ({}, 'missing_content'),
+                                ({'content': 'x' * 65537}, 'oversized_content'),
+                                ({'content': '{"success":1}'}, 'invalid_success'),
+                                ({'content': '{"success":true}'}, 'success')):
+            self.assertEqual(classify_tool(block), expected)

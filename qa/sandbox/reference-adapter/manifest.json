@@ -1,0 +1,7 @@
+{
+  "id": "reference",
+  "protocol": "aleph.sandbox.v1",
+  "entry": "sandbox_reference",
+  "modes": ["bash"],
+  "policy_features": ["environment", "filesystem", "protected_paths", "network_none", "subprocess", "resource_limits"]
+}

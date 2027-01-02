@@ -466,6 +466,9 @@ impl ExtensionManager {
             Err(UnmountError::NotMounted(_)) => {}
             Err(error) => return Err(error.into()),
         }
+        if matches!(instance.scope, ScopeKey::Global) {
+            crate::sandbox::community::CommunityRegistry::uninstall_plugin(&path)?;
+        }
         tokio::fs::remove_dir_all(path).await?;
         let plan = self.scan_plugin_sources(Some(&instance.scope)).await;
         let retains_placement = match &instance.scope {

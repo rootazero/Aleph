@@ -335,7 +335,7 @@ impl PreparedNativePackage {
         }
         let mut digest = Sha256::new();
         digest.update(b"Aleph native package v1\0");
-        copy_package(&source_dir, &root, &mut digest)
+        copy_package(&source_dir, &root, &mut digest, false)
             .map_err(|error| format!("Prepare native package: {error}"))?;
         let entry = root.join(entry);
         if !entry.is_file() {
@@ -381,14 +381,19 @@ fn portable_name(name: &std::ffi::OsStr) -> io::Result<&str> {
         })
 }
 
-fn copy_package(directory: &Dir, output: &Path, digest: &mut Sha256) -> io::Result<()> {
+pub(crate) fn copy_package(
+    directory: &Dir,
+    output: &Path,
+    digest: &mut Sha256,
+    sandbox: bool,
+) -> io::Result<()> {
     let mut names = directory
         .entries()?
         .map(|entry| entry.map(|entry| entry.file_name()))
         .collect::<io::Result<Vec<_>>>()?;
     names.sort_unstable();
     for name in names {
-        if name == ".git" {
+        if !sandbox && name == ".git" {
             continue;
         }
         let portable = portable_name(&name)?;
@@ -400,7 +405,7 @@ fn copy_package(directory: &Dir, output: &Path, digest: &mut Sha256) -> io::Resu
             digest.update(b"dir\0");
             let child = directory.open_dir(&name)?;
             fs::create_dir(&target)?;
-            copy_package(&child, &target, digest)?;
+            copy_package(&child, &target, digest, sandbox)?;
             digest.update(b"end\0");
         } else if entry.is_file() {
             let mut options = OpenOptions::new();
@@ -419,6 +424,18 @@ fn copy_package(directory: &Dir, output: &Path, digest: &mut Sha256) -> io::Resu
                 ));
             }
             let mut file = File::create_new(&target)?;
+            #[cfg(unix)]
+            if sandbox {
+                use cap_std::fs::MetadataExt;
+                use std::os::unix::fs::PermissionsExt;
+                if opened.nlink() != 1 || opened.mode() & 0o6000 != 0 {
+                    return Err(io::Error::other("Unsafe sandbox package file"));
+                }
+                // Preserve only the owner execute bit, never privilege bits.
+                let mode = 0o600 | (opened.mode() & 0o100);
+                file.set_permissions(fs::Permissions::from_mode(mode))?;
+                digest.update(mode.to_be_bytes());
+            }
             let length = opened.len();
             digest.update(b"file\0");
             digest.update(length.to_be_bytes());

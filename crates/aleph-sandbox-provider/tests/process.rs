@@ -1221,27 +1221,7 @@ async fn parent_disconnect_exits_provider() {
 #[tokio::test]
 async fn windows_native_output_remains_separate_until_both_eofs() {
     let root = tempfile::tempdir().unwrap();
-    let mut provider = Provider::spawn(Stdio::inherit(), Some("1"));
-    assert!(matches!(
-        provider.event().await,
-        SandboxEvent::Hello {
-            observations: Some(_),
-            ..
-        }
-    ));
-    provider
-        .send(SandboxRequest::Configure {
-            generation: GENERATION,
-            config: Default::default(),
-        })
-        .await;
-    assert!(matches!(
-        provider.event().await,
-        SandboxEvent::Configured {
-            native: Some(_),
-            ..
-        }
-    ));
+    let mut provider = observed_windows_provider(Default::default()).await;
     let id = ExecutionId {
         generation: GENERATION,
         sequence: 1,
@@ -1271,6 +1251,19 @@ async fn windows_native_output_remains_separate_until_both_eofs() {
             },
         })
         .await;
+    let bytes = collect_windows_output(&mut provider, id).await;
+    assert_eq!(bytes[0], [b"stdout".as_slice(), &[13, 10]].concat());
+    let stderr = [b"stderr ".as_slice(), &[13, 10]].concat();
+    assert!(
+        bytes[1].ends_with(&stderr),
+        "{:?}",
+        String::from_utf8_lossy(&bytes[1])
+    );
+    provider.stop().await;
+}
+
+#[cfg(windows)]
+async fn collect_windows_output(provider: &mut Provider, id: ExecutionId) -> [Vec<u8>; 2] {
     let mut bytes = [Vec::new(), Vec::new()];
     let mut eof = [false; 2];
     loop {
@@ -1311,19 +1304,161 @@ async fn windows_native_output_remains_separate_until_both_eofs() {
             event => panic!("unexpected native execution event: {event:?}"),
         }
     }
-    assert_eq!(bytes[0], [b"stdout".as_slice(), &[13, 10]].concat());
-    let stderr = [b"stderr ".as_slice(), &[13, 10]].concat();
+    bytes
+}
+
+#[cfg(windows)]
+async fn observed_windows_provider(
+    config: aleph_sandbox_provider_ipc::config::NativeSandboxConfig,
+) -> Provider {
+    let mut provider = Provider::spawn(Stdio::inherit(), Some("1"));
+    assert!(matches!(
+        provider.event().await,
+        SandboxEvent::Hello {
+            observations: Some(_),
+            ..
+        }
+    ));
+    provider
+        .send(SandboxRequest::Configure {
+            generation: GENERATION,
+            config,
+        })
+        .await;
+    assert!(matches!(
+        provider.event().await,
+        SandboxEvent::Configured {
+            native: Some(_),
+            ..
+        }
+    ));
+    provider
+}
+
+#[cfg(windows)]
+async fn app_container_output(mut plan: ExecutionPlan) -> Vec<u8> {
+    plan.capabilities.spawn_subprocess = true;
+    plan.live_output = false;
+    let mut config = aleph_sandbox_provider_ipc::config::NativeSandboxConfig::default();
+    config.windows.require_app_container = true;
+    let mut provider = observed_windows_provider(config).await;
+    let id = ExecutionId {
+        generation: GENERATION,
+        sequence: 1,
+    };
+    provider
+        .send(SandboxRequest::Execute {
+            id,
+            plan: Box::new(plan),
+        })
+        .await;
     assert!(
-        bytes[1].ends_with(&stderr),
-        "{:?}",
-        String::from_utf8_lossy(&bytes[1])
+        matches!(provider.event().await, SandboxEvent::Ready { id: received, .. } if received == id)
     );
+    let [stdout, _] = collect_windows_output(&mut provider, id).await;
     provider.stop().await;
+    stdout
+}
+
+#[cfg(windows)]
+fn assert_private_root_removed(path: &Path) {
+    let temp = std::env::temp_dir();
+    let root = path
+        .ancestors()
+        .find(|p| p.parent() == Some(temp.as_path()))
+        .unwrap();
+    assert!(!root.try_exists().unwrap());
+}
+
+#[cfg(windows)]
+async fn app_container_cmd_local(root: &Path, env: HashMap<String, String>) -> std::path::PathBuf {
+    let mut plan = plan(ExecutionMode::ControlledShell, root);
+    plan.program = std::env::var("COMSPEC").unwrap();
+    plan.args = ["/D", "/U", "/C", "echo %LOCALAPPDATA%"]
+        .map(str::to_owned)
+        .into();
+    plan.env = env;
+    let bytes = app_container_output(plan).await;
+    let words: Vec<_> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    String::from_utf16(&words).unwrap().trim().into()
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_app_container_empty_env_cmd() {
+    let root = tempfile::tempdir().unwrap();
+    let local = app_container_cmd_local(root.path(), HashMap::new()).await;
+    assert!(local.ends_with("AC"));
+    assert_private_root_removed(&local);
+}
+
+#[cfg(windows)]
+fn pwsh_plan(root: &Path) -> ExecutionPlan {
+    let mut plan = plan(ExecutionMode::ControlledShell, root);
+    plan.program = Path::new(&std::env::var_os("ProgramFiles").unwrap())
+        .join("PowerShell/7/pwsh.exe")
+        .display()
+        .to_string();
+    plan.args = [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        r#"
+        $ExecutionContext.SessionState.LanguageMode
+        $env:USERPROFILE
+        $env:LOCALAPPDATA
+        $env:TEMP
+        $env:TMP
+        Test-Path -LiteralPath $env:TEMP -PathType Container
+        Test-Path -LiteralPath $env:TMP -PathType Container
+    "#,
+    ]
+    .map(str::to_owned)
+    .into();
+    plan
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_app_container_empty_env_pwsh() {
+    let root = tempfile::tempdir().unwrap();
+    let output = String::from_utf8(app_container_output(pwsh_plan(root.path())).await).unwrap();
+    let lines: Vec<_> = output.lines().collect();
+    assert_eq!(lines[0], "ConstrainedLanguage");
+    assert_eq!(&lines[5..], &["True", "True"]);
+    let profile = Path::new(lines[1]);
+    assert_eq!(profile.parent(), Some(std::env::temp_dir().as_path()));
+    assert_private_root_removed(profile);
+    for dir in &lines[2..5] {
+        assert!(Path::new(dir).starts_with(profile));
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_app_container_preserves_explicit_mixed_case_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let explicit = tempfile::tempdir().unwrap();
+    let value = explicit.path().display().to_string();
+    let env = HashMap::from([("LocalAppData".into(), value.clone())]);
+    let local = app_container_cmd_local(root.path(), env).await;
+    assert!(local.starts_with(explicit.path()));
+    let mut plan = pwsh_plan(root.path());
+    plan.env.insert("UserProfile".into(), value);
+    let output = String::from_utf8(app_container_output(plan).await).unwrap();
+    let mut lines = output.lines();
+    assert_eq!(lines.next(), Some("ConstrainedLanguage"));
+    assert_eq!(Path::new(lines.next().unwrap()), explicit.path());
+    assert!(explicit.path().is_dir());
 }
 
 #[cfg(windows)]
 async fn windows_live_child_with_output_credit_withheld(
     mut provider: Provider,
+    require_mapping: bool,
 ) -> (
     Provider,
     ExecutionId,
@@ -1338,7 +1473,17 @@ async fn windows_live_child_with_output_credit_withheld(
         generation: GENERATION,
         sequence: 1,
     };
-    let plan = windows_blocked_output_plan(root.path());
+    let mut plan = windows_blocked_output_plan(root.path());
+    if require_mapping {
+        plan.capabilities.network = NetworkPolicy::None;
+        for key in ["SYSTEMROOT", "WINDIR"] {
+            plan.env.insert(key.into(), std::env::var(key).unwrap());
+        }
+        for key in ["USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP"] {
+            plan.env
+                .insert(key.into(), root.path().display().to_string());
+        }
+    }
     provider
         .send(SandboxRequest::Execute {
             id,
@@ -1399,9 +1544,10 @@ fn windows_child_in_wrapper(wrapper: u32) -> std::os::windows::io::OwnedHandle {
         let snapshot = OwnedHandle::from_raw_handle(snapshot);
         let mut entry = PROCESSENTRY32W::default();
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let console: Vec<_> = "conhost.exe\0".encode_utf16().collect();
         let mut next = Process32FirstW(snapshot.as_raw_handle(), &mut entry);
         while next != 0 {
-            if entry.th32ParentProcessID == wrapper {
+            if entry.th32ParentProcessID == wrapper && !entry.szExeFile.starts_with(&console) {
                 let process = OpenProcess(
                     PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
                     0,
@@ -1438,7 +1584,7 @@ fn assert_windows_process_exited(process: &std::os::windows::io::OwnedHandle) {
 #[tokio::test]
 async fn windows_native_cancel_reaps_a_live_child_with_output_credit_withheld() {
     let (mut provider, id, _root, process) =
-        windows_live_child_with_output_credit_withheld(Provider::start().await).await;
+        windows_live_child_with_output_credit_withheld(Provider::start().await, false).await;
     let start = std::time::Instant::now();
     provider.send(SandboxRequest::Cancel { id }).await;
     for process in &process {
@@ -1491,7 +1637,7 @@ async fn windows_native_cancel_reaps_a_live_child_with_output_credit_withheld() 
 #[tokio::test]
 async fn windows_parent_disconnect_reaps_a_live_child() {
     let (provider, _, _root, process) =
-        windows_live_child_with_output_credit_withheld(Provider::start().await).await;
+        windows_live_child_with_output_credit_withheld(Provider::start().await, false).await;
     let Provider {
         mut child, input, ..
     } = provider;
@@ -1692,14 +1838,99 @@ async fn exact_job_budget_allows_cancel_immediate_reuse_and_stop() {
 }
 
 #[cfg(windows)]
+fn live_app_container_mapping(target: &std::os::windows::io::OwnedHandle) -> Vec<u16> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::{
+            Authorization::ConvertSidToStringSidW, GetTokenInformation, TokenAppContainerSid,
+            TOKEN_APPCONTAINER_INFORMATION, TOKEN_QUERY,
+        },
+        System::Threading::OpenProcessToken,
+    };
+    let mut token = std::ptr::null_mut();
+    // SAFETY: the target is live and the token handle is owned on success.
+    let token = unsafe {
+        assert_ne!(
+            OpenProcessToken(target.as_raw_handle(), TOKEN_QUERY, &mut token),
+            0
+        );
+        OwnedHandle::from_raw_handle(token)
+    };
+    let mut data = [0usize; 64];
+    let mut size = 0;
+    let mut text = std::ptr::null_mut();
+    let mut key: Vec<_> = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings\".encode_utf16().collect();
+    // SAFETY: the aligned buffer holds the information header and its inline SID.
+    // The SID remains live and the returned string is LocalAlloc-owned.
+    unsafe {
+        assert_ne!(
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenAppContainerSid,
+                data.as_mut_ptr().cast(),
+                std::mem::size_of_val(&data) as u32,
+                &mut size
+            ),
+            0
+        );
+        let sid = (*data.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer;
+        assert!(!sid.is_null());
+        assert_ne!(ConvertSidToStringSidW(sid, &mut text), 0);
+        let mut cursor = text;
+        while *cursor != 0 {
+            key.push(*cursor);
+            cursor = cursor.add(1);
+        }
+        LocalFree(text.cast());
+    }
+    key.push(0);
+    key
+}
+
+#[cfg(windows)]
+fn mapping_exists(key: &[u16]) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
+        System::Registry::{RegCloseKey, RegOpenKeyExW, HKEY_CURRENT_USER, KEY_READ},
+    };
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: the key is NUL terminated and a successful open owns one handle.
+    match unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, KEY_READ, &mut handle) } {
+        ERROR_FILE_NOT_FOUND => false,
+        ERROR_SUCCESS => {
+            unsafe { RegCloseKey(handle) };
+            true
+        }
+        error => panic!("cannot query AppContainer mapping: {error}"),
+    }
+}
+
+#[cfg(windows)]
 #[tokio::test]
 async fn raw_peer_above_job_budget_fails_closed_and_reaps_live_child() {
+    check_job_budget_termination(false).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn job_budget_termination_removes_live_app_container_mapping() {
+    check_job_budget_termination(true).await;
+}
+
+#[cfg(windows)]
+async fn check_job_budget_termination(require_mapping: bool) {
     use aleph_sandbox_provider_ipc::MAX_IN_FLIGHT_JOBS;
     use tokio::io::AsyncReadExt;
 
     let provider = Provider::start_with_stderr(Stdio::piped()).await;
     let (mut provider, _, root, processes) =
-        windows_live_child_with_output_credit_withheld(provider).await;
+        windows_live_child_with_output_credit_withheld(provider, require_mapping).await;
+    let mapping = require_mapping.then(|| {
+        let key = live_app_container_mapping(&processes[1]);
+        assert!(mapping_exists(&key));
+        key
+    });
     let mut stderr = provider.child.stderr.take().unwrap();
     let mut diagnostic = String::new();
     for sequence in 2..=MAX_IN_FLIGHT_JOBS as u64 + 1 {
@@ -1730,6 +1961,12 @@ async fn raw_peer_above_job_budget_fails_closed_and_reaps_live_child() {
     );
     for process in &processes {
         assert_windows_process_exited(process);
+    }
+    if let Some(mapping) = mapping {
+        assert!(
+            !mapping_exists(&mapping),
+            "live target profile leaked after job termination"
+        );
     }
 }
 
