@@ -127,6 +127,31 @@ test("native snapshot positioning hands off at the bottom before the first scrol
   expect(writes[0] > 1000 && writes[0] < 1200).toBe(true);
 });
 
+test("native end positioning clamped by initial row measurements stays anchored across later measurements", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.resume(2906, true);
+  for (const [index, end] of [2672, 2876, 3080].entries()) {
+    follow.layout(end + 300, 300);
+    follow.observe(scroll(end, end), false);
+    follow.frame(index * 16);
+  }
+  expect(writes).toEqual([]);
+  expect(follow.observedOffset()).toBe(3080);
+  expect(follow.following()).toBe(true);
+});
+
+test("a delayed bottom report for a shorter list cannot acknowledge the current end jump", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.resume(2906, true);
+  follow.layout(3206, 300);
+  follow.observe(scroll(2672, 2672), false);
+  follow.frame(0);
+  expect(writes).toEqual([]);
+  expect(follow.following()).toBe(true);
+});
+
 test("a native correction preserving the gap is not a gesture toward the bottom", () => {
   const follow = createTranscriptFollow(() => {});
   follow.observe(scroll(100, 100), false);

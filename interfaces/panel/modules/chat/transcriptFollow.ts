@@ -99,7 +99,11 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       }
       if (!following || (lastWrite === undefined && target === offset)) target = end;
       // Reflow can report an anchor beyond the pending write before its own scroll event arrives.
-      if (lastWrite !== undefined && Math.abs(next - lastWrite) <= POSITION_EPSILON) {
+      // A shorter measured list can acknowledge an end jump only at its clamped bottom.
+      if (lastWrite !== undefined && lastWrite > end && stableEnd && next === end) {
+        offset = next;
+        lastWrite = undefined;
+      } else if (lastWrite !== undefined && Math.abs(next - lastWrite) <= POSITION_EPSILON) {
         offset = lastWrite;
         lastWrite = undefined;
       } else offset = next;
