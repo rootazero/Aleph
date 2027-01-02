@@ -14,11 +14,13 @@ use windows_sys::Win32::{
     Foundation::{LocalFree, ERROR_SUCCESS},
     Security::{
         Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
-        GetAce, GetLengthSid, GetSecurityDescriptorControl, ACE_HEADER, DACL_SECURITY_INFORMATION,
-        GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSID,
+        GetAce, GetLengthSid, GetSecurityDescriptorControl, ACE_HEADER, ACL,
+        DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION,
+        OWNER_SECURITY_INFORMATION, PSID,
     },
     Storage::FileSystem::{
-        FileIdInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_REPARSE_POINT,
+        FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_SHARE_READ,
         FILE_SHARE_WRITE,
     },
@@ -34,6 +36,9 @@ struct Object {
     control: u16,
     null_dacl: bool,
     aces: Vec<Vec<u8>>,
+    integrity: Vec<Vec<u8>>,
+    attributes: u32,
+    links: u32,
     reparse: bool,
     // Compare the exact small fixture bytes. Never print their contents.
     content: Option<Vec<u8>>,
@@ -47,6 +52,9 @@ enum Difference {
     Ownership,
     Control,
     Entries,
+    Integrity,
+    Attributes,
+    Links,
     Content,
 }
 
@@ -67,6 +75,15 @@ fn compare(before: &Snapshot, after: &Snapshot) -> Vec<Difference> {
                 }
                 if a.aces != b.aces {
                     changes.push(Entries);
+                }
+                if a.integrity != b.integrity {
+                    changes.push(Integrity);
+                }
+                if a.attributes != b.attributes {
+                    changes.push(Attributes);
+                }
+                if a.links != b.links {
+                    changes.push(Links);
                 }
                 if a.content != b.content {
                     changes.push(Content);
@@ -98,11 +115,9 @@ fn capture(root: &Path, relative: &Path, entries: &mut Snapshot) -> io::Result<(
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(&path)?;
-    let meta = file.metadata()?;
     let mut object = read_security(&file)?;
-    object.reparse = meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
     if !object.reparse {
-        if meta.is_dir() {
+        if object.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
             for entry in fs::read_dir(&path)? {
                 capture(root, &relative.join(entry?.file_name()), entries)?;
             }
@@ -121,6 +136,8 @@ fn capture(root: &Path, relative: &Path, entries: &mut Snapshot) -> io::Result<(
 
 fn read_security(file: &File) -> io::Result<Object> {
     let mut id = FILE_ID_INFO::default();
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    let mut label = ptr::null_mut();
     let mut owner = ptr::null_mut();
     let mut group = ptr::null_mut();
     let mut dacl = ptr::null_mut();
@@ -136,14 +153,20 @@ fn read_security(file: &File) -> io::Result<Object> {
         {
             return Err(io::Error::last_os_error());
         }
+        if GetFileInformationByHandle(file.as_raw_handle(), &mut info) == 0 {
+            return Err(io::Error::last_os_error());
+        }
         let status = GetSecurityInfo(
             file.as_raw_handle(),
             SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            OWNER_SECURITY_INFORMATION
+                | GROUP_SECURITY_INFORMATION
+                | DACL_SECURITY_INFORMATION
+                | LABEL_SECURITY_INFORMATION,
             &mut owner,
             &mut group,
             &mut dacl,
-            ptr::null_mut(),
+            &mut label,
             &mut descriptor,
         );
         if status != ERROR_SUCCESS {
@@ -162,23 +185,27 @@ fn read_security(file: &File) -> io::Result<Object> {
     let _guard = Guard(descriptor);
     let mut control = 0;
     let mut revision = 0;
-    let mut aces = Vec::new();
     // SAFETY: Windows returned a valid descriptor. All SIDs and ACEs are copied
     // while the descriptor is live, including opaque ACE types in their original order.
     unsafe {
         if GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) == 0 {
             return Err(io::Error::last_os_error());
         }
-        if !dacl.is_null() {
-            for index in 0..(*dacl).AceCount {
+        let copy_entries = |acl: *mut ACL| -> io::Result<Vec<Vec<u8>>> {
+            let mut aces = Vec::new();
+            if acl.is_null() {
+                return Ok(aces);
+            }
+            for index in 0..(*acl).AceCount {
                 let mut entry = ptr::null_mut();
-                if GetAce(dacl, index.into(), &mut entry) == 0 {
+                if GetAce(acl, index.into(), &mut entry) == 0 {
                     return Err(io::Error::last_os_error());
                 }
                 let len = (*entry.cast::<ACE_HEADER>()).AceSize;
                 aces.push(slice::from_raw_parts(entry.cast::<u8>(), len.into()).to_vec());
             }
-        }
+            Ok(aces)
+        };
         let copy_sid = |sid: PSID| {
             if sid.is_null() {
                 Vec::new()
@@ -192,8 +219,11 @@ fn read_security(file: &File) -> io::Result<Object> {
             group: copy_sid(group),
             control,
             null_dacl: dacl.is_null(),
-            aces,
-            reparse: false,
+            aces: copy_entries(dacl)?,
+            integrity: copy_entries(label)?,
+            links: info.nNumberOfLinks,
+            attributes: info.dwFileAttributes & !FILE_ATTRIBUTE_REPARSE_POINT,
+            reparse: info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0,
             content: None,
         })
     }
@@ -221,6 +251,75 @@ fn workspace_detects_junction_without_following_it() -> io::Result<()> {
         fs::read(sentinel)? == b"untouched",
         "external sentinel changed"
     );
+    Ok(())
+}
+
+#[test]
+fn workspace_detects_external_hard_link() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let other = tempfile::tempdir()?;
+    let item = root.path().join("item");
+    fs::write(&item, b"same bytes")?;
+    let before = snapshot(root.path())?;
+    let alias = other.path().join("alias");
+    fs::hard_link(&item, &alias)?;
+    let linked = snapshot(root.path())?;
+    fs::remove_file(alias)?;
+    assert_eq!(compare(&before, &linked), [Difference::Links]);
+    assert!(compare(&before, &snapshot(root.path())?).is_empty());
+    Ok(())
+}
+
+#[test]
+fn workspace_detects_readonly_attribute() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let item = root.path().join("item");
+    fs::write(&item, b"same bytes")?;
+    let before = snapshot(root.path())?;
+    let original = fs::metadata(&item)?.permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&item, readonly)?;
+    let changed = snapshot(root.path());
+    let metadata = fs::metadata(&item);
+    fs::set_permissions(&item, original)?;
+    let changed = changed?;
+    assert_eq!(
+        changed[Path::new("item")].attributes,
+        metadata?.file_attributes()
+    );
+    assert_eq!(compare(&before, &changed), [Difference::Attributes]);
+    assert!(compare(&before, &snapshot(root.path())?).is_empty());
+    Ok(())
+}
+
+#[test]
+fn workspace_detects_integrity_label() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let item = root.path().join("private-copy");
+    fs::write(&item, b"same bytes")?;
+    let set_label = |level: &str| -> io::Result<Snapshot> {
+        let status = super::fixture_powershell()
+            .env("TEST_COPY", &item)
+            .env("TEST_LEVEL", level)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                r#"
+                $ErrorActionPreference = 'Stop'
+                $tool = Join-Path ([Environment]::SystemDirectory) 'icacls.exe'
+                & $tool $env:TEST_COPY /setintegritylevel $env:TEST_LEVEL
+                exit $LASTEXITCODE
+                "#,
+            ])
+            .output()?;
+        assert!(status.status.success(), "failed to label private fixture");
+        snapshot(root.path())
+    };
+    let before = set_label("M")?;
+    let changed = set_label("L")?;
+    assert_eq!(compare(&before, &changed), [Difference::Integrity]);
     Ok(())
 }
 
