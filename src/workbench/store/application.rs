@@ -129,11 +129,12 @@ impl<'a> Application<'a> {
         }
     }
 
-    // Bind the hint to this row and detect accidental damage. It can only exclude a
-    // candidate. A visible result still requires the full version and its own sources.
+    // Ignore hints written before INSERT OR REPLACE invalidation was installed.
+    // Include the row identity to detect copied or damaged hints.
     fn source_checksum(&self, at: Revision, bytes: &[u8]) -> Result<[u8; 32]> {
         let identity = serde_json::to_vec(&(self.key, at, &self.scope, self.instance))?;
         Ok(Sha256::new()
+            .chain_update(b"validated-insert-v1")
             .chain_update(identity)
             .chain_update(bytes)
             .finalize()
@@ -149,17 +150,14 @@ impl<'a> Application<'a> {
         Ok(Some(bytes))
     }
 
-    fn hidden_by_hint(&self, db: &Connection, at: Revision, hint: &[u8]) -> Result<bool> {
+    fn hinted_sources(&self, at: Revision, hint: &[u8]) -> Result<Option<Vec<SnapshotRef>>> {
         let Some((bytes, checksum)) = hint.split_last_chunk::<32>() else {
-            return Ok(false);
+            return Ok(None);
         };
         if &self.source_checksum(at, bytes)? != checksum {
-            return Ok(false);
+            return Ok(None);
         }
-        let Ok(sources) = serde_json::from_slice::<Vec<SnapshotRef>>(bytes) else {
-            return Ok(false);
-        };
-        Ok(!self.summary_sources_visible(db, &sources)?)
+        Ok(serde_json::from_slice(bytes).ok())
     }
 
     fn load_validated(&self, db: &Connection, at: Revision) -> Result<AppVersion> {
@@ -228,8 +226,12 @@ impl Store {
                 key,
                 sources: self.source_access,
             };
-            if let Some(bytes) = hint {
-                if app.hidden_by_hint(&tx, revision, bytes)? {
+            let checked = match hint {
+                Some(bytes) => app.hinted_sources(revision, bytes)?,
+                None => None,
+            };
+            if let Some(sources) = &checked {
+                if !app.summary_sources_visible(&tx, sources)? {
                     return Ok(true);
                 }
             }
@@ -239,7 +241,10 @@ impl Store {
                 }
                 result => result?,
             };
-            if !app.summary_sources_visible(&tx, &version.bundle.sources)? {
+            // Reuse only the identical source list checked in this read transaction.
+            if checked.as_ref() != Some(&version.bundle.sources)
+                && !app.summary_sources_visible(&tx, &version.bundle.sources)?
+            {
                 return Ok(true);
             }
             if let Some(summary) =
@@ -257,13 +262,16 @@ impl Store {
             SummaryQuery::Heads(after) => {
                 // A synthetic first-page bound could hide malformed keys before validation.
                 // Choose the actual head before checking visibility. Never promote an older row.
-                // SQLite takes bare columns from the unique MAX row (revision is part of the PK).
+                // SQLite takes v.rowid from the unique MAX row (revision is part of the PK).
+                // Resolve its hint after grouping so the index scan skips historical payloads.
                 let mut stmt;
                 let mut rows = match after {
                     Some(id) => {
                         check_id(id)?;
                         stmt = tx.prepare(
-                            "SELECT app_id,MAX(revision),source_hint_v1 FROM application_versions
+                            "SELECT app_id,MAX(revision),
+                               (SELECT source_hint_v1 FROM application_versions WHERE rowid=v.rowid)
+                             FROM application_versions AS v
                              WHERE session=? AND scope=? AND instance=? AND app_id>?
                              GROUP BY app_id ORDER BY app_id",
                         )?;
@@ -271,7 +279,9 @@ impl Store {
                     }
                     None => {
                         stmt = tx.prepare(
-                            "SELECT app_id,MAX(revision),source_hint_v1 FROM application_versions
+                            "SELECT app_id,MAX(revision),
+                               (SELECT source_hint_v1 FROM application_versions WHERE rowid=v.rowid)
+                             FROM application_versions AS v
                              WHERE session=? AND scope=? AND instance=?
                              GROUP BY app_id ORDER BY app_id",
                         )?;
@@ -431,8 +441,8 @@ impl Store {
         app.check_sources(&tx, &version.bundle.sources, |_| Ok(()))?;
         tx.execute(
             "INSERT INTO application_versions(
-                session,scope,instance,app_id,revision,version,request,fingerprint,source_hint_v1)
-             VALUES(?,?,?,?,?,?,?,?,?)",
+                session,scope,instance,app_id,revision,version,request,fingerprint)
+             VALUES(?,?,?,?,?,?,?,?)",
             params![
                 key.session,
                 app.scope,
@@ -441,10 +451,15 @@ impl Store {
                 number(revision)?,
                 serde_json::to_string(&version)?,
                 request,
-                &fingerprint[..],
-                app.source_hint(&version)?
+                &fingerprint[..]
             ],
         )?;
+        if let Some(hint) = app.source_hint(&version)? {
+            tx.execute(
+                "UPDATE application_versions SET source_hint_v1=? WHERE rowid=?",
+                params![hint, tx.last_insert_rowid()],
+            )?;
+        }
         tx.commit()?;
         Ok(receipt(revision, true))
     }

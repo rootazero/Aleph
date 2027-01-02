@@ -1089,16 +1089,36 @@ fn application_summary_skips_hidden_payloads_until_visible_tail() {
     // Each load_validated prepares one uncached SELECT of the payload column.
     let loads = Arc::new(AtomicUsize::new(0));
     let counter = loads.clone();
-    store.db.authorizer(Some(move |ctx: AuthContext<'_>| {
-        if let AuthAction::Read {
-            table_name: "application_versions",
-            column_name: "version",
-        } = ctx.action
-        {
-            counter.fetch_add(1, Ordering::Relaxed);
-        }
-        Authorization::Allow
-    }));
+    let documents = Arc::new(AtomicUsize::new(0));
+    let reads = documents.clone();
+    store
+        .db
+        .authorizer(Some(move |ctx: AuthContext<'_>| {
+            if let AuthAction::Read {
+                table_name: "application_versions",
+                column_name: "version",
+            } = ctx.action
+            {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+            if let AuthAction::Read {
+                table_name: "documents",
+                column_name: "document",
+            } = ctx.action
+            {
+                reads.fetch_add(1, Ordering::Relaxed);
+            }
+            Authorization::Allow
+        }))
+        .expect("install application payload read counter");
+    for query in [Heads(None), Versions(&key(), None)] {
+        documents.store(0, Ordering::Relaxed);
+        let page = store
+            .app_summaries(&access(), "live", remote(), query, || Ok(()))
+            .unwrap();
+        assert_eq!(page.len(), 16);
+        assert_eq!(documents.load(Ordering::Relaxed), 16);
+    }
     let hidden = |store: &Store| {
         let app = key();
         for (query, expected) in [(Heads(None), &tail), (Versions(&app, None), &app)] {
@@ -1195,7 +1215,179 @@ fn application_source_hints_preserve_legacy_rows_and_writers() {
     // Simulate a damaged hint supplied by a writer that bypassed UPDATE invalidation.
     let mut damaged = hint;
     *damaged.last_mut().unwrap() ^= 1;
-    old.execute("INSERT OR REPLACE INTO application_versions
-        SELECT session,scope,instance,app_id,revision,'bad',request,fingerprint,? FROM application_versions WHERE revision=2", [damaged]).unwrap();
+    old.execute(
+        "UPDATE application_versions SET version='bad' WHERE revision=2",
+        [],
+    )
+    .unwrap();
+    old.execute(
+        "UPDATE application_versions SET source_hint_v1=? WHERE revision=2",
+        [damaged],
+    )
+    .unwrap();
     assert!(matches!(heads(), Err(WorkbenchError::Encoding(_))));
+}
+
+#[test]
+fn application_source_hint_migration_serializes_first_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    let store = Store::open(&path).unwrap();
+    store
+        .db
+        .execute_batch(
+            "DROP TRIGGER IF EXISTS clear_inserted_application_hint;
+        DROP TRIGGER IF EXISTS invalidate_application_source_hint_v1;
+        ALTER TABLE application_versions DROP COLUMN source_hint_v1;
+        BEGIN IMMEDIATE;",
+        )
+        .unwrap();
+    let start = std::sync::Barrier::new(3);
+    std::thread::scope(|scope| {
+        let opens = [0, 1].map(|_| {
+            scope.spawn(|| {
+                start.wait();
+                Store::open(&path).unwrap();
+            })
+        });
+        start.wait();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        store.db.execute_batch("COMMIT").unwrap();
+        for open in opens {
+            open.join().unwrap();
+        }
+    });
+    for query in [
+        "SELECT count(*) FROM pragma_table_info('application_versions') WHERE name='source_hint_v1'",
+        "SELECT count(*) FROM sqlite_schema WHERE name='invalidate_application_source_hint_v1'",
+        "SELECT count(*) FROM sqlite_schema WHERE name='clear_inserted_application_hint'",
+    ] {
+        let count: i64 = store.db.query_row(query, [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 1, "{query}");
+    }
+    // Normal opens must be possible while a different connection holds the writer lock.
+    store.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    Store::open(&path).unwrap();
+    store.db.execute_batch("ROLLBACK").unwrap();
+}
+
+#[test]
+fn application_source_hint_replacement_cannot_hide_invalid_version() {
+    let mut store = Store::open(":memory:").unwrap();
+    let (linked, simulation) = simulation_bundle();
+    put_simulation(&store, &simulation);
+    commit(&mut store, 0, "first", ApplicationChange::Publish(linked)).unwrap();
+    store
+        .db
+        .execute_batch(
+            "DELETE FROM documents;
+         INSERT OR REPLACE INTO application_versions
+         SELECT session,scope,instance,app_id,revision,'bad',request,fingerprint,source_hint_v1
+         FROM application_versions;",
+        )
+        .unwrap();
+    for query in [Heads(None), Versions(&key(), None)] {
+        assert!(matches!(
+            store.app_summaries(&access(), "live", remote(), query, || Ok(())),
+            Err(WorkbenchError::Encoding(_))
+        ));
+    }
+}
+
+#[test]
+fn application_source_hint_upgrade_ignores_legacy_replacement_and_replaces_trigger() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy-hints.db");
+    let mut store = Store::open(&path).unwrap();
+    let (linked, simulation) = simulation_bundle();
+    put_simulation(&store, &simulation);
+    commit(
+        &mut store,
+        0,
+        "first",
+        ApplicationChange::Publish(linked.clone()),
+    )
+    .unwrap();
+    let mut hint = serde_json::to_vec(&linked.sources).unwrap();
+    let identity = serde_json::to_vec(&(
+        key(),
+        Revision(1),
+        access().scope(Action::Read).unwrap(),
+        "live",
+    ))
+    .unwrap();
+    let checksum = Sha256::new()
+        .chain_update(identity)
+        .chain_update(&hint)
+        .finalize();
+    hint.extend_from_slice(&checksum);
+    store
+        .db
+        .execute_batch(
+            "DROP TRIGGER clear_inserted_application_hint;
+        DROP TRIGGER invalidate_application_source_hint_v1;
+        CREATE TRIGGER invalidate_application_source_hint_v1 AFTER UPDATE ON application_versions
+        WHEN NEW.source_hint_v1 IS NOT NULL BEGIN
+            UPDATE application_versions SET source_hint_v1=NULL WHERE rowid=NEW.rowid;
+        END; DELETE FROM documents;",
+        )
+        .unwrap();
+    store
+        .db
+        .execute(
+            "INSERT OR REPLACE INTO application_versions
+         SELECT session,scope,instance,app_id,revision,'bad',request,fingerprint,?
+         FROM application_versions",
+            [hint],
+        )
+        .unwrap();
+    drop(store);
+    let mut store = Store::open(&path).unwrap();
+    assert!(matches!(
+        store.app_summaries(&access(), "live", remote(), Heads(None), || Ok(())),
+        Err(WorkbenchError::Encoding(_))
+    ));
+    put_simulation(&store, &simulation);
+    commit(&mut store, 1, "second", ApplicationChange::Publish(linked)).unwrap();
+    assert!(store
+        .db
+        .query_row(
+            "SELECT source_hint_v1 IS NOT NULL FROM application_versions WHERE revision=2",
+            [],
+            |row| row.get::<_, bool>(0)
+        )
+        .unwrap());
+}
+
+#[test]
+fn application_summary_rechecks_sources_when_hint_differs() {
+    let mut store = Store::open(":memory:").unwrap();
+    let (linked, simulation) = simulation_bundle();
+    put_simulation(&store, &simulation);
+    commit(&mut store, 0, "first", ApplicationChange::Publish(linked)).unwrap();
+    let hint: Vec<u8> = store
+        .db
+        .query_row(
+            "SELECT source_hint_v1 FROM application_versions",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    store.db.execute_batch(
+        "UPDATE application_versions SET version=json_set(version,'$.bundle.sources[0].revision','2')",
+    ).unwrap();
+    store
+        .db
+        .execute("UPDATE application_versions SET source_hint_v1=?", [hint])
+        .unwrap();
+    for query in [
+        Heads(None),
+        Versions(&key(), None),
+        Exact(&key(), Revision(1)),
+    ] {
+        assert!(store
+            .app_summaries(&access(), "live", remote(), query, || Ok(()))
+            .unwrap()
+            .is_empty());
+    }
 }

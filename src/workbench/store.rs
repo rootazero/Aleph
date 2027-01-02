@@ -136,7 +136,7 @@ impl Access {
 
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let db = open_sqlite_safe(path.as_ref())?;
+        let mut db = open_sqlite_safe(path.as_ref())?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS pending_deletions(
             session TEXT PRIMARY KEY, deleted INTEGER NOT NULL, instance TEXT);
             CREATE TABLE IF NOT EXISTS design_drafts(
@@ -184,20 +184,43 @@ impl Store {
             request TEXT NOT NULL, created INTEGER NOT NULL, fingerprint BLOB NOT NULL, receipt TEXT NOT NULL,
             PRIMARY KEY(session,scope,resource,request),
             FOREIGN KEY(session,scope,resource) REFERENCES documents(session,scope,resource) ON DELETE CASCADE);")?;
-        // Older writers omit this nullable column. Never backfill unvalidated history.
-        if !db.column_exists(None, "application_versions", "source_hint_v1")? {
-            db.execute(
-                "ALTER TABLE application_versions ADD COLUMN source_hint_v1 BLOB",
+        // Avoid a write lock on ordinary opens. A concurrent opener may finish the
+        // upgrade while we wait for IMMEDIATE, so inspect the schema again inside.
+        let hints_ready = |db: &Connection| -> rusqlite::Result<bool> {
+            db.query_row(
+                "SELECT count(*)=2 FROM sqlite_schema WHERE type='trigger'
+                 AND tbl_name='application_versions' AND name IN
+                 ('clear_inserted_application_hint','invalidate_application_source_hint_v1')",
                 [],
-            )?;
+                |row| row.get(0),
+            )
+        };
+        if !hints_ready(&db)? {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if !hints_ready(&tx)? {
+                if !tx.column_exists(None, "application_versions", "source_hint_v1")? {
+                    tx.execute(
+                        "ALTER TABLE application_versions ADD COLUMN source_hint_v1 BLOB",
+                        [],
+                    )?;
+                }
+                // Replace the original catch-all UPDATE trigger. Only a separate hint-only
+                // update may attach a hint after a validated insert in the same transaction.
+                tx.execute_batch(
+                    "DROP TRIGGER IF EXISTS invalidate_application_source_hint_v1;
+                     CREATE TRIGGER invalidate_application_source_hint_v1
+                     AFTER UPDATE OF session,scope,instance,app_id,revision,version ON application_versions
+                     WHEN NEW.source_hint_v1 IS NOT NULL BEGIN
+                       UPDATE application_versions SET source_hint_v1=NULL WHERE rowid=NEW.rowid;
+                     END;
+                     CREATE TRIGGER IF NOT EXISTS clear_inserted_application_hint
+                     AFTER INSERT ON application_versions WHEN NEW.source_hint_v1 IS NOT NULL BEGIN
+                       UPDATE application_versions SET source_hint_v1=NULL WHERE rowid=NEW.rowid;
+                     END;",
+                )?;
+            }
+            tx.commit()?;
         }
-        db.execute_batch(
-            "CREATE TRIGGER IF NOT EXISTS invalidate_application_source_hint_v1
-             AFTER UPDATE ON application_versions WHEN NEW.source_hint_v1 IS NOT NULL
-             BEGIN
-               UPDATE application_versions SET source_hint_v1=NULL WHERE rowid=NEW.rowid;
-             END;",
-        )?;
         // Pre-instance intents cannot be attributed to a live session safely.
         if !db.column_exists(None, "pending_deletions", "instance")? {
             db.execute("ALTER TABLE pending_deletions ADD COLUMN instance TEXT", [])?;
