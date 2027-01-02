@@ -67,6 +67,9 @@ class WorkbenchDocs(unittest.TestCase):
     def test_canvas_review_boundary(self):
         canvas = (REFERENCE / 'CANVAS.md').read_text()
         entry = canvas.split('## 当前 NSH 入口', 1)[1].split('\n## ', 1)[0]
+        for phrase in ('保存图元时仍用 `canvas.apply`', '`presentation=design_draft` 时建立会话关联',
+                       '选区说明加入聊天草稿，由用户决定是否发送'):
+            self.assertIn(phrase, entry)
         for obsolete in ('Design 评审走同一入口', 'Design review uses these same entry points'):
             self.assertNotIn(obsolete, entry, obsolete)
         review = canvas.split('## 设计稿选区与评审边界', 1)[1].split('\n## ', 1)[0]
