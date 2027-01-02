@@ -23,7 +23,7 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     previousFrame = undefined;
     velocity = 0;
   }
-  let lastWrite: { kind: "jump" | "animation"; offset: number } | undefined;
+  let lastWrite: { kind: "jump" | "animation" | "clampedAnimation"; offset: number } | undefined;
   let pendingAnchor: { end: number; next: number; returnTo?: number } | undefined;
   const recoveringClamp = () => pendingAnchor?.end === offset && target < offset ? pendingAnchor : undefined;
   let startEnd = 0;
@@ -88,7 +88,10 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       pendingAnchor = correction && pendingAnchor?.returnTo !== undefined
         ? { end: target, next: pendingAnchor.returnTo }
         : undefined;
-      if (following && wentUp && lastWrite === undefined && !correction) interrupt();
+      const matchesWrite = lastWrite !== undefined && Math.abs(next - lastWrite.offset) <= POSITION_EPSILON;
+      // After a clamp only the delayed animation offset can explain an upward report.
+      if (following && wentUp && !correction &&
+          (!lastWrite || (lastWrite.kind === "clampedAnimation" && !matchesWrite))) interrupt();
       // A growing list can move the anchor without closing the distance to the end.
       if (!following) {
         const gap = end - next;
@@ -100,10 +103,11 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       if (!following || (lastWrite === undefined && target === offset)) target = end;
       // Reflow can report an anchor beyond the pending write before its own scroll event arrives.
       // A shorter measured list can acknowledge an end jump only at its clamped bottom.
-      if (lastWrite?.kind === "jump" && lastWrite.offset > end && stableEnd && next === end) {
+      if (lastWrite && lastWrite.offset > end && stableEnd && next === end) {
         offset = next;
-        lastWrite = undefined;
-      } else if (lastWrite !== undefined && Math.abs(next - lastWrite.offset) <= POSITION_EPSILON) {
+        if (lastWrite.kind === "jump") lastWrite = undefined;
+        else lastWrite.kind = "clampedAnimation";
+      } else if (lastWrite && matchesWrite) {
         offset = lastWrite.offset;
         lastWrite = undefined;
       } else offset = next;

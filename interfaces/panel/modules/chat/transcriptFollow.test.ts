@@ -349,7 +349,7 @@ test("a reflow ahead of a pending scroll does not turn its reply into an upward 
   expect(writes.at(-1)).toBe(269);
 });
 
-test("a delayed animation write after a temporary clamp and recovery keeps following", () => {
+function recoveredAnimation() {
   const writes: number[] = [];
   const follow = createTranscriptFollow(y => writes.push(y));
   follow.resume(142);
@@ -360,6 +360,20 @@ test("a delayed animation write after a temporary clamp and recovery keeps follo
   follow.observe(scroll(130, 130), false);
   follow.layout(569, 300);
   follow.observe(scroll(269, 269), false);
+  return { follow, writes, firstWrite };
+}
+
+test("an upward scroll without a drag signal after clamp recovery stops the pending animation", () => {
+  const { follow, writes, firstWrite } = recoveredAnimation();
+  follow.observe(scroll(220, 269), false);
+  expect(follow.following()).toBe(false);
+  follow.observe(scroll(firstWrite, 269), false);
+  expect(follow.frame(16)).toBe(false);
+  expect(writes).toEqual([firstWrite]);
+});
+
+test("a delayed animation write after a temporary clamp and recovery keeps following", () => {
+  const { follow, writes, firstWrite } = recoveredAnimation();
   follow.observe(scroll(firstWrite, 269), false);
   expect(follow.following()).toBe(true);
   for (let now = 16; now < 1000 && follow.frame(now); now += 16) {}
