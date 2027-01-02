@@ -1151,7 +1151,7 @@ def verify_research_feedback(binary, output, receipt):
             for origin in ('ipc', 'web'):
                 if origin == 'web':
                     # Keep the two directions in separate rate-limit windows.
-                    time.sleep(62)
+                    time.sleep(research_feedback.WINDOW_GAP)
                 step = dict(origin=origin)
                 receipt['runs'].append(step)
                 with ExitStack() as stack:
@@ -2710,6 +2710,10 @@ def run_case(case, binary, output, commit):
         receipt['passed'] = True
         return receipt
     except Exception as error:
+        if case == 'research-feedback':
+            summary = research_feedback.failure_summary(error, receipt)
+            receipt.update(summary)
+            raise RuntimeError(summary) from None
         receipt['error'] = type(error).__name__
         raise
     finally:

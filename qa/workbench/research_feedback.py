@@ -5,11 +5,52 @@ from contextlib import closing
 import hashlib
 import json
 import sqlite3
+import time
 from uuid import uuid4
 
 from model_usage_gateway import Refused
 
 PEERS = ('ipc', 'web', 'legacy_ipc', 'legacy_web')
+
+# Count both transports against one 100/minute allowance, reserving room for setup.
+RPC_BUDGET = 85
+WINDOW_GAP = 62
+
+
+def budgeted_hosts(hosts, step):
+    batches = step['rpc_batches'] = [0]
+
+    def wrap(host):
+        def call(method, params):
+            assert batches[-1] < RPC_BUDGET, 'Research RPC batch budget exceeded'
+            batches[-1] += 1
+            return host(method, params)
+
+        return call
+
+    return [wrap(host) for host in hosts]
+
+
+def next_batch(step):
+    time.sleep(WINDOW_GAP)
+    step['rpc_batches'].append(0)
+
+
+def failure_summary(error, receipt):
+    runs = receipt['runs']
+    stage = runs[-1].get('stage', 'connect') if runs else 'setup'
+    summary = dict(error=type(error).__name__, stage=stage)
+    detail = error.args[0] if error.args else None
+    if isinstance(error, RuntimeError) and isinstance(detail, str) and ' failed: ' in detail:
+        try:
+            detail = ast.literal_eval(detail.split(' failed: ', 1)[1])
+        except (ValueError, SyntaxError, RecursionError, TypeError):
+            detail = None
+    if isinstance(detail, dict):
+        code = detail.get('code')
+        if type(code) is int and -32768 <= code <= -32000:
+            summary['rpc_code'] = code
+    return summary
 
 
 def history_summary(view, marker, text):
@@ -29,11 +70,13 @@ def send_feedback(history, hosts, step, request, marker, captured, mark):
     def record_poll(view):
         step['last_poll'] = history_summary(view, marker, text)
 
+    step['stage'] = 'feedback_send'
     step['same_session'] = None
     try:
         receipt = hosts[side]('chat.send', request)
         step['same_session'] = receipt.get('session_key') == room
         assert step['same_session'] and receipt['run_id']
+        step['stage'] = 'feedback_history'
         history(hosts[1 - side], room, [marker, text], check=record_poll)
         return receipt
     finally:
@@ -50,6 +93,9 @@ def send_feedback(history, hosts, step, request, marker, captured, mark):
 
 def exercise(history, home, hosts, step, captured):
     side = PEERS.index(step['origin'])
+    # 39 fixed RPCs plus at most 13 reads in each 20-second history poll.
+    hosts = budgeted_hosts(hosts, step)
+    step['stage'] = 'initial_send'
     send, read, old = hosts[side], hosts[1 - side], hosts[2:]
     example = 'research-' + uuid4().hex
     room = send('chat.send', dict(message=example, mode='work'))['session_key']
@@ -57,7 +103,9 @@ def exercise(history, home, hosts, step, captured):
     def check_initial(view):
         step['initial_poll'] = history_summary(view, example, None)
 
+    step['stage'] = 'initial_history'
     history(read, room, [example], check=check_initial)
+    step['stage'] = 'projection'
     instance = send('workbench.list', dict(session=room, presentation='editor'))['session_instance']
 
     args = dict(session_key=room)
@@ -194,6 +242,7 @@ def exercise(history, home, hosts, step, captured):
             assert err['code'] in (-32602, -32009)
         return err['code']
 
+    step['stage'] = 'invalid_selection'
     step['ungranted'] = [reject(host, item) for host in old]
     step['rejected'] = [
         reject(send, bad)
@@ -206,6 +255,7 @@ def exercise(history, home, hosts, step, captured):
     ]
     assert mark == len(captured)
     receipt = send_feedback(history, hosts, step, req, example, captured, mark)
+    step['stage'] = 'model_input'
     assert len(captured) == mark + 1
     raw = captured[-1]
     assert raw.count(selected['excerpt']) == 1
@@ -232,7 +282,9 @@ def exercise(history, home, hosts, step, captured):
                 text not in json.dumps(users) for text in (selected['excerpt'], other['excerpt'], title)
             )
 
+    step['stage'] = 'history_projection'
     verify_locator(req['message']['selection'])
+    step['stage'] = 'replay'
     recovery = dict(req, message=dict(workspace_feedback_recovery=req['message']))
     step['denied_replays'] = [
         reject(host, item, replay=payload) for host in old for payload in (req, recovery)
@@ -251,6 +303,10 @@ def exercise(history, home, hosts, step, captured):
                 == 1
             )
 
+    # Split outside both 20-second polls. Revocation needs 11 four-peer
+    # history reads, nine four-peer projections and one rejected send (81 RPCs).
+    next_batch(step)
+    step['stage'] = 'revocation'
     changes = {
         'calls': dict(row, calls=[other['call_id']]),
         'owner': dict(row, owner='other'),
@@ -276,4 +332,5 @@ def exercise(history, home, hosts, step, captured):
     replace_study(row)
     verify_locator(None)
     assert reject(send, item) in (-32009, -32602) and len(captured) == mark + 1
+    step['stage'] = 'teardown'
     step.update(old_refusal=True, history_hosts=4, selected=1, unchanged=True, revoked=True)

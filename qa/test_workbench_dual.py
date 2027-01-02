@@ -7,6 +7,75 @@ from workbench_dual import queue_matches, require_abort, require_live_peers
 
 
 class WorkbenchDualTest(unittest.TestCase):
+    def test_research_feedback_cli_redacts_send_and_history_errors(self):
+        import io
+        import traceback
+        from contextlib import redirect_stderr
+        from unittest.mock import Mock, patch
+        import workbench_dual as dual
+
+        for case in ('research-feedback', 'all'):
+            for stage, code in [('feedback_send', -32000), ('feedback_history', -32002)]:
+                with self.subTest(case=case, stage=stage), tempfile.TemporaryDirectory() as folder:
+                    output = Path(folder)
+                    hosts = [Mock(side_effect=RuntimeError('secret observer')) for _ in range(4)]
+                    error = dict(code=code, message='secret feedback', data='secret credentials')
+                    if stage == 'feedback_send':
+                        hosts[1].side_effect = dual.Refused(error)
+                    else:
+                        hosts[1].side_effect = [dict(session_key='room', run_id='run'), RuntimeError('secret')]
+                        hosts[0].side_effect = RuntimeError(f'chat.history failed: {error}')
+
+                    def exercise(binary, path, receipt):
+                        step = dict(origin='web')
+                        receipt['runs'].append(step)
+                        req = dict(session_key='room', message=dict(text='secret feedback'))
+                        dual.research_feedback.send_feedback(dual.history, hosts, step, req, 'marker', [], 0)
+
+                    stderr = io.StringIO()
+                    with (patch.object(dual, 'ALL_CASES', ('research-feedback',)),
+                          patch.object(dual, 'verify_research_feedback', exercise),
+                          patch.object(dual, 'resource_matrix', return_value={}),
+                          patch.object(dual, 'complete_matrix', return_value=True),
+                          patch.object(tempfile, 'tempdir', folder), redirect_stderr(stderr)):
+                        try:
+                            dual.run_case(case, Path(__file__), output, 'commit')
+                        except Exception:
+                            traceback.print_exc()
+                        else:
+                            self.fail('RPC error passed')
+                    folder = output / 'research-feedback' if case == 'all' else output
+                    result = json.loads((folder / 'result.json').read_text())
+                    self.assertNotIn('secret', stderr.getvalue() + json.dumps(result) +
+                                     (output / 'result.json').read_text())
+                    self.assertEqual(result['error'], 'Refused' if stage == 'feedback_send' else 'RuntimeError')
+                    for value in (stage, str(code), result['error']):
+                        self.assertIn(value, stderr.getvalue())
+                        self.assertIn(value, json.dumps(result))
+                    self.assertFalse(result['passed'])
+                    methods = [c.args[0] for h in hosts for c in h.call_args_list]
+                    self.assertEqual(methods.count('chat.send'), 1)
+                    self.assertEqual(methods.count('chat.history'), 4 if stage == 'feedback_send' else 5)
+
+    def test_research_feedback_rpc_batches(self):
+        from unittest.mock import Mock, patch
+        from workbench import research_feedback as feedback
+
+        hosts = [Mock() for _ in range(4)]
+        step = {}
+        with patch.object(feedback.time, 'sleep') as sleep:
+            calls = feedback.budgeted_hosts(hosts, step)
+            for i in range(85):
+                calls[i % 4]('research.get', {})
+            with self.assertRaises(AssertionError):
+                calls[0]('research.get', {})
+            sleep.assert_not_called()
+            feedback.next_batch(step)
+            calls[0]('research.get', {})
+            sleep.assert_called_once_with(62)
+            self.assertEqual(step['rpc_batches'], [85, 1])
+            self.assertEqual(sum(host.call_count for host in hosts), 86)
+
     def test_missing_feedback_fails_without_resend_or_diagnostic_leak(self):
         from unittest.mock import Mock, patch
         import workbench_dual as dual
