@@ -5309,7 +5309,7 @@ round-2 结尾留了三条，本轮全部收掉。共同形状：**三条都不�
 
 ### 6.10 白板画布 (Whiteboard Canvas · 2026-08-17，画廊入左栏轮同日 · 2026-09-12 画布入右栏 + 手绘/矢量/动画基础设施)
 
-- **Design 评审 / Design review** — 原生 NSH 的 `CanvasEditor.tsx` 与模型的 `canvas` 工具共用 Core 的 CanvasStore 和修订冲突检查。 / The active NSH editor and the model’s canvas tool share Core’s CanvasStore and revision checks. [Editor](../../interfaces/panel/modules/chat/CanvasEditor.tsx) · [Store](../../src/canvas/store.rs)
+- **单稿编辑与多稿评审 / Canvas editing and multi-draft review** — 原生 NSH 的 `CanvasEditor.tsx` 与模型的 `canvas` 工具共用 Core 的 CanvasStore 和修订冲突检查。[多稿评审](CANVAS.md#设计稿选区与评审边界)由工作台独立保存。 / The active NSH editor and the model’s canvas tool share Core’s CanvasStore and revision checks. Workbench stores multi-draft reviews separately. [Editor](../../interfaces/panel/modules/chat/CanvasEditor.tsx) · [Store](../../src/canvas/store.rs)
 
 > 子系统参考（架构/数据模型/并发协议/安全边界/刻意不做清单的全文）在 [CANVAS.md](CANVAS.md)；spec 母本与逐条偏差记录在 `docs/superpowers/specs/2026-08-16-panel-canvas-whiteboard-design.md`，第二轮 spec 在 `2026-09-12-canvas-right-pane-and-drawing-infra-design.md`（D0–D10）。本节只做落点索引。
 

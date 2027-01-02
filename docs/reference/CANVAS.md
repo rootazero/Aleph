@@ -2,13 +2,15 @@
 
 > Spec 母本：[docs/superpowers/specs/2026-08-16-panel-canvas-whiteboard-design.md](../superpowers/specs/2026-08-16-panel-canvas-whiteboard-design.md)（五节逐节批准 + 实施状态/偏差记录）· 实施计划：[docs/superpowers/plans/2026-08-16-panel-canvas-whiteboard.md](../superpowers/plans/2026-08-16-panel-canvas-whiteboard.md)。**第二轮（2026-09-12，画布入右栏 + 手绘/矢量/动画基础设施）**：spec [2026-09-12-canvas-right-pane-and-drawing-infra-design.md](../superpowers/specs/2026-09-12-canvas-right-pane-and-drawing-infra-design.md)（§0 D0–D10 决策记录 · §5 刻意不做 · §6 让什么变难了）· 计划 [2026-09-12-canvas-right-pane-and-drawing-infra.md](../superpowers/plans/2026-09-12-canvas-right-pane-and-drawing-infra.md)。本文是**实现后的运行参考**，全部内容从已提交的模块 doc 收割，不是计划的复述。
 >
-> 一句话：**一张画布是一份带 revision 的 JSON 文档；唯一写入口是 `canvas.apply { base_revision, ops }`，冲突拒绝重放；人（Panel）与模型（`canvas` 工具）经同一个 store、同一个可见性谓词、同一条事件广播交替编辑，实时互见。** 画布**不是一个独立页面**：它是聊天右栏工作区的一个**体**（`WorkspaceBody::Canvas`），模型的 `canvas` 工具调用一落地就把它弹到对话旁边（spec D0：一切围绕 agent，不围绕手动操作）。
+> 一句话：**一张画布是一份带 revision 的 JSON 文档；单稿图元编辑的唯一写入口是 `canvas.apply { base_revision, ops }`，冲突拒绝重放；人（Panel）与模型（`canvas` 工具）经同一个 store、同一个可见性谓词、同一条事件广播交替编辑，实时互见。** 画布**不是一个独立页面**：它是聊天右栏工作区的一个**体**（`WorkspaceBody::Canvas`），模型的 `canvas` 工具调用一落地就把它弹到对话旁边（spec D0：一切围绕 agent，不围绕手动操作）。
 >
 > ⚠️ 命名辨析（三个 "canvas"，只有第一个是本文）：① **白板画布** = `src/canvas/` + `views/canvas/` + `canvas.*` RPC + `canvas` 工具，四面一名；② **记忆星系** = `views/memory/galaxy/`（3D 轨道相机图谱，原名 `views/canvas/`，见 FEATURE_LOCATOR §6.3）；③ **Obsidian JSON Canvas 互换格式** = `aleph_protocol::json_canvas` + `alephcore::json_canvas_io`（原名 `canvas_format`/`canvas_io`，仅服务 workflow 画布互换）。
 
 ## 设计稿选区与评审边界
 
-要比较多份已保存的设计稿，在“设计稿”点“比较方案”，从“已有评审”回看或按顺序选稿并创建。取舍、元素批注和合成保存到[评审版本](INTELLIGENT_UI_WORKSPACE.md#三稿评审)，不会改写源画布。
+要比较多份已保存的设计稿，在“设计稿”点“比较方案”，从“已有评审”回看或按顺序选稿并创建。[多稿评审](INTELLIGENT_UI_WORKSPACE.md#三稿评审)中的取舍、元素批注和合成只更新评审版本，源画布保持不变。
+
+[评审面板](../../interfaces/panel/modules/chat/DesignReview.tsx)指定 `presentation=design_review`，用 `workbench.create` 创建评审，`workbench.apply` 按评审版本提交修改，`workbench.get` 读取当前或指定版本。[Core](../../src/workbench/store/design_review.rs) 将每版快照独立写入 `design_reviews` 表。历史版本只读，修改前须切回最新版。遇到版本冲突，先刷新核对，再重新确认。
 
 旧画布文本回退适用于只需给聊天附上单个图元说明、或当前连接不提供评审的情况。在会话的“设计稿”中切换关联画布，选中已保存的单个图元，填写说明后加入对话草稿。加入和发送前均核对设计稿实例、修订与图元 ID。若有未提交修改，先核对并保存，来源变化后重新选择。
 
@@ -18,11 +20,11 @@
 
 在已有会话中选择已保存的图元，填写说明，选择“返回选区到聊天”。[画布库](../../interfaces/panel/modules/chat/CanvasLibrary.tsx)按画布 ID、修订和图元 ID 核对选区，保留原草稿并追加说明。用户可以编辑说明、移除引用或主动发送。发送前再次校验，过期时保留文字并提示重选。无会话画布、图片生成和标注沿用原入口。
 
-[工作台](../../interfaces/panel/modules/chat/Workbench.tsx)分别提供画布库和会话设计稿。打开“设计稿”后选择关联画布，保存图元时仍用 `canvas.apply` 校验画布版本。`workbench.create` 管理会话关联。普通网页反馈不会创建该关联。见[设计稿和网页的边界](DESIGN_WORKFLOW.md)。
+[工作台](../../interfaces/panel/modules/chat/Workbench.tsx)分别提供画布库和会话设计稿。打开“设计稿”后选择关联画布，保存图元时仍用 `canvas.apply` 校验画布版本。`workbench.create` 指定 `presentation=design_draft` 时建立会话关联。普通网页反馈不会创建该关联。见[设计稿和网页的边界](DESIGN_WORKFLOW.md)。
 
 在同一 Panel 进程中，切换模块或断线会保留未提交的形状文字、图片提示词和在途批次。重新打开时先核对会话实例、画布关联和当前原稿。若版本变化，先对照内容再操作。保存文字时会核对原形状的标识和类型。重连时若目标已删除、被替换或不再支持文字，可复制草稿或明确放弃后重新加载。若提交结果未明，工作台会比对最新原稿，无法确认时可复制或放弃草稿。更换账号、切换端点或撤销权限后不能沿用原缓存。退出进程后只能从 Core 恢复已提交内容。
 
-NSH Chat 的 `CanvasEditor.tsx` 读取和修改当前画布，`Chat.tsx` 将它与会话和草稿关联。`canvas.apply` 与模型的 `canvas` 工具共用 Core 的 CanvasStore 和版本校验。Design 评审走同一入口。 / NSH Chat uses `CanvasEditor.tsx` to read and edit the current canvas. `Chat.tsx` connects it to the conversation and draft. The `canvas.apply` RPC and model-facing `canvas` tool share Core’s CanvasStore and revision checks. Design review uses these same entry points. [Editor](../../interfaces/panel/modules/chat/CanvasEditor.tsx) · [Chat](../../interfaces/panel/modules/Chat.tsx) · [Store](../../src/canvas/store.rs) · [Design workflow](DESIGN_WORKFLOW.md)
+NSH Chat 的 `CanvasEditor.tsx` 读取和修改当前画布，`Chat.tsx` 将它与会话和草稿关联。`canvas.apply` 与模型的 `canvas` 工具共用 Core 的 CanvasStore 和版本校验。单稿选区说明加入聊天草稿，由用户决定是否发送。多稿评审通过工作台接口独立保存。 / NSH Chat uses `CanvasEditor.tsx` to read and edit the current canvas. `Chat.tsx` connects it to the conversation and draft. The `canvas.apply` RPC and model-facing `canvas` tool share Core’s CanvasStore and revision checks. Single-canvas selection notes go into the chat draft for the user to send. Multi-draft decisions, annotations and compositions are stored separately in `design_reviews` via `workbench.create` and `workbench.apply` with `presentation=design_review`. Use `workbench.get` for read-only history. After a conflict, refresh and confirm again. [Editor](../../interfaces/panel/modules/chat/CanvasEditor.tsx) · [Chat](../../interfaces/panel/modules/Chat.tsx) · [Store](../../src/canvas/store.rs) · [Design workflow](DESIGN_WORKFLOW.md)
 
 宽屏与紧凑对话可打开同一编辑器。版组顺序和演示视口由画布修订管理，手绘轮廓使用 Rust 的确定性种子。选中的图元可导出 PNG 或 SVG。SVG 保留支持的显现动画，桌面经系统保存框写入，Web 由浏览器下载。 / Wide and compact Chat open the same editor. Canvas revisions carry deck order and presentation framing. The sketch outline uses a deterministic Rust seed. Selection export supports PNG and SVG, and SVG preserves supported reveal animations. Desktop uses the system save dialog and Web uses the browser download. [Decks](../../interfaces/panel/modules/chat/CanvasDecks.tsx) · [Sketch kernel](../../shared/ui_logic/src/canvas_sketch.rs) · [SVG export](../../interfaces/panel/modules/chat/canvasExport.ts)
 

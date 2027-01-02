@@ -64,6 +64,18 @@ class WorkbenchDocs(unittest.TestCase):
             # The locator links directly to plain Chinese ATX headings.
             self.assertIn(fragment, list(markdown_headings(target.read_text())), link)
 
+    def test_canvas_review_boundary(self):
+        canvas = (REFERENCE / 'CANVAS.md').read_text()
+        entry = canvas.split('## 当前 NSH 入口', 1)[1].split('\n## ', 1)[0]
+        for obsolete in ('Design 评审走同一入口', 'Design review uses these same entry points'):
+            self.assertNotIn(obsolete, entry, obsolete)
+        review = canvas.split('## 设计稿选区与评审边界', 1)[1].split('\n## ', 1)[0]
+        for token in ('presentation=design_review', 'workbench.create', 'workbench.apply',
+                      'workbench.get', 'design_reviews', '只读', '冲突'):
+            self.assertIn(token, review)
+        for link in re.findall(r'\]\(([^)]+)\)', review + entry):
+            self.check_link(link)
+
     def test_workbench_links(self):
         with TemporaryDirectory() as directory:
             guide = Path(directory) / 'guide.md'
