@@ -49,8 +49,8 @@ Desktop IPC、设备远程与 Gateway Web 使用[握手](../../shared/protocol/s
 ### 摘要与协议复核
 
 - **新旧协商。** 服务 `e179e846e83f`、`4c554efe5322` 分别配客户端 `e179e846e83f`、`ea4466e1bb`，各测 Desktop IPC 和 Gateway Web。八组中只有 `4c554efe5322` 配 `ea4466e1bb` 的两组取得应用能力，其余六组保留原目录。另测新 Web 配旧服务、旧 Web 配新服务，均未发应用请求。
-- **发布。** `4c554efe5322` 的旧冒烟成功发布两版，两个已协商连接各收两次通知，两个未协商连接各零次。无权和错误实例请求被拒。该服务早于任务 290，成功回执缺 `session_instance`，无法据此恢复原实例。任务 306 的[双通道复测](../../qa/workbench/MACOS.md#模拟应用发布与只读降级复测)在该服务上按预期未通过。`d55d86e5f14d` 服务编译完成，Desktop IPC 与 Gateway Web 四连接六步通过，见 `target/qa/m5/green306/result.json`（脚本 `a5267f3525`）。
-- **新版 Web 回执。** 同版 Web 英文宽 1320、中文宽 390 各真实发布两版。从英文回答、中文工具卡及各自重开后的历史打开第一版，四次各精确读取一次，第二版未覆盖第一版。旧服务缺实例时无实时精确入口、无摘要请求。见本地 `.superpowers/verification/intelligent-ui-macos/m5/receipt-315/` 的 `real305.log`、`result.json` 和 `proof315.jpg`。原生界面尚待验收。
+- **发布。** `4c554efe5322` 的旧冒烟成功发布两版，两个已协商连接各收两次通知，两个未协商连接各零次。无权和错误实例请求被拒。该服务早于任务 290，成功回执缺 `session_instance`，无法据此恢复原实例。任务 306 的[双通道复测](../../qa/workbench/MACOS.md#模拟应用发布与只读降级复测)在该服务上按预期未通过。`d55d86e5f14d` 服务编译完成，Desktop IPC 与 Gateway Web 四连接六步通过，见 `target/qa/m5/green306/result.json`（脚本 `a5267f3525`），同一结果归档在 `.superpowers/verification/intelligent-ui-macos/m5/receipt-315/result.json`。同目录 `real305.log` 记录服务摘要和脚本退出码。
+- **新版 Web 回执。** 同版 Web 英文宽 1320（`ld4r95p4/report.json`）、中文宽 390（`__h9k8vw/report.json`）各真实发布两版，报告均在上述归档目录。分别从英文回答、中文工具卡打开第一版，重开后再从历史打开第一版。两份报告的读取次数均为累计值，从 `live.reads=1` 到 `history.reads=2`，即实时和重开各精确读取一次，第二版未覆盖第一版。旧服务缺实例时无实时精确入口、无摘要请求，`oqsatr2y/report.json` 两次累计值均为 0。截图见 `proof315.jpg`。原生界面尚待验收。
 - **Web 只读回看。** `364a51c213` 配 `4c554efe5322`，390 和 1320 宽各测中文、英文，四组均读到 18 个应用、目标应用 19 版历史。未发送聊天消息。`d55d86e5f1` Web 配同一服务复测四组，均能返回应用列表，从最近项重开第 1 版各增加一次精确读取。两个 390 窗口点标题栏均回到对话，未增加应用读取。核对了无障碍名称，未启用系统读屏，未测原生窗口。
 - **Windows-test。** `2ba9703b02` 的 615 项 Core 筛选测试通过，覆盖发布前最后一次授权检查。`ac8ba5e034` 的协议 53 项、Core 筛选 621 项通过（`target/qa/m2/win313core.log`）。各批次独立统计。
 
