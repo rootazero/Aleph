@@ -7,6 +7,32 @@ from workbench_dual import queue_matches, require_abort, require_live_peers
 
 
 class WorkbenchDualTest(unittest.TestCase):
+    def test_missing_feedback_fails_without_resend_or_diagnostic_leak(self):
+        from unittest.mock import Mock, patch
+        import workbench_dual as dual
+
+        marker, text = 'secret marker', 'secret feedback'
+        view = dict(messages=[dict(role='user', content=marker)], active_run=None, pending=[])
+        hosts = [Mock(return_value=view) for _ in range(4)]
+        hosts[2].side_effect = RuntimeError('secret credentials')
+        hosts[3].return_value = dict(messages=[*view['messages'], dict(role='user', content=text)],
+                                     active_run='secret run', pending=['secret queued'])
+        hosts[1].side_effect = [dict(session_key='secret room', run_id='secret run'), view]
+        request = dict(session_key='secret room', message=dict(text=text))
+        step = dict(origin='web')
+        with patch.object(dual.time, 'monotonic', side_effect=[0, 1, 20]), patch.object(dual.time, 'sleep'):
+            with self.assertRaisesRegex(AssertionError, 'Unexpected shared session history'):
+                dual.research_feedback.send_feedback(dual.history, hosts, step, request, marker, ['secret model'], 0)
+        self.assertEqual([call.args[0] for host in hosts for call in host.call_args_list].count('chat.send'), 1)
+        self.assertNotIn('secret', json.dumps(step))
+        self.assertTrue(step['same_session'])
+        self.assertEqual(step['model_calls'], 1)
+        self.assertEqual(step['peers']['ipc'], dict(users=['marker'], active=False, pending=0))
+        self.assertEqual(step['last_poll'], step['peers']['ipc'])
+        self.assertEqual(step['peers']['web'], step['peers']['ipc'])
+        self.assertEqual(step['peers']['legacy_ipc'], dict(unavailable=True))
+        self.assertEqual(step['peers']['legacy_web'], dict(users=['marker', 'feedback'], active=True, pending=1))
+
     def test_export_counter_includes_refusals_without_replaying(self):
         from workbench_dual import counted_peer, Refused
         run = {}
@@ -91,7 +117,7 @@ class WorkbenchEditingTest(unittest.TestCase):
 
     def test_all_cases_in_order(self):
         from workbench_dual import ALL_CASES
-        self.assertEqual(list(ALL_CASES), 'baseline negotiation legacy resources editing design sheet report export ledger trade-mode trade catalog applications'.split())
+        self.assertEqual(list(ALL_CASES), 'baseline negotiation legacy resources editing design sheet report export ledger trade-mode trade catalog applications research-feedback'.split())
 
     def test_baseline_discover_legacy_views_after_split(self):
         from workbench.baseline import source_scope

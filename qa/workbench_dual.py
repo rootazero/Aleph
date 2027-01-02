@@ -19,6 +19,7 @@ from auto_mode_gateway import desktop_profile, desktop_rpc, native_endpoint, sta
 from gateway_network_access import SET, assert_state, edit, fixture_env, status, tcp_listeners
 from gateway_network_live import wait_state
 from model_usage_gateway import Refused, paired_web_rpc, paired_web_session
+from workbench import research_feedback
 from workbench.acceptance import complete_matrix, resource_matrix
 from workbench.applications import PublicationCheck
 from workbench.production_clients import BASELINE, PRE_SHEET, build_client, expected_views, verify_clients
@@ -1125,6 +1126,50 @@ def verify_trade_mode(calls, run, connect, session):
         evidence[side].update(revision=after['revision'], cursor=body['cursor'], orders=body['orders'],
                               fills=body['fills'], playing=body['playing'])
     run['assertions'].extend(['trade_catalog', 'trade_reopen_reset', 'no_implicit_resource', 'no_order_or_playback'])
+
+
+def verify_research_feedback(binary, output, receipt):
+    captured = []
+
+    def answer(body):
+        captured.append(json.dumps(body, ensure_ascii=False))
+        return 'Plain Markdown **fixture**'
+
+    features = ['live_events', 'chat_transcript', 'workspace_v1', 'workspace_trade_v1',
+                'workspace_sheet_v1', 'workspace_catalog_v1', 'workspace_catalog_v2']
+    selection = 'workspace_selection_v4'
+    with (tempfile.TemporaryDirectory(dir=output) as logs,
+          desktop_profile(Path(logs), answer, web=True, tool_turn=lambda messages, tools: None) as (home, port),
+          tempfile.TemporaryDirectory(dir='/tmp', prefix='wb') as runtime):
+        config = home / 'config.toml'
+        config.write_text(config.read_text().replace('network_enabled = true', 'network_enabled = false') +
+                          '\n[tools]\ncore = ["workspace_document"]\n')
+        env = fixture_env(home)
+        with start_desktop(binary, home, Path(logs), name='research-feedback', tmpdir=runtime) as (control, process):
+            endpoint = native_endpoint(binary, home, process)
+            toggle(binary, home, process.pid, port, control, True)
+            for origin in ('ipc', 'web'):
+                if origin == 'web':
+                    # Keep the two directions in separate rate-limit windows.
+                    time.sleep(62)
+                step = dict(origin=origin)
+                receipt['runs'].append(step)
+                with ExitStack() as stack:
+                    hosts = []
+                    for i in range(4):
+                        modern = i < 2
+                        opts = dict(features=features + ([selection] if modern else []))
+                        client = (desktop_rpc(endpoint, **opts) if i % 2 == 0 else
+                                  paired_web_rpc(binary, home.parent, env, home, port, 'u-owner', **opts))
+                        host = stack.enter_context(client)
+                        hosts.append(host)
+                        got = set(host.hello['features'])
+                        assert set(features) <= got and (selection in got) == modern
+                        assert host.hello['connection_id'] and host.hello['subject']
+                    assert len({host.hello['connection_id'] for host in hosts}) == 4
+                    assert len({host.hello['subject'] for host in hosts}) == 1
+                    research_feedback.exercise(history, home, hosts, step, captured)
+        assert process.returncode == 0
 
 
 def verify_research(binary, output, receipt):
@@ -2570,7 +2615,7 @@ def ledger(binary, output, receipt):
 
 
 ALL_CASES = ('baseline', 'negotiation', 'legacy', 'resources', 'editing', 'design', 'sheet',
-             'report', 'export', 'ledger', 'trade-mode', 'trade', 'catalog', 'applications')
+             'report', 'export', 'ledger', 'trade-mode', 'trade', 'catalog', 'applications', 'research-feedback')
 
 
 def verify_panel_operations(case, output, receipt):
@@ -2637,6 +2682,8 @@ def run_case(case, binary, output, commit):
                 raise ExceptionGroup('Workbench cases failed', failures)
             if not receipt['complete']:
                 raise AssertionError('Resource acceptance incomplete; see matrix in result.json')
+        elif case == 'research-feedback':
+            verify_research_feedback(binary, output, receipt)
         elif case == 'applications':
             applications(binary, output, receipt)
         elif case == 'catalog':
