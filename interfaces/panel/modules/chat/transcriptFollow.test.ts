@@ -349,6 +349,23 @@ test("a reflow ahead of a pending scroll does not turn its reply into an upward 
   expect(writes.at(-1)).toBe(269);
 });
 
+test("a delayed animation write after a temporary clamp and recovery keeps following", () => {
+  const writes: number[] = [];
+  const follow = createTranscriptFollow(y => writes.push(y));
+  follow.resume(142);
+  follow.layout(569, 300);
+  follow.frame(0);
+  const firstWrite = writes[0];
+  follow.layout(430, 300);
+  follow.observe(scroll(130, 130), false);
+  follow.layout(569, 300);
+  follow.observe(scroll(269, 269), false);
+  follow.observe(scroll(firstWrite, 269), false);
+  expect(follow.following()).toBe(true);
+  for (let now = 16; now < 1000 && follow.frame(now); now += 16) {}
+  expect(writes.at(-1)).toBe(269);
+});
+
 test("a delayed scroll report cannot replace a newer layout target", () => {
   const writes: number[] = [];
   const follow = createTranscriptFollow(y => writes.push(y));

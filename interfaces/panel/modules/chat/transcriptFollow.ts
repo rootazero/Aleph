@@ -23,7 +23,7 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     previousFrame = undefined;
     velocity = 0;
   }
-  let lastWrite: number | undefined;
+  let lastWrite: { kind: "jump" | "animation"; offset: number } | undefined;
   let pendingAnchor: { end: number; next: number; returnTo?: number } | undefined;
   const recoveringClamp = () => pendingAnchor?.end === offset && target < offset ? pendingAnchor : undefined;
   let startEnd = 0;
@@ -44,7 +44,7 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
     pendingAnchor = undefined;
     pause();
     // A virtual list can report zero between replacing rows and applying scrollToEnd.
-    lastWrite = pendingJump ? target : undefined;
+    lastWrite = pendingJump ? { kind: "jump", offset: target } : undefined;
   }
 
   return {
@@ -67,7 +67,7 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
         } else pendingAnchor = target === offset ? { end: target, next: end } : undefined;
       }
       target = end;
-      return target !== (lastWrite ?? offset);
+      return target !== (lastWrite?.offset ?? offset);
     },
     endDrag(start: number) {
       const gap = target - offset;
@@ -100,11 +100,11 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       if (!following || (lastWrite === undefined && target === offset)) target = end;
       // Reflow can report an anchor beyond the pending write before its own scroll event arrives.
       // A shorter measured list can acknowledge an end jump only at its clamped bottom.
-      if (lastWrite !== undefined && lastWrite > end && stableEnd && next === end) {
+      if (lastWrite?.kind === "jump" && lastWrite.offset > end && stableEnd && next === end) {
         offset = next;
         lastWrite = undefined;
-      } else if (lastWrite !== undefined && Math.abs(next - lastWrite) <= POSITION_EPSILON) {
-        offset = lastWrite;
+      } else if (lastWrite !== undefined && Math.abs(next - lastWrite.offset) <= POSITION_EPSILON) {
+        offset = lastWrite.offset;
         lastWrite = undefined;
       } else offset = next;
     },
@@ -113,7 +113,7 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       if (!following) writeOffset(Math.max(0, offset + delta));
     },
     frame(nowMs: number) {
-      const remaining = target - (lastWrite ?? offset);
+      const remaining = target - (lastWrite?.offset ?? offset);
       if (!following || remaining === 0) {
         pause();
         return false;
@@ -127,7 +127,7 @@ export function createTranscriptFollow(writeOffset: (offset: number) => void) {
       velocity = (velocity + slope * dt / FOLLOW_TIME_MS) * decay;
       const next = gap <= POSITION_EPSILON || remaining <= 0 ? target : target - gap;
       pendingAnchor = undefined;
-      lastWrite = next;
+      lastWrite = { kind: "animation", offset: next };
       writeOffset(next);
       if (next === target) pause();
       return next < target;
