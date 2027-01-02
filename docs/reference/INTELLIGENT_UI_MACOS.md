@@ -1,6 +1,6 @@
 # macOS 智能界面 M0 交接记录
 
-后续[结构化回答开发记录](INTELLIGENT_UI_ANSWERS.md)单列 M1、M2 的版本、实机故障和待验项。后续[研究证据](INTELLIGENT_UI_WORKSPACE.md#验证与缺口)与[模拟应用](INTELLIGENT_UI_APPLICATIONS.md#摘要与协议复核)分别记录协议连接和 Web 窗口实测。后置受阻验证不改变本页结论。
+后续[结构化回答开发记录](INTELLIGENT_UI_ANSWERS.md)单列 M1、M2 的版本、实机故障和待验项。后续[研究证据](INTELLIGENT_UI_WORKSPACE.md#验证与缺口)与[模拟应用](INTELLIGENT_UI_APPLICATIONS.md#摘要与协议复核)记录协议与 Web 实测。研究选区另有中英文原生窗口诊断。后置受阻验证不改变本页结论。
 
 **M0 未通过，没有合格交接提交。** `feat/intelligent-ui-macos` 已修复 Web 选字提示遮挡。Desktop IPC 和 Gateway Web 六批采集完整，四组同端比较中仅 Web 集成起点对候选通过。原生缺客户端收件证据，拖拽未证实达标，系统输入法仍缺三组，Web 重连后会话草稿为空，Windows 硬件复测未完成。本批 M0 记录形成时 M1–M5 尚未启动，分支未合并、未推送。[路线图](../superpowers/plans/2026-12-29-intelligent-ui-roadmap.md)的门槛不变。
 
@@ -118,6 +118,62 @@ Windows NSH 工作区测试从 `134e803fc6` 启动，运行中更新到 `e219de1
 按 `{old,start,candidate}-scope.json` 和六份运行记录相同范围，旧版原职责 1451 行，起点和候选均为原职责 2340 行、新职责 489 行，合计 2829 行。对旧版原职责多 889 行，含新增共多 1378 行，离原职责减半还差 1614.5 行。对起点原职责变化为 0，离减半差 1170 行。两种口径均未达标。
 
 另按 `git diff --numstat e44d232b89 8e57e0400c` 统计本次同步前的 25 个文件。产品 +1/−1，Panel 和 Python 测试 +2284/−14，QA 非测试脚本 +2406/−120，文档含操作手册 +385/−2，合计 +5076/−137，净增 4939 行。此处为提交间增删，不能与职责范围行数相加。
+
+## 滚动与职责复核
+
+早期 Panel 全量 2646/2647 通过。加载更早消息时，发送新回复前已漂移 176.15 像素，限值 3。缺少逐帧日志，原始原因未明。手动推进初始布局帧再前插 40 条，修复前后漂移约 386 → 0 像素。该诊断已撤下。[滚动跟随](../../interfaces/panel/modules/chat/transcriptFollow.ts)按原生实际底部确认末端跳转，列表收缩恢复后仍区分迟到动画与用户上滚。
+
+`9adbd2cd23` 通过跟随单测 39 项和 App 定向 15 项，类型检查无错误、13 项警告。主控对末端跳转、迟到动画、显式打断、无拖动信号上滚各测 36 组，144/144 通过。早一版全量复跑结果待核，不能据此判定本版全量通过。用 NSH 0.12.0 在仓库根目录复测，第二条仅选前插相关用例。
+
+```sh
+nsh test interfaces/panel/modules/chat/transcriptFollow.test.ts
+nsh test interfaces/panel/App.test.tsx --filter 'older page'
+nsh check interfaces/panel
+```
+
+从集成起点 `e44d232b89` 到 `9adbd2cd23`，按[统计函数](../../qa/workbench/adaptive.py)逐行去重，重叠行优先归原职责。扩展范围对两端同时生效，新增栏含既有文件中扩大计入的部分。
+
+| 范围 | 原职责 | 新增栏 | 合计 | 净增 |
+| --- | ---: | ---: | ---: | ---: |
+| [冻结清单](../../qa/workbench/host_scope.json)含迁移 | 2340 → 2901 | 489 → 845 | 2829 → 3746 | 917 |
+| 再计下列五个整文件 | 2340 → 2901 | 908 → 2082 | 3248 → 4983 | 1735 |
+| 再计清单涉及的整文件及两端间改动的 Panel、共享 UI 源文件 | 2340 → 2901 | 18160 → 23574 | 20500 → 26475 | 5975 |
+
+完整范围含其他职责与内联测试，只作宽口径参考。原职责增加 561 行，未减半。旧版 1451 行仍单列，感知延迟改善 100 倍也未证实。全仓按 `git diff --numstat --no-renames e44d232b89 9adbd2cd23` 统计共 +136808/−9721。依次归类为 vendor +72087/−7456、QA +11403/−197、文档 +455/−14、生成文件 +1792/−6、独立测试 +22178/−184、其余含内联测试 +28893/−1864。增删量与上表不可相加。
+
+在仓库根目录复算三行。原始失败、帧诊断、矩阵和统计保存在本地 `.superpowers/verification/intelligent-ui-macos/m5/closing-309/` 的 `panel307-failure.txt`、`trace*309.log`、`matrix309.jsonl`、`tally.py` 和 `measure309c.json`。
+
+```sh
+mkdir -p target/qa/m5
+PYTHONPATH=qa/workbench python3 -B - <<'PY'
+import json, subprocess, tempfile
+from pathlib import Path
+from adaptive import count_scope
+
+def git(*args):
+    return subprocess.check_output(['git', *args], text=True)
+
+revs = ('e44d232b89', '9adbd2cd23')
+fixed = json.loads(git('show', revs[1] + ':qa/workbench/host_scope.json'))
+five = {'interfaces/panel/modules/chat/' + name for name in
+        ('CatalogView.tsx', 'TradeChart.tsx', 'WorkspaceComposition.tsx', 'workspaceSelection.ts', 'ChatAnswer.tsx')}
+full = {row[0] for key in ('legacy', 'new', 'migrated', 'additions') for row in fixed[key]}
+full.update(fixed['symbols'], [fixed['catalog'][0]], five)
+for f in git('diff', '--name-only', '--no-renames', *revs, '--', 'interfaces/panel', 'shared/ui_logic').splitlines():
+    if f.endswith(('.ts', '.tsx', '.rs')) and not f.endswith(('_tests.rs', '/tests.rs')) and not any(
+            marker in f for marker in ('generated.', '/tests/', '.test.')):
+        full.add(f)
+for rev in revs:
+    with tempfile.TemporaryDirectory(dir='target/qa/m5') as root:
+        files = set(git('ls-tree', '-r', '--name-only', rev, '--', *full).splitlines())
+        archive = subprocess.check_output(['git', 'archive', rev, '--', *files])
+        subprocess.run(['tar', '-xf', '-', '-C', root], input=archive, check=True)
+        for extra in (set(), five, full):
+            scope = dict(fixed, new=fixed['new'] + [[f] for f in extra & files])
+            result = count_scope(Path(root), scope)
+            print(rev, result['legacy'], result['new'], result['total'])
+PY
+```
 
 ## 实施取舍
 
