@@ -402,6 +402,27 @@ done
 
 另测移除或取消不发送、预检中移除再恢复、换主体或会话实例、撤权、旧响应迟到、版本变化和未知回执。检查原请求不会重复入队。旧服务明确拒绝时草稿应保留，提供方反馈请求为零。上述负例不能由一次成功发送替代。
 
+## 研究证据四连接复测
+
+在仓库根目录用上述 Python 环境和配套服务，保留断言。`commit` 是脚本检出版本，服务另记来源和摘要。
+
+```bash
+set -e
+server="$PWD/target/release/aleph-server"
+mkdir -p target/qa/m5
+out=$(mktemp -d target/qa/m5/research-feedback-XXXXXX)
+echo "$out"
+shasum -a 256 "$server" > "$out/server.sha256"
+python3 qa/workbench_dual.py "$server" "$out" --case research-feedback
+cat "$out/result.json"
+```
+
+[脚本](../workbench_dual.py)先从 Desktop IPC 发送、Gateway Web 回读，再反向执行。每个方向同一主体各开四条连接，两端各一条协商 `workspace_selection_v4`、一条不协商。两端共用请求预算，每批最多 85 次。每个方向在撤权前等 62 秒，换向再等 62 秒，共等待 186 秒，另留启动和轮询时间。
+
+退出 0 且 `result.json` 的 `passed` 为真。核对 `runs` 的 `origin` 依次为 `ipc`、`web`，每项 `rpc_batches` 两批，`stage` 到 `teardown`，`history_hosts` 为 4，`selected` 和 `model_calls` 各为 1，`same_session`、`unchanged`、`revoked` 均为真。[负例](research_feedback.py)中未协商连接发送和重放均应拒绝（`ungranted`、`denied_replays` 为 `-32008`），错误选区 `rejected` 为 `-32602` 或 `-32009`。撤权后四端历史不再显示定位，重发不增加模型调用。
+
+脚本非零退出时直接查上面打印的目录，核对顶层 `error`、`stage`、可选 `rpc_code` 与末次 `runs`。若停在 `feedback_history`，对照 `last_poll.users`、`active`、`pending` 和模型调用数。首次 `real305-study-wire.log` 中 Web → IPC 仅见 1/2 条，既无在途运行也无排队请求，原因未明。另存每次复跑，见[实测记录](../../docs/reference/INTELLIGENT_UI_WORKSPACE.md#验证与缺口)。
+
 ## 原生研究选区回传复测
 
 在已配置辅助功能和屏幕录制权限的测试桌面运行。下例使用已有生产归档，复测新版本时将 `archive` 指向 `target/qa` 下配有 `archive.commit` 和 `mac-release.json` 的对应归档。两轮分别使用独立配置，运行中保持测试窗口聚焦且无遮挡。
@@ -429,7 +450,7 @@ python3 qa/workbench_dual.py "$server" "$out" --case applications
 cat "$out/result.json"
 ```
 
-[脚本](../workbench_dual.py)在隔离配置下启动一个 Core，同一主体经 Desktop IPC 和配对 Gateway 各连两次，每端一条协商应用、一条不协商。中途为请求预算等待 62 秒。核对退出码 0、`passed` 为真、`runs[0].peers` 四个不同连接及 `runs[0].steps` 六步结果。失败时另查本次输出目录中的 `result.json`。依次为新建、跨端重放、两次未协商拒绝、更新和旧基版冲突。累计版本数应为 1、1、1、1、2、2。核对[回执](applications.py)的 `session_instance`、键、请求和版本，检查数据库、历史、追踪、迟到通知、本机 `runtime_unavailable` 与远程 `remote_read_only`。`5a8b1ed54c` 对 `4c554efe5322` 在实例回执断言失败，旧冒烟通过不满足这项检查。
+[脚本](../workbench_dual.py)在隔离配置下启动一个 Core，同一主体经 Desktop IPC 和配对 Gateway 各连两次，每端一条协商应用、一条不协商。中途为请求预算等待 62 秒。核对退出码 0、`passed` 为真、`runs[0].peers` 四个不同连接及 `runs[0].steps` 六步结果。失败时另查本次输出目录中的 `result.json`。依次为新建、跨端重放、两次未协商拒绝、更新和旧基版冲突。累计版本数应为 1、1、1、1、2、2。核对[回执](applications.py)的 `session_instance`、键、请求和版本，检查数据库、历史、追踪、迟到通知、本机 `runtime_unavailable` 与远程 `remote_read_only`。`5a8b1ed54c` 对 `4c554efe5322` 在实例回执断言失败，旧冒烟通过不满足这项检查。对该旧服务预期非零退出，核对失败点确为 `session_instance` 缺失。`d55d86e5f14d` 已通过新版检查，见[应用实测](../../docs/reference/INTELLIGENT_UI_APPLICATIONS.md)。
 
 界面另按[查看已发布的版本](../../docs/reference/INTELLIGENT_UI_APPLICATIONS.md#查看已发布的版本)操作。用已有多版样本在 390、1320 宽分别切换中英文，核对列表、目录、最近项和窄屏标题栏各自的返回目标。观察重开旧版只增加一次该版读取，返回对话不增加读取，全程不发送。协议脚本不操作原生或 Web 窗口，也不执行应用。
 

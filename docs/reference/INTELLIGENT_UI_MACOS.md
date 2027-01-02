@@ -123,7 +123,7 @@ Windows NSH 工作区测试从 `134e803fc6` 启动，运行中更新到 `e219de1
 
 早期 Panel 全量 2646/2647 通过。加载更早消息时，发送新回复前已漂移 176.15 像素，限值 3。缺少逐帧日志，原始原因未明。手动推进初始布局帧再前插 40 条，修复前后漂移约 386 → 0 像素。该诊断已撤下。[滚动跟随](../../interfaces/panel/modules/chat/transcriptFollow.ts)按原生实际底部确认末端跳转，列表收缩恢复后仍区分迟到动画与用户上滚。
 
-`9adbd2cd23` 通过跟随单测 39 项和 App 定向 15 项，类型检查无错误、13 项警告。主控对末端跳转、迟到动画、显式打断、无拖动信号上滚各测 36 组，144/144 通过。早一版全量复跑结果待核，不能据此判定本版全量通过。用 NSH 0.12.0 在仓库根目录复测，第二条仅选前插相关用例。
+`9adbd2cd23` 通过跟随单测 39 项和 App 定向 15 项，类型检查无错误、13 项警告。主控对末端跳转、迟到动画、显式打断、无拖动信号上滚各测 36 组，144/144 通过。用 NSH 0.12.0 在仓库根目录复测，第二条仅选前插相关用例。
 
 ```sh
 nsh test interfaces/panel/modules/chat/transcriptFollow.test.ts
@@ -131,17 +131,19 @@ nsh test interfaces/panel/App.test.tsx --filter 'older page'
 nsh check interfaces/panel
 ```
 
-从集成起点 `e44d232b89` 到 `9adbd2cd23`，按[统计函数](../../qa/workbench/adaptive.py)逐行去重，重叠行优先归原职责。扩展范围对两端同时生效，新增栏含既有文件中扩大计入的部分。
+后续 `4a1a0a308f` 的 Panel 全量 2660 项、Web 宿主 76 项通过，13 项警告。`git diff 4a1a0a308f 45182de6b1 -- interfaces/panel` 为空。见 `target/qa/m2/panel312.log`。同目录 `qa316final.log` 两组分别为 41 项全过、364 项中 359 通过和 5 跳过。`i18n307.log` 仍报原基线 119 项发现和 4 个孤立键，检查未通过。上述结果不改变 M0 资格。
+
+从集成起点 `e44d232b89` 到 `45182de6b1`，按[统计函数](../../qa/workbench/adaptive.py)逐行去重，重叠行优先归原职责。扩展范围对两端同时生效，新增栏含既有文件中扩大计入的部分。
 
 | 范围 | 原职责 | 新增栏 | 合计 | 净增 |
 | --- | ---: | ---: | ---: | ---: |
-| [冻结清单](../../qa/workbench/host_scope.json)含迁移 | 2340 → 2901 | 489 → 845 | 2829 → 3746 | 917 |
-| 再计下列五个整文件 | 2340 → 2901 | 908 → 2082 | 3248 → 4983 | 1735 |
-| 再计清单涉及的整文件及两端间改动的 Panel、共享 UI 源文件 | 2340 → 2901 | 18160 → 23574 | 20500 → 26475 | 5975 |
+| [冻结清单](../../qa/workbench/host_scope.json)含迁移 | 2340 → 2901 | 489 → 850 | 2829 → 3751 | 922 |
+| 再计下列五个整文件 | 2340 → 2901 | 908 → 2089 | 3248 → 4990 | 1742 |
+| 再计清单涉及的整文件及两端间改动的 Panel、共享 UI 源文件 | 2340 → 2901 | 18160 → 23593 | 20500 → 26494 | 5994 |
 
-完整范围含其他职责与内联测试，只作宽口径参考。原职责增加 561 行，未减半。旧版 1451 行仍单列，感知延迟改善 100 倍也未证实。全仓按 `git diff --numstat --no-renames e44d232b89 9adbd2cd23` 统计共 +136808/−9721。依次归类为 vendor +72087/−7456、QA +11403/−197、文档 +455/−14、生成文件 +1792/−6、独立测试 +22178/−184、其余含内联测试 +28893/−1864。增删量与上表不可相加。
+完整范围含其他职责与内联测试，只作宽口径参考。原职责增加 561 行，未减半。旧版 1451 行仍单列，感知延迟改善 100 倍也未证实。全仓按 `git diff --numstat --no-renames e44d232b89 45182de6b1` 统计共 +138000/−9727，净增 128273 行。依次归类为 vendor +72087/−7456、QA +11920/−197、文档 +536/−19、生成文件 +1792/−6、独立测试 +22644/−184、其余含内联测试 +29021/−1865。增删量与上表不可相加。
 
-在仓库根目录复算三行。原始失败、帧诊断、矩阵和统计保存在本地 `.superpowers/verification/intelligent-ui-macos/m5/closing-309/` 的 `panel307-failure.txt`、`trace*309.log`、`matrix309.jsonl`、`tally.py` 和 `measure309c.json`。
+本次数据见 `target/qa/m5/measure316final.json`，在仓库根目录复算三行。`9adbd2cd23` 时点的原始失败、帧诊断、矩阵和统计保存在本地 `.superpowers/verification/intelligent-ui-macos/m5/closing-309/` 的 `panel307-failure.txt`、`trace*309.log`、`matrix309.jsonl`、`tally.py` 和 `measure309c.json`。
 
 ```sh
 mkdir -p target/qa/m5
@@ -153,7 +155,7 @@ from adaptive import count_scope
 def git(*args):
     return subprocess.check_output(['git', *args], text=True)
 
-revs = ('e44d232b89', '9adbd2cd23')
+revs = ('e44d232b89', '45182de6b1')
 fixed = json.loads(git('show', revs[1] + ':qa/workbench/host_scope.json'))
 five = {'interfaces/panel/modules/chat/' + name for name in
         ('CatalogView.tsx', 'TradeChart.tsx', 'WorkspaceComposition.tsx', 'workspaceSelection.ts', 'ChatAnswer.tsx')}

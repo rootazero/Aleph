@@ -108,6 +108,16 @@ class WorkbenchDocs(unittest.TestCase):
                     guide.write_text(f'{ordinary}\n## 三稿评审\n')
                     self.check_link(f'{guide}#三稿评审')
 
+    def test_research_feedback_replay(self):
+        link = '../../qa/workbench/MACOS.md#研究证据四连接复测'
+        guide = (REFERENCE / 'INTELLIGENT_UI_WORKSPACE.md').read_text()
+        self.assertTrue(f']({link})' in guide, 'Missing research-feedback replay link')
+        self.check_link(link)
+        section = (ROOT / 'qa/workbench/MACOS.md').read_text().split('## 研究证据四连接复测')[1].split('\n## ')[0]
+        self.assertRegex(section, r'(?m)^python3 qa/workbench_dual\.py \S+ \S+ --case research-feedback$')
+        for field in ('rpc_batches', 'history_hosts', 'passed', 'stage'):
+            self.assertIn(f'`{field}`', section)
+
     def test_application_directory_request(self):
         guide = (REFERENCE / 'INTELLIGENT_UI_APPLICATIONS.md').read_text()
         paragraph = next((p for p in guide.split('\n\n') if '`workbench.list`' in p), '')

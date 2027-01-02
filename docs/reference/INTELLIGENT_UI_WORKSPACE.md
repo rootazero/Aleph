@@ -1,6 +1,6 @@
 # 专业工作空间的操作和验证
 
-截至 `5a8b1ed54c`，M0 至 M5 均未整体验收。M5 已接入[模拟应用发布和只读查看](INTELLIGENT_UI_APPLICATIONS.md)，正式运行仍不可用。以下为专业工作空间的分项结果。切换[模式](../../src/config/types/policies/session_mode.rs)保存后续轮次偏好。实际入口取决于当前会话、项目、连接授权和已有来源。
+截至 `45182de6b1`，M0 至 M5 均未整体验收。M5 已接入[模拟应用发布和只读查看](INTELLIGENT_UI_APPLICATIONS.md)，正式运行仍不可用。以下为专业工作空间的分项结果。切换[模式](../../src/config/types/policies/session_mode.rs)保存后续轮次偏好。实际入口取决于当前会话、项目、连接授权和已有来源。
 
 ## 切换与恢复
 
@@ -67,6 +67,8 @@ M4 已有[协议](../../shared/protocol/src/workbench/design_review.rs)、[评�
 | v4 Web | `ec514f81f8` 配 `e179e846e83f`，390 中文、1320 英文各筛选 April，选择原序号 2 并发送一次。首次夹具把正文当作模式名，触发 Chat 回退。只将模式响应改为 `chat` 后，两宽均无路由警告，模型各收到一次第二条摘录，未含第一条，历史各显示一条，原研究未变。 |
 | v4 macOS 原生 | [探针](../../qa/workbench/study_native.py) `00150c51e7` 配生产归档 `4c554efe5322`，1180×800，英文和简体中文各通过一次。两条同名来源中选第二条，带回草稿和编辑均未发送。主动发送一次后引用计数为 1，历史回执对应第二条，受控模型仅收到该摘录一次，原研究未变。 |
 | Windows 工作树 | [Git 路径](../../src/projects/worktrees/git/worktree_path.rs) `d24c1779ee` 的 Windows 单独探针在直接目录、嵌套目录和同盘独立父目录创建退出码从 0/128/128 到 0/0/0。跨盘和特殊长路径未覆盖。`e813f7b21d` 调整[锁与扫描测试](../../src/projects/worktrees/tests.rs)，Windows 协议 18 项通过，Core 内存不足待重跑。 |
+
+[研究证据四连接复测](../../qa/workbench/MACOS.md#研究证据四连接复测)首次在 `real305-study-wire.log` 记录 Web → IPC 历史只见 1/2 条，无在途运行和排队请求，原因未明。`45182de6b1` 配 `d55d86e5f14d` 服务两次双向通过，见 `target/qa/m5/live316b/result.json` 和 `target/qa/m5/live316c/result.json`。复跑未解释首次失败。
 
 按[原生研究选区回传复测](../../qa/workbench/MACOS.md#原生研究选区回传复测)复跑。首次探针生成的输入标记多两位，`answer-input` 退出码 2。共用既有标记生成逻辑后通过。归档 `.superpowers/verification/intelligent-ui-macos/m4/research-live/native/308/` 保留 `native308a.log`、`native308b.log` 和英文 `yo5rgrfr`、中文 `a6euex2c` 的截图、辅助功能树（AX）与结果。AX 定位和自动输入未验证系统输入法逐键选词。此项使用预置研究，未截取原生 IPC 帧，仍需同版跨端验收。
 
