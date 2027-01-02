@@ -88,8 +88,10 @@ export type OfflineAnswer = { block?: Block; text?: string; incomplete: boolean 
 
 export function offlineBlock(row: AnswerRow) {
   const block = row.answer.block;
-  const inputs = { ...block.inputs };
-  for (const [id, trial] of row.edits?.() ?? []) inputs[id] = trial.accepted;
+  const inputs = Object.fromEntries([
+    ...Object.entries(block.inputs),
+    ...Array.from(row.edits?.() ?? [], ([id, trial]) => [id, trial.accepted] as const),
+  ]);
   return { ...block, inputs };
 }
 

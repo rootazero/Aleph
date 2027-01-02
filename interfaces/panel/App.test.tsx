@@ -29056,6 +29056,39 @@ test("structured chat answer ignores ordinary Markdown and removes failed live c
 
 const interruptedChat = { ...CONNECTED, state: "disconnected", transportInterrupted: true };
 
+for (const explicit of [false, true]) {
+  test(`structured chat answer preserves __proto__ trials offline (explicit default ${explicit})`, async () => {
+    const { handlers } = chatGateway({
+      "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], total: 1 }),
+    });
+    const app = await openChat(handlers);
+    await app.type("label:Message", "Estimate");
+    await app.press("Send");
+    await app.waitFor("Stop");
+    const event = chatAnswerEvent("1", true);
+    const block = event.data.block;
+    const id = "__proto__";
+    block.layout.unshift({ id });
+    block.components.unshift({ type: "input", id, label: "Multiplier" });
+    block.series[0].multiplier = id;
+    const inputs = explicit ? { count: "17", [id]: "2" } : { count: "17" };
+    await app.host.send("aleph.event", { ...event, data: { ...event.data, block: { ...block, inputs } } });
+    await app.waitFor("label:Multiplier");
+    expect(app.value("label:Multiplier")).toBe(explicit ? "2" : "1");
+    await app.clear("label:Multiplier");
+    await app.type("label:Multiplier", "3");
+    await app.waitFor("-21");
+    await app.clear("label:Multiplier");
+    await app.type("label:Multiplier", "-");
+    expect(app.shows("-21")).toBe(false);
+    await app.host.send("aleph.connection", interruptedChat);
+    await app.waitFor("Reconnect");
+    expect(app.shows("label:Multiplier")).toBe(false);
+    expect(app.shows("17")).toBe(true);
+    expect(app.shows("-21")).toBe(true);
+  });
+}
+
 test("structured chat answer survives transport interruption as a single read-only response", async () => {
   const { handlers } = chatGateway({
     "chat.history": () => ({ session_key: "s-1", session_instance: "one", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], total: 1 }),
