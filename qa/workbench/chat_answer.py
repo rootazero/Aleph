@@ -46,13 +46,18 @@ def scope_sheet_sample(root):
     a.save(path, meta | dict(scope_id='personal:u-owner'))
 
 
+def message_marker():
+    # Keep the input within the exact fixture accepted by chat_answer.swift.
+    return 'qa' + uuid4().hex[:10]
+
+
 class Turn:
     def __init__(self, sheet=False):
         self.follow = 'Review-' + uuid4().hex[:12] if sheet else None
         self.disclosures = []
         self.feedback_start = 0
         self.history = WebHistory()
-        self.marker = 'qa' + uuid4().hex[:10]
+        self.marker = message_marker()
         self.first, self.release = Event(), Event()
         self.ids, self.receipts = [], []
         self.lock = Lock()

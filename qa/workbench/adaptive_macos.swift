@@ -3,6 +3,13 @@ import Metal
 import ScreenCaptureKit
 import Vision
 
+func matchesButtonRole(_ actual: String, _ expected: String?, _ observed: String?) -> Bool {
+    guard actual == "AXButton" || actual == "AXRadioButton" else { return false }
+    let exact = actual == "AXButton" ? "Button" : "AXRadioButton"
+    return expected == exact && observed == exact
+}
+
+#if !BUTTON_TEST
 // Chrome may emulate document focus. Retain app deactivation across probe requests.
 @MainActor private final class FocusLatch: NSObject {
     var pid: pid_t = 0
@@ -177,8 +184,7 @@ import Vision
                     if role == "AXButton" || role == "AXRadioButton" {
                         guard let row = axRow(current), let name = expected["name"] as? String,
                               let bounds = expected["bounds"] as? [Int] else { return false }
-                        let exact = role == "AXButton" ? "Button" : "AXRadioButton"
-                        return expected["role"] as? String == exact && row["role"] as? String == exact
+                        return matchesButtonRole(role, expected["role"] as? String, row["role"] as? String)
                             && row["name"] as? String == name && row["bounds"] as? [Int] == bounds
                     }
                     guard role != "AXWindow", let parent = attribute(current, "AXParent") else { return false }
@@ -296,3 +302,4 @@ import Vision
         }
     }
 }
+#endif

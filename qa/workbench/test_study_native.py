@@ -1,5 +1,9 @@
 import json
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import study_native as qa
@@ -14,6 +18,75 @@ class StudyNativeTest(unittest.TestCase):
         self.route = dict(model='test', stream=True, max_tokens=128, tool_choice=dict(type='none'),
                           messages=[dict(role='user', content=qa.ROUTE + ' Context JSON: {"current":"qa123"}')])
         self.text = qa.PREFIX + '\n' + json.dumps([dict(values=self.second['excerpt'])])
+
+    def test_marker_required_in_user_text(self):
+        part = dict(type='text', text=self.text, metadata=self.marker)
+        body = dict(model='test', stream=True, messages=[dict(role='user', content=[part])])
+        with self.assertRaises(ValueError):
+            qa.verify_model([self.route, body], self.marker, self.study)
+        body['messages'][0]['content'].insert(0, dict(type='text', text=self.marker))
+        qa.verify_model([self.route, body], self.marker, self.study)
+
+    def replay(self, zh, extra_stage=None):
+        def row(name, role='Button'):
+            return dict(name=name, role=role, bounds=[10, 10, 60, 20])
+
+        label = '将证据带回对话 · ' if zh else 'Return evidence to chat · '
+        draft = [row('移除 研究来源 2 · 版本 7' if zh else 'Remove Research source 2 · Revision 7')]
+        receipt = '发送时引用的研究证据 · 1' if zh else 'Research evidence referenced at send time · 1'
+        reply = [row(qa.REPLY, 'AXStaticText'), row(receipt, 'AXStaticText')]
+        if extra_stage == 'draft':
+            draft.append(row('Remove Research source 1 · Revision 7' if zh else '移除 研究来源 1 · 版本 7'))
+        if extra_stage == 'response':
+            reply.append(row('Research evidence referenced at send time · 2' if zh else '发送时引用的研究证据 · 2',
+                             'AXStaticText'))
+        panel = Mock(size=[1180, 800])
+        panel.tree.side_effect = [[], [], [], [], [row(label + n) for n in '12'], draft, draft, reply, reply]
+
+        def edit(panel, helper, host, field, before, marker):
+            reply.append(row(marker, 'AXStaticText'))
+
+        with (patch.object(qa, 'press'), patch.object(qa, 'native_edit', side_effect=edit) as native,
+              patch.object(qa, 'history', return_value=[]), patch.object(qa.time, 'sleep'), patch.object(qa.a, 'save')):
+            _, marker = qa.scenario(panel, Mock(), Path('.'), Mock(), self.study, [],
+                                    dict(locale='zh-Hans' if zh else 'en-US'), Mock())
+            self.assertEqual(native.call_args.args[-1], marker)
+            return marker
+
+    def test_native_marker_matches_swift_fixture(self):
+        for zh in (False, True):
+            self.assertRegex(self.replay(zh), r'^qa[0-9a-f]{10}$')
+
+    def test_mixed_language_duplicates(self):
+        for zh in (False, True):
+            for stage in ('draft', 'response'):
+                with self.subTest(zh=zh, stage=stage), self.assertRaises(ValueError):
+                    self.replay(zh, stage)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS Swift helper')
+    def test_swift_button_roles(self):
+        root = qa.QA / 'm5'
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as directory:
+            folder = Path(directory)
+            source = folder / 'ButtonTest.swift'
+            source.write_text("""
+@main struct ButtonTest {
+    static func main() {
+        for (actual, expected) in [("AXButton", "Button"), ("AXRadioButton", "AXRadioButton")] {
+            let other = expected == "Button" ? "AXRadioButton" : "Button"
+            precondition(matchesButtonRole(actual, expected, expected))
+            precondition(!matchesButtonRole(actual, other, expected))
+            precondition(!matchesButtonRole(actual, expected, other))
+            precondition(!matchesButtonRole(actual, other, other))
+        }
+        precondition(!matchesButtonRole("AXGroup", "Button", "Button"))
+    }
+}
+""")
+            binary = folder / 'button-test'
+            qa.a.mac.compile_helper(folder, ['-D', 'BUTTON_TEST', *qa.a.mac.SOURCES, source], binary)
+            subprocess.run([binary], check=True)
 
     def test_exact_visible_role_rechecked_before_press(self):
         panel = Mock(size=[1180, 800])

@@ -11,7 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import adaptive as a
-from chat_answer import QA, SAMPLE, SESSION, install, native_edit, release, scope_sheet_sample
+from chat_answer import QA, SAMPLE, SESSION, install, message_marker, native_edit, release, scope_sheet_sample
 from sheet_feedback import require, same_json, unique_fields, verify_route
 from workspace_composition import launch_gateway, shell
 
@@ -59,6 +59,7 @@ def verify_model(calls, marker, study):
             and raw.count('QA-CHOSEN-') == raw.count(chosen['excerpt']) == raw.count(PREFIX) == 1,
             '模型收到额外数据或缺少摘录')
     found = []
+    has_marker = False
     for message in body['messages']:
         if message['role'] != 'user':
             continue
@@ -66,10 +67,12 @@ def verify_model(calls, marker, study):
         for part in content if isinstance(content, list) else [content]:
             if isinstance(part, dict) and part.get('type') == 'text':
                 part = part['text']
-            if isinstance(part, str) and PREFIX in part:
-                found.append(json.loads(part.split(PREFIX, 1)[1], object_pairs_hook=unique_fields))
-    require(marker in json.dumps([m['content'] for m in body['messages'] if m['role'] == 'user'])
-            and found == [[dict(values=chosen['excerpt'])]], '模型选区或轮次不符')
+            if isinstance(part, str):
+                text, prefix, data = part.partition(PREFIX)
+                has_marker |= marker in text
+                if prefix:
+                    found.append(json.loads(data, object_pairs_hook=unique_fields))
+    require(has_marker and found == [[dict(values=chosen['excerpt'])]], '模型选区或轮次不符')
 
 
 def verify_history(initial, rows, marker, selection):
@@ -110,7 +113,7 @@ def history(rpc):
 
 def scenario(panel, rpc, folder, host, study, calls, run, unchanged):
     zh = run['locale'] == 'zh-Hans'
-    marker = 'qa' + uuid4().hex[:12]
+    marker = message_marker()
     run['window'] = panel.size
 
     def capture(stage):
@@ -141,8 +144,8 @@ def scenario(panel, rpc, folder, host, study, calls, run, unchanged):
         if stage == 'typed':
             native_edit(panel, folder / 'answer-input', host, '消息' if zh else 'Message', '', marker)
         rows = capture(stage)
-        remove = '移除 研究来源 ' if zh else 'Remove Research source '
-        visible(rows, remove + ('2 · 版本 7' if zh else '2 · Revision 7'), 'Button', panel.size)
+        remove = ('Remove Research source ', '移除 研究来源 ')
+        visible(rows, remove[zh] + ('2 · 版本 7' if zh else '2 · Revision 7'), 'Button', panel.size)
         require(sum(r['name'].startswith(remove) for r in rows) == 1 and not any(
             value in r['name'] for r in rows for value in private_fields(study) + ['QA-']), '草稿证据重复或泄露')
         unchanged()
@@ -154,8 +157,8 @@ def scenario(panel, rpc, folder, host, study, calls, run, unchanged):
         require(time.monotonic() < deadline, '等待回复超时')
         time.sleep(.25)
     rows = capture('response')
-    prefix = '发送时引用的研究证据 · ' if zh else 'Research evidence referenced at send time · '
-    for text in (marker, REPLY, prefix + '1'):
+    prefix = ('Research evidence referenced at send time · ', '发送时引用的研究证据 · ')
+    for text in (marker, REPLY, prefix[zh] + '1'):
         visible(rows, text, 'AXStaticText', panel.size)
     require(sum(r['name'].startswith(prefix) for r in rows) == 1, '界面证据计数不符')
     return initial, marker
