@@ -145,8 +145,13 @@ def decode_candidate(decoder, text, start, remaining):
 def check_extra_data(node):
     # Keep only fixture cells, so nested wrappers and object keys cannot split a row.
     cells = set()
+    # A window can end mid-float. No fixture integer has more than three digits,
+    # so skip conversion of longer integer tokens until the full number is visible.
+    def fixture_integer(token):
+        return int(token) if len(token) <= 3 else None
+
     # Reject duplicate keys before decoding can overwrite an earlier value.
-    decoder = json.JSONDecoder(object_pairs_hook=unique_fields)
+    decoder = json.JSONDecoder(object_pairs_hook=unique_fields, parse_int=fixture_integer)
     blocks = (block(False), block(True))
     attempts = 0
 

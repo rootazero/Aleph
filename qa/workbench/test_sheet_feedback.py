@@ -299,6 +299,21 @@ class SheetFeedbackTest(unittest.TestCase):
                             feedback.CheckFailed, '字段重复'):
                         feedback.check_extra_data('note: ' + text)
 
+    def test_extra_data_decodes_long_numbers_across_window_boundaries(self):
+        zeros = '0' * 9000
+        for number in ('-1' + zeros + 'e-9000', '1' + zeros + '.0e-9000', '1' + zeros,
+                       '1' + '0' * 16384 + 'e-16384'):
+            feedback.check_extra_data('note: [' + number + ']')
+            with self.assertRaisesRegex(feedback.CheckFailed, '字段重复'):
+                feedback.check_extra_data('{"n":' + number + ',"n":0}')
+            with self.assertRaisesRegex(feedback.CheckFailed, '原始回答块'):
+                feedback.check_extra_data('[' + number + ',' + json.dumps(feedback.block(True)) + ']')
+        for label, count in (('A', 60), ('B', 120), ('C', 90), ('A', 20), ('B', 40), ('C', 30)):
+            for number in (str(count), str(count) + zeros + 'e-9000'):
+                with self.subTest(label=label, count=count, length=len(number)), self.assertRaisesRegex(
+                        feedback.CheckFailed, '额外表格行'):
+                    feedback.check_extra_data(f'["{label}",{number}]')
+
     def test_extra_data_counts_error_prefix_work_without_charging_valid_strings(self):
         feedback.check_extra_data('"edited""history: data"' * 2048)
         feedback.check_extra_data('"history: {draft}" "edited"' * 1024)
