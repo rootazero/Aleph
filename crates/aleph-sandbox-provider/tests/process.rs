@@ -1400,12 +1400,19 @@ async fn windows_app_container_empty_env_cmd() {
 }
 
 #[cfg(windows)]
+fn fixture_powershell() -> std::process::Command {
+    std::process::Command::new(
+        Path::new(&std::env::var_os("ProgramFiles").unwrap()).join("PowerShell/7/pwsh.exe"),
+    )
+}
+
+#[cfg(windows)]
 fn pwsh_plan(root: &Path) -> ExecutionPlan {
     let mut plan = plan(ExecutionMode::ControlledShell, root);
-    plan.program = Path::new(&std::env::var_os("ProgramFiles").unwrap())
-        .join("PowerShell/7/pwsh.exe")
-        .display()
-        .to_string();
+    plan.program = fixture_powershell()
+        .get_program()
+        .to_string_lossy()
+        .into_owned();
     plan.args = [
         "-NoProfile",
         "-NonInteractive",

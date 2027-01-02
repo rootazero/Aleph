@@ -206,7 +206,7 @@ fn workspace_detects_junction_without_following_it() -> io::Result<()> {
     let sentinel = outside.path().join("sentinel");
     fs::write(&sentinel, b"untouched")?;
     let link = root.path().join("junction");
-    let result = std::process::Command::new("pwsh.exe")
+    let result = super::fixture_powershell()
         .env("TEST_LINK",&link)
         .env("TEST_DEST",outside.path())
         .args(["-NoProfile","-NonInteractive","-Command",
@@ -217,7 +217,10 @@ fn workspace_detects_junction_without_following_it() -> io::Result<()> {
     assert!(observed[Path::new("junction")].reparse);
     assert_eq!(observed.len(), 2);
     fs::remove_dir(&link)?;
-    assert_eq!(fs::read(sentinel)?, b"untouched");
+    assert!(
+        fs::read(sentinel)? == b"untouched",
+        "external sentinel changed"
+    );
     Ok(())
 }
 
@@ -238,12 +241,41 @@ fn workspace_detects_inherited_deny() -> io::Result<()> {
     std::fs::create_dir(root.path().join(".git"))?;
     std::fs::write(root.path().join(".git/own"), b"known")?;
     let before = snapshot(root.path())?;
-    let mut child_deny = before.clone();
-    child_deny
-        .get_mut(Path::new(".git/own"))
-        .unwrap()
+    // Use the anonymous logon SID so the fixture owner retains full access.
+    let result = super::fixture_powershell()
+        .env("TEST_META", root.path().join(".git"))
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"
+            $ErrorActionPreference = 'Stop'
+            $acl = Get-Acl -LiteralPath $env:TEST_META
+            $sid = [Security.Principal.SecurityIdentifier]::new('S-1-5-7')
+            $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+                $sid, 'WriteData', 'ObjectInherit', 'InheritOnly', 'Deny')
+            $acl.AddAccessRule($rule)
+            Set-Acl -LiteralPath $env:TEST_META -AclObject $acl
+        "#,
+        ])
+        .output()?;
+    assert!(result.status.success(), "inherited deny fixture failed");
+    let after = snapshot(root.path())?;
+    let child = Path::new(".git/own");
+    let deny = after[child]
         .aces
-        .push(vec![1, 0x10, 4, 0]);
-    assert!(!compare(&before, &child_deny).is_empty());
+        .iter()
+        .find(|ace| {
+            ace.len() == 20
+                && ace[0] == 1
+                && ace[1] & 0x10 != 0
+                && ace[4] & 2 != 0
+                && ace[8..] == [1, 1, 0, 0, 0, 0, 0, 5, 7, 0, 0, 0]
+        })
+        .expect("missing inherited deny on child");
+    assert!(!before[child].aces.contains(deny));
+    let mut child_deny = before.clone();
+    child_deny.get_mut(child).unwrap().aces.push(deny.clone());
+    assert_eq!(compare(&before, &child_deny), [Difference::Entries]);
     Ok(())
 }
